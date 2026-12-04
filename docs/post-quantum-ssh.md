@@ -46,7 +46,8 @@ enough.
 
    The `--ssh` flag sets the same path for one run.
 
-3. Reconnect the tab. The `ssh` setting takes effect on reconnect. See
+3. Quit gliff-win, then start it again. The client reads the `ssh` setting
+   once at start, so a tab reconnect in a running client is not enough. See
    [Settings and the config folder](settings.md).
 
 ## Check the key exchange
@@ -73,6 +74,17 @@ Look for this line in the output:
 ```
 debug1: kex: algorithm: mlkem768x25519-sha256
 ```
+
+Those commands test the 10.x client on its own. To see which `ssh.exe` a
+running gliff-win session launched, connect a tab, then in PowerShell:
+
+```powershell
+Get-CimInstance Win32_Process -Filter "Name='ssh.exe'" | Select-Object ParentProcessId,ExecutablePath
+```
+
+Match `ParentProcessId` to the Id of `gliff-windows.exe`.
+`Get-Process gliff-windows` prints that Id. `ExecutablePath` should be the
+10.x path you set, not `%SystemRoot%\System32\OpenSSH\ssh.exe`.
 
 ## Optional: restrict the server
 
