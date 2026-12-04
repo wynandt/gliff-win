@@ -134,7 +134,10 @@ otherwise.
   `%SystemRoot%\System32\OpenSSH\ssh.exe` by full path. Only when that file
   does not exist does it fall back to the bare name `ssh.exe`, which Windows
   looks up in the client's own folder first. `--ssh PATH`, or `ssh` in
-  `config.toml`, names another one, and it always wins.
+  the `[settings]` table of `config.toml`, names another one, and it always
+  wins. The OpenSSH client that ships with Windows 11 does not offer a
+  post-quantum key exchange. To use a newer `ssh.exe`, see
+  [Use a post-quantum SSH key exchange](post-quantum-ssh.md).
 - **Programs and DLLs the client starts.** The Open action on a file, folder or
   web address starts `%SystemRoot%\explorer.exe` by full path. The client
   is linked with `/DEPENDENTLOADFLAG:0x800` (`LOAD_LIBRARY_SEARCH_SYSTEM32`),
