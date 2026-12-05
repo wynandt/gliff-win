@@ -67,7 +67,9 @@ privately through the Security tab, see [SECURITY.md](SECURITY.md).
 - **Windows machine:** Windows 11 with the OpenSSH client (`ssh.exe`), and an
   ssh key (for example in ssh-agent) that the remote machine accepts without a
   prompt. [docs/ssh-keys.md](docs/ssh-keys.md) has the commands. Windows 10
-  has not been tried.
+  has not been tried. The OpenSSH client that ships with Windows 11 does not
+  offer a post-quantum key exchange. To use a newer `ssh.exe`, see
+  [docs/post-quantum-ssh.md](docs/post-quantum-ssh.md).
 - **Remote machine:** Hyprland with a running session, `sshd`, and
   `gliff-server` from [omacom/gliff](https://github.com/omacom/gliff),
   **v0.4.1 or later**. Earlier versions lack the Vulkan Video encoding fix
@@ -568,6 +570,8 @@ scripts/check --host-only  # the same without the Windows steps
 - [docs/clipboard.md](docs/clipboard.md): what copies, how, and the limits.
 - [docs/ssh-keys.md](docs/ssh-keys.md): the commands to set up ssh keys, and
   what each connect error means.
+- [docs/post-quantum-ssh.md](docs/post-quantum-ssh.md): how to use an `ssh.exe`
+  that offers a post-quantum key exchange.
 - [docs/settings.md](docs/settings.md): the settings file, its keys, and the
   recent hosts list.
 - [docs/development.md](docs/development.md): the test suite and `gwin-verify`.
