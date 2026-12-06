@@ -7,6 +7,7 @@
 #   comments: scripts/lint-comments (only tagged comments besides doc comments)
 #   upstream-cite: scripts/lint-upstream-cite (only the pinned upstream revision is cited)
 #   line-cite: scripts/lint-line-cite (no file:line citations; name the symbol)
+#   docs: scripts/lint-docs (relative markdown links exist; every lint-* is wired)
 #   held-keys: formal/held-keys/run (TLA+ model of holding and releasing keys)
 #   host:  cargo fmt --check, clippy -D warnings, tests
 #   workflows: scripts/lint-workflows (zizmor and actionlint; installs pinned copies under target/)
@@ -55,6 +56,10 @@ scripts/lint-upstream-cite
 step "lint-line-cite"
 scripts/lint-line-cite --self-test
 scripts/lint-line-cite
+
+step "lint-docs"
+scripts/lint-docs --self-test
+scripts/lint-docs
 
 step "held-keys"
 formal/held-keys/run

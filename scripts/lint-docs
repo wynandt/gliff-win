@@ -1,0 +1,242 @@
+#!/usr/bin/env python3
+"""Enforces documentation link integrity and lint-script wiring.
+
+Checks two rules from docs/development.md:
+1. Every relative link in a tracked Markdown file points to an existing path,
+   and when it targets a Markdown file with a `#anchor`, that heading anchor
+   exists in the target file.
+2. Every executable `scripts/lint-*` script tracked by git is invoked (with
+   and without `--self-test`) in both `scripts/check` and
+   `.github/workflows/ci.yml`.
+
+Usage: scripts/lint-docs             check tracked docs and lint wiring
+       scripts/lint-docs --self-test
+"""
+
+import os
+import re
+import subprocess
+import sys
+
+FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
+INLINE_CODE = re.compile(r"`[^`]*`")
+INLINE_LINK = re.compile(r"!?\[[^\]]*\]\(([^)\s]+)(?:\s+[\"'][^\"']*[\"'])?\)")
+REF_LINK = re.compile(r"^\s*\[[^\]]+\]:\s*(\S+)")
+HEADING = re.compile(r"^\s*#{1,6}\s+(.+?)\s*#*\s*$")
+SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
+HTML_TAG = re.compile(r"<[^>]+>")
+
+
+def strip_fences(text):
+    """Yield (line_number, line) outside fenced code blocks."""
+    in_fence = None
+    for number, line in enumerate(text.splitlines(), 1):
+        m = FENCE.match(line)
+        if m:
+            marker = m.group(1)[0]
+            if in_fence is None:
+                in_fence = marker
+                continue
+            if in_fence == marker:
+                in_fence = None
+                continue
+        if in_fence is None:
+            yield number, line
+
+
+def github_slug(heading):
+    """GitHub-style heading slug for a Markdown heading line."""
+    text = HTML_TAG.sub("", heading)
+    text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"\[([^\]]+)\]\[[^\]]*\]", r"\1", text)
+    text = text.replace("`", "")
+    text = text.strip().lower()
+    out = []
+    for ch in text:
+        if ch.isalnum() or ch in ("_", "-"):
+            out.append(ch)
+        elif ch == " ":
+            out.append("-")
+    return "".join(out)
+
+
+def anchors_of(text):
+    """Set of GitHub heading anchors in a Markdown document."""
+    seen = {}
+    anchors = set()
+    for _, line in strip_fences(text):
+        m = HEADING.match(line)
+        if not m:
+            continue
+        base = github_slug(m.group(1))
+        count = seen.get(base, 0)
+        seen[base] = count + 1
+        anchors.add(base if count == 0 else f"{base}-{count}")
+    return anchors
+
+
+def relative_links(text):
+    """Yield (line_number, raw_target) for each relative link in Markdown text."""
+    for number, line in strip_fences(text):
+        ref = REF_LINK.match(line)
+        if ref:
+            target = ref.group(1).strip("<>")
+            if not SCHEME.match(target):
+                yield number, target
+            continue
+        cleaned = INLINE_CODE.sub("", line)
+        for match in INLINE_LINK.finditer(cleaned):
+            target = match.group(1).strip("<>")
+            if not SCHEME.match(target):
+                yield number, target
+
+
+def check_links(files_by_rel, exists_fn):
+    """Return list of (rel_path, line_number, message) for broken relative links."""
+    anchor_cache = {}
+    problems = []
+    for rel, text in sorted(files_by_rel.items()):
+        base_dir = os.path.dirname(rel)
+        for number, raw in relative_links(text):
+            path_part, _, fragment = raw.partition("#")
+            if not path_part:
+                target_rel = rel
+            else:
+                target_rel = os.path.normpath(os.path.join(base_dir, path_part)).replace("\\", "/")
+            if not exists_fn(target_rel):
+                problems.append((rel, number, f"broken link `{raw}`: `{target_rel}` does not exist"))
+                continue
+            if fragment and target_rel.endswith(".md"):
+                if target_rel not in anchor_cache:
+                    target_text = files_by_rel.get(target_rel)
+                    if target_text is None and os.path.isfile(target_rel):
+                        with open(target_rel, encoding="utf-8", errors="replace") as f:
+                            target_text = f.read()
+                    anchor_cache[target_rel] = anchors_of(target_text or "")
+                if fragment.lower() not in anchor_cache[target_rel]:
+                    problems.append(
+                        (rel, number, f"broken anchor `{raw}`: `#{fragment}` not found in `{target_rel}`")
+                    )
+    return problems
+
+
+def check_lint_wiring(lint_scripts, check_text, ci_text):
+    """Return list of error strings for any lint-* script not wired into check and CI."""
+    problems = []
+    for script in sorted(lint_scripts):
+        self_test_cmd = f"{script} --self-test"
+        run_pat = re.compile(rf"(?m)(?:^|\s){re.escape(script)}(?:\s*$|\s+(?!--self-test))")
+        for label, text in (("scripts/check", check_text), (".github/workflows/ci.yml", ci_text)):
+            if self_test_cmd not in text:
+                problems.append(f"{label}: missing `{self_test_cmd}`")
+            if not run_pat.search(text):
+                problems.append(f"{label}: missing `{script}` run")
+    return problems
+
+
+def tracked_files():
+    out = subprocess.run(["git", "ls-files"], capture_output=True, text=True, check=True).stdout
+    return out.splitlines()
+
+
+def scan():
+    tracked = tracked_files()
+    md_files = {}
+    for rel in tracked:
+        if rel.endswith(".md") and os.path.isfile(rel):
+            with open(rel, encoding="utf-8", errors="replace") as f:
+                md_files[rel] = f.read()
+
+    status = 0
+    for rel, number, msg in check_links(md_files, os.path.exists):
+        print(f"{rel}:{number}: {msg}")
+        status = 1
+
+    lint_scripts = [
+        rel
+        for rel in tracked
+        if rel.startswith("scripts/lint-") and os.path.isfile(rel) and os.access(rel, os.X_OK)
+    ]
+    with open("scripts/check", encoding="utf-8") as f:
+        check_text = f.read()
+    with open(".github/workflows/ci.yml", encoding="utf-8") as f:
+        ci_text = f.read()
+    for msg in check_lint_wiring(lint_scripts, check_text, ci_text):
+        print(msg)
+        status = 1
+    return status
+
+
+def self_test():
+    status = 0
+    docs = {
+        "README.md": (
+            "# Title\n\n"
+            "## Repeat\n\n"
+            "## Repeat\n\n"
+            "See [guide](docs/guide.md#good-section), [dup](#repeat-1), "
+            "[ref], [ext](https://example.com/x), `[ignored](nope.md)`.\n\n"
+            "```md\n[fenced](nope.md)\n```\n\n"
+            "[ref]: docs/guide.md\n"
+        ),
+        "docs/guide.md": "# Guide\n\n## Good Section\n\nBack to [root](../README.md#title).\n",
+    }
+    good = check_links(docs, lambda p: p in docs)
+    if good:
+        print(f"self-test: unexpected link errors on valid docs: {good}")
+        status = 1
+
+    bad_docs = {
+        "README.md": (
+            "# Title\n"
+            "See [missing](docs/nope.md) and [bad-anchor](docs/guide.md#missing) and [ref].\n"
+            "[ref]: docs/also-missing.md\n"
+        ),
+        "docs/guide.md": "# Guide\n",
+    }
+    bad = check_links(bad_docs, lambda p: p in bad_docs)
+    if len(bad) != 3:
+        print(f"self-test: expected 3 broken link errors, got {bad}")
+        status = 1
+
+    good_wiring = check_lint_wiring(
+        ["scripts/lint-demo"],
+        "scripts/lint-demo --self-test\nscripts/lint-demo\n",
+        "      - run: |\n          scripts/lint-demo --self-test\n          scripts/lint-demo\n",
+    )
+    if good_wiring:
+        print(f"self-test: unexpected wiring errors: {good_wiring}")
+        status = 1
+
+    bad_wiring = check_lint_wiring(
+        ["scripts/lint-demo"],
+        "scripts/lint-demo\n",
+        "echo nothing\n",
+    )
+    if len(bad_wiring) != 3:
+        print(f"self-test: expected 3 wiring errors, got {bad_wiring}")
+        status = 1
+
+    print("lint-docs self-test: " + ("ok" if status == 0 else "FAILED"))
+    return status
+
+
+def main():
+    if sys.argv[1:] == ["--self-test"]:
+        return self_test()
+    if sys.argv[1:]:
+        print(__doc__.split("Usage:")[1], file=sys.stderr)
+        return 2
+    os.chdir(
+        subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+    )
+    return scan()
+
+
+if __name__ == "__main__":
+    sys.exit(main())
