@@ -88,10 +88,11 @@ handling][driver-finish].
 
 ### Tab lifecycle and session identity
 
-Hybrid. `Tab.status: Status` is explicit, but `session: Option<SessionId>`,
-`closing: Option<Closing>`, `Backoff`, `known`, `open`, `record_pending`, and
-`failure` carry additional state. `Closing` distinguishes a manual stop
-(`Closing::Stop(SessionId)`) from a reconnect restart
+Hybrid. `Tab.status: Status` is explicit, `Tab.session: TabSession` (`None`,
+`Live(SessionId)`, or `Closing(Closing)`) makes a live session and a closing
+session mutually exclusive in the type system, and `Backoff`, `known`, `open`,
+`record_pending`, and `failure` carry additional state. `Closing` distinguishes
+a manual stop (`Closing::Stop(SessionId)`) from a reconnect restart
 (`Closing::Restart(SessionId)`). `Tabs.shown: Option<TabId>` and monotonic
 tab/session IDs add ownership.
 

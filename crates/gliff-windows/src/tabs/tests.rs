@@ -1417,3 +1417,220 @@ fn a_shorter_policy_changes_the_schedule() {
     tabs.ended(third, End::Error("x".into()), at(30));
     assert!(matches!(status_of(&tabs, "a@x"), Status::GaveUp(_)));
 }
+
+#[test]
+fn session_lifecycle_invariants_hold_across_arbitrary_sequences() {
+    use std::collections::HashMap;
+    use std::collections::HashSet;
+
+    let policy = crate::reconnect::Policy {
+        first_delay: Duration::from_millis(50),
+        max_delay: Duration::from_millis(200),
+        max_retries: 2,
+        stable_after: Duration::from_secs(5),
+    };
+    let hosts = [host("a@x"), host("b@x"), host("c@x")];
+
+    for seed in 1u64..=40 {
+        let mut rng = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+        let mut next = || {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            rng
+        };
+
+        let mut tabs = Tabs::new().with_policy(policy);
+        let mut now_ms = 0u64;
+        let mut started_ids: HashSet<SessionId> = HashSet::new();
+        let mut stopped_ids: HashSet<SessionId> = HashSet::new();
+        let mut known_sessions: Vec<SessionId> = Vec::new();
+        let mut closing_by_tab: HashMap<TabId, SessionId> = HashMap::new();
+        let mut window_closing = false;
+
+        for step in 0..120 {
+            let tab_ids: Vec<TabId> = tabs.iter().map(|t| t.id()).collect();
+            let live_sessions: Vec<SessionId> = tabs.iter().filter_map(|t| t.session()).collect();
+            let closing_sessions: Vec<SessionId> = closing_by_tab.values().copied().collect();
+
+            if step == 100 {
+                tabs.on_window_close();
+                window_closing = true;
+            }
+
+            let op = next() % 12;
+            let effects = match op {
+                0 => {
+                    let target = &hosts[(next() as usize) % hosts.len()];
+                    tabs.open(target)
+                }
+                1 if !tab_ids.is_empty() => {
+                    let id = tab_ids[(next() as usize) % tab_ids.len()];
+                    tabs.click(id)
+                }
+                2 if !tab_ids.is_empty() => {
+                    let id = tab_ids[(next() as usize) % tab_ids.len()];
+                    let prev_live = tabs.tab(id).and_then(|t| t.session());
+                    let fx = tabs.reconnect(id);
+                    if !window_closing
+                        && let Some(session) = prev_live
+                        && fx.contains(&Effect::Stop(session))
+                    {
+                        closing_by_tab.insert(id, session);
+                    }
+                    fx
+                }
+                3 => {
+                    let to = match next() % 4 {
+                        0 => SwitchTo::Next,
+                        1 => SwitchTo::Previous,
+                        2 => SwitchTo::Position(1 + (next() % 4) as u8),
+                        _ => SwitchTo::Position(0),
+                    };
+                    tabs.switch(to)
+                }
+                4 if !known_sessions.is_empty() => {
+                    let session = if !live_sessions.is_empty() && next().is_multiple_of(2) {
+                        live_sessions[(next() as usize) % live_sessions.len()]
+                    } else {
+                        known_sessions[(next() as usize) % known_sessions.len()]
+                    };
+                    now_ms += next() % 400;
+                    tabs.connected(session, at(now_ms))
+                }
+                5 if !known_sessions.is_empty() => {
+                    let session = if !live_sessions.is_empty() && next().is_multiple_of(2) {
+                        live_sessions[(next() as usize) % live_sessions.len()]
+                    } else {
+                        known_sessions[(next() as usize) % known_sessions.len()]
+                    };
+                    let why = match next() % 4 {
+                        0 => End::Closed,
+                        1 => End::Error("lost".into()),
+                        2 => End::Incompatible,
+                        _ => End::Ssh(SshFailure::KeyRefused),
+                    };
+                    now_ms += next() % 400;
+                    tabs.ended(session, why, at(now_ms))
+                }
+                6 => {
+                    now_ms += next() % 500;
+                    tabs.due(at(now_ms))
+                }
+                7 if !tab_ids.is_empty() => {
+                    let id = tab_ids[(next() as usize) % tab_ids.len()];
+                    let prev_live = tabs.tab(id).and_then(|t| t.session());
+                    let fx = tabs.stop(id);
+                    if let Some(session) = prev_live
+                        && fx.contains(&Effect::Stop(session))
+                    {
+                        closing_by_tab.insert(id, session);
+                    }
+                    fx
+                }
+                8 if !known_sessions.is_empty() => {
+                    let session = if !closing_sessions.is_empty() && next().is_multiple_of(2) {
+                        closing_sessions[(next() as usize) % closing_sessions.len()]
+                    } else {
+                        known_sessions[(next() as usize) % known_sessions.len()]
+                    };
+                    closing_by_tab.retain(|_, s| *s != session);
+                    tabs.closed(session)
+                }
+                9 if !tab_ids.is_empty() => {
+                    let id = tab_ids[(next() as usize) % tab_ids.len()];
+                    closing_by_tab.remove(&id);
+                    tabs.forget(id)
+                }
+                10 if !tab_ids.is_empty() => {
+                    let id = tab_ids[(next() as usize) % tab_ids.len()];
+                    let before = if next().is_multiple_of(3) {
+                        None
+                    } else {
+                        Some(tab_ids[(next() as usize) % tab_ids.len()])
+                    };
+                    tabs.move_tab(id, before)
+                }
+                _ => tabs.open(&hosts[(next() as usize) % hosts.len()]),
+            };
+
+            let mut saw_input_to = false;
+            for effect in &effects {
+                match effect {
+                    Effect::Start { tab, session, .. } => {
+                        assert!(
+                            !window_closing,
+                            "seed {seed} step {step}: started {session:?} after window_closing"
+                        );
+                        assert!(
+                            !closing_by_tab.contains_key(tab),
+                            "seed {seed} step {step}: started {session:?} while {tab:?} is still closing"
+                        );
+                        assert!(
+                            started_ids.insert(*session),
+                            "seed {seed} step {step}: session {session:?} started twice"
+                        );
+                        known_sessions.push(*session);
+                    }
+                    Effect::Stop(session) => {
+                        assert!(
+                            stopped_ids.insert(*session),
+                            "seed {seed} step {step}: session {session:?} stopped twice"
+                        );
+                    }
+                    Effect::InputTo(Some(session)) => {
+                        saw_input_to = true;
+                        let started_later = effects
+                            .iter()
+                            .skip_while(|e| !std::ptr::eq(*e, effect))
+                            .any(|e| matches!(e, Effect::Start { session: s, .. } if s == session));
+                        assert!(
+                            !started_later,
+                            "seed {seed} step {step}: InputTo preceded Start for {session:?}"
+                        );
+                    }
+                    Effect::InputTo(None) => saw_input_to = true,
+                    Effect::ReleaseInput(session) => {
+                        assert!(
+                            saw_input_to,
+                            "seed {seed} step {step}: ReleaseInput({session:?}) before InputTo"
+                        );
+                    }
+                    _ => {}
+                }
+            }
+
+            if let Some(shown) = tabs.shown() {
+                let view = tabs.tab(shown).expect("shown tab must exist");
+                assert_eq!(tabs.shown_session(), view.session());
+            } else {
+                assert_eq!(tabs.shown_session(), None);
+            }
+
+            let mut seen_live = HashSet::new();
+            for view in tabs.iter() {
+                if let Some(session) = view.session() {
+                    assert!(
+                        seen_live.insert(session),
+                        "seed {seed} step {step}: two tabs share live session {session:?}"
+                    );
+                    assert_eq!(
+                        tabs.tab_of(session).map(|t| t.id()),
+                        Some(view.id()),
+                        "seed {seed} step {step}: tab_of mismatch for {session:?}"
+                    );
+                    assert!(
+                        !matches!(
+                            view.status(),
+                            Status::Stopped
+                                | Status::GaveUp(_)
+                                | Status::Reconnecting { at: Some(_), .. }
+                        ),
+                        "seed {seed} step {step}: live session {session:?} with status {:?}",
+                        view.status()
+                    );
+                }
+            }
+        }
+    }
+}
