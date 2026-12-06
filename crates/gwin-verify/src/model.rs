@@ -79,21 +79,7 @@ pub fn resize_mode(req: (u32, u32), scale: f32, caps_max: (u32, u32)) -> Option<
     Some((headless_target(width, height, scale), scale))
 }
 
-/// Upstream `hypr_ipc::clean_mode`, the same arithmetic: round the mode down
-/// until the scale divides it into whole logical pixels, staying even.
-pub fn clean_mode(width: u32, height: u32, scale: f32) -> (u32, u32) {
-    let s = f64::from(scale);
-    let Some(q) = (1..=8u32).find(|q| {
-        let numerator = s * f64::from(*q);
-        (numerator - numerator.round()).abs() < 1e-4
-    }) else {
-        return (width, height);
-    };
-    let p = (s * f64::from(q)).round() as u32;
-    let step = if p.is_multiple_of(2) { p } else { 2 * p };
-    let fit = |v: u32| (v - v % step).max(step);
-    (fit(width), fit(height))
-}
+pub use gliff_windows::layout::clean_mode;
 
 /// Upstream `gliff_va::EncoderSettings::fit_extent`: the largest even size with the same
 /// aspect whose 16-aligned coded size fits the encoder maximum.

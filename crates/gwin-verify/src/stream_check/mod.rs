@@ -751,10 +751,9 @@ impl Run {
         let stats = self.core.stats().clone();
         let window = std::mem::take(&mut self.window);
         let fps = window.pictures as f64 / self.opts.window.as_secs_f64();
-        let mut decode = window.decode_ms.clone();
-        let p50 = measure::quantile(&mut decode, 0.5);
-        let p95 = measure::quantile(&mut decode, 0.95);
-        let max = decode.last().copied().unwrap_or(0.0);
+        let p50 = crate::line::quantile(&window.decode_ms, 0.5);
+        let p95 = crate::line::quantile(&window.decode_ms, 0.95);
+        let max = crate::line::quantile(&window.decode_ms, 1.0);
         let max_gap = measure::max_gap(&window.arrivals, self.opts.window);
         let stalls = measure::stalls(&window.arrivals, self.opts.window, self.opts.stall);
         let measured = self.measured;
