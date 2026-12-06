@@ -92,7 +92,7 @@ the Windows jobs in CI:
 `scripts/check --host-only` also runs `scripts/lint-terms`,
 `scripts/lint-ssh`, `scripts/lint-registry`, `scripts/lint-clip-log`,
 `scripts/lint-comments`, `scripts/lint-upstream-cite`,
-`scripts/lint-line-cite`, `formal/held-keys/run`, and
+`scripts/lint-line-cite`, `scripts/lint-docs`, `formal/held-keys/run`, and
 `scripts/lint-workflows`. CI runs those lints,
 the held-keys model, a Windows clippy and release build, and
 `cargo test -p gliff-windows` on Windows. See [CONTRIBUTING.md](CONTRIBUTING.md)

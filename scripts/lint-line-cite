@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Fails when a tracked file cites a source line as `<path>.<ext>:<line>`.
+"""Fails when a tracked file cites a source line as `<path>.<ext>:<line>` or `<path>.<ext>#L<line>`.
 
 A line number goes stale on the next edit above it. Cite a symbol by name
 instead (`session::Session::run`), or a permalink that pins a commit
 (`https://github.com/<owner>/<repo>/blob/<commit>/src/lib.rs#L12`). See
 docs/development.md, "Comments".
 
-A citation is a file name with one of the extensions in EXTENSIONS, a colon
-and digits, so host:port, addresses and times never match. Every tracked text
+A citation is a file name with one of the extensions in EXTENSIONS followed by
+`:<digits>` or `#L<digits>` (optionally `-L<digits>`), so host:port, addresses
+and times never match. Every tracked text
 file is read, so comments, docs and assert messages are all checked. A match
 inside a URL with a path segment of 7 to 40 hex digits (a pinned commit)
 passes. A real exception, such as a log format, goes in
@@ -29,7 +30,9 @@ EXTENSIONS = (
     "json", "tla", "cfg", "c", "h", "cc", "cpp", "hpp", "go", "js", "ts", "txt", "html", "xml",
 )
 CITE = re.compile(
-    r"(?<![\w.-])((?:[\w.-]+/)*[\w-][\w.-]*\.(?:" + "|".join(EXTENSIONS) + r")(?::\d+)+)(?!\w)"
+    r"(?<![\w.-])((?:[\w.-]+/)*[\w-][\w.-]*\.(?:"
+    + "|".join(EXTENSIONS)
+    + r")(?:(?::\d+)+|#L\d+(?:-L?\d+)?))(?!\w)"
 )
 URL = re.compile(r"https?://[^\s<>()\"'`\]]+")
 PINNED = re.compile(r"/[0-9a-f]{7,40}(?=/|#|$)")
@@ -90,11 +93,14 @@ def self_test():
         "[README](README" + ".md:10)",
         "crates/gliff-windows/src/a_b" + ".hlsl:3",
         "https://github.com/o/r/blob/main/src/lib" + ".rs:12",
+        "https://github.com/o/r/blob/main/src/lib" + ".rs#L12",
+        "see src/lib" + ".rs#L12-L20",
     ]
     good = [
         "see `session::Session::run`",
         "foo" + ".rs::bar",
         f"https://github.com/omacom/gliff/blob/{commit}/src/lib" + ".rs#L12",
+        f"https://github.com/omacom/gliff/blob/{commit}/src/lib" + ".rs#L12-L20",
         f"https://github.com/omacom/gliff/blob/{commit[:7]}/src/lib" + ".rs:12",
         "connect to localhost:22 or 127.0.0.1:8080 or example.com:443",
         "at 12:30, version 0.4.1",

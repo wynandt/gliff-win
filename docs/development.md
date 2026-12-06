@@ -91,29 +91,33 @@ In order:
    every upstream Gliff revision a tracked file names is the one pinned in
    `Cargo.toml` (see [Comments](#comments)). Needs Python 3.
 7. `scripts/lint-line-cite --self-test`, then `scripts/lint-line-cite`: no
-   tracked file cites a source line as `<path>.<ext>:<line>`, except a
-   permalink that pins a commit or an entry in `scripts/lint-line-cite.allow`
-   (see [Comments](#comments)). Needs Python 3.
-8. `formal/held-keys/run`: model-check holding and releasing keys with TLC.
+   tracked file cites a source line as `<path>.<ext>:<line>` or unpinned
+   `<path>.<ext>#L<line>`, except a permalink that pins a commit or an entry in
+   `scripts/lint-line-cite.allow` (see [Comments](#comments)). Needs Python 3.
+8. `scripts/lint-docs --self-test`, then `scripts/lint-docs`: every relative
+   Markdown link points to an existing file (and existing heading anchor for
+   `.md#anchor`), and every executable `scripts/lint-*` script is wired into
+   both `scripts/check` and `.github/workflows/ci.yml`. Needs Python 3.
+9. `formal/held-keys/run`: model-check holding and releasing keys with TLC.
    On x86-64 Linux the first run downloads a pinned TLC and a pinned Java
    runtime into `target/tla-tools` (SHA-256 checked). Needs the network that
    first time. About half a minute; see
    [formal/held-keys](../formal/held-keys/README.md).
-9. `cargo fmt --all -- --check`.
-10. `cargo clippy --workspace --all-targets --locked -- -D warnings`.
-11. `cargo test --workspace --locked`.
-12. `scripts/lint-workflows --self-test`, then `scripts/lint-workflows`: lint
-   the files in `.github/workflows` (see [CI and release](#ci-and-release)).
-   Needs Python 3 and Go, and the network the first time (it installs two
-   pinned tools under `target/`).
-13. Unless `--host-only`: `cargo xwin clippy ... -D warnings`, again with
+10. `cargo fmt --all -- --check`.
+11. `cargo clippy --workspace --all-targets --locked -- -D warnings`.
+12. `cargo test --workspace --locked`.
+13. `scripts/lint-workflows --self-test`, then `scripts/lint-workflows`: lint
+    the files in `.github/workflows` (see [CI and release](#ci-and-release)).
+    Needs Python 3 and Go, and the network the first time (it installs two
+    pinned tools under `target/`).
+14. Unless `--host-only`: `cargo xwin clippy ... -D warnings`, again with
     `--features test-hooks`, and `cargo xwin build --release` for
     `x86_64-pc-windows-msvc`.
 
 It prints `check: all green` at the end. A full run takes several minutes;
 `--host-only` skips the Windows steps (use it while editing, run the full gate
-before you push). Win32 code is checked only by step 12, the Windows CI jobs
-and by hand on a real machine.
+before you push). Win32 code is checked only by the final MSVC step, the
+Windows CI jobs and by hand on a real machine.
 
 ## Run on one machine
 
@@ -571,6 +575,6 @@ with the hashes of its wheels from the
 
 Two settings live in the repository on GitHub, not in this tree: the ruleset
 that protects `main` and who may push `v*` tags. Review both before the
-repository goes public. The ruleset's required checks must match the four
+repository goes public. The ruleset's required checks must match the five
 check names in the table above exactly; a name that never reports blocks every
 merge.
