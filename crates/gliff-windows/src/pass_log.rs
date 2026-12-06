@@ -8,6 +8,15 @@ use std::collections::VecDeque;
 
 use crate::grab_state::HookMode;
 use crate::keymap::Press;
+use crate::modifiers::VK_CONTROL;
+use crate::modifiers::VK_LCONTROL;
+use crate::modifiers::VK_LMENU;
+use crate::modifiers::VK_LSHIFT;
+use crate::modifiers::VK_MENU;
+use crate::modifiers::VK_RCONTROL;
+use crate::modifiers::VK_RMENU;
+use crate::modifiers::VK_RSHIFT;
+use crate::modifiers::VK_SHIFT;
 
 /// `dwExtraInfo` on keys this client injects, so the hook lets them through.
 pub const OWN_TAG: usize = 0x676c_6966;
@@ -21,16 +30,6 @@ const LIFETIME_MS: i32 = 1000;
 const KEEP_MS: i32 = 5000;
 /// Notes kept; older ones are dropped first.
 const CAPACITY: usize = 32;
-
-const VK_SHIFT: u16 = 0x10;
-const VK_CONTROL: u16 = 0x11;
-const VK_MENU: u16 = 0x12;
-const VK_LSHIFT: u16 = 0xa0;
-const VK_RSHIFT: u16 = 0xa1;
-const VK_LCONTROL: u16 = 0xa2;
-const VK_RCONTROL: u16 = 0xa3;
-const VK_LMENU: u16 = 0xa4;
-const VK_RMENU: u16 = 0xa5;
 
 /// The hook reports left and right modifiers, a key message the generic one;
 /// both map to the generic key here.

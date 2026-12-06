@@ -15,6 +15,7 @@ use anyhow::bail;
 use gliff_windows::lock_policy::Registry;
 use gliff_windows::lock_policy::StoredMarker;
 use gliff_windows::lockreg::WinRegistry;
+use gliff_windows::win32::VK_F23;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Foundation::LPARAM;
 use windows::Win32::Foundation::WPARAM;
@@ -39,9 +40,6 @@ use crate::input_check::lock::LockHarness;
 use crate::input_check::lock::Reading;
 use crate::input_check::remote_log::Entry;
 use crate::input_check::scan::chord_presses;
-
-/// `VK_F23`, the client's panic test key.
-const VK_F23: u16 = 0x86;
 
 /// Watches whether the input desktop is the user's. While the Windows machine is
 /// locked it is not, and this process cannot open it.

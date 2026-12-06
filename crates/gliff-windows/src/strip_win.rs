@@ -44,6 +44,7 @@ use windows::Win32::System::Memory::GMEM_MOVEABLE;
 use windows::Win32::System::Memory::GlobalAlloc;
 use windows::Win32::System::Memory::GlobalLock;
 use windows::Win32::System::Memory::GlobalUnlock;
+use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows::Win32::UI::Input::KeyboardAndMouse::SetCapture;
@@ -1149,7 +1150,6 @@ fn chevron_menu() {
 
 /// Puts `text` on the clipboard as the user's explicit choice.
 pub fn copy_text(owner: HWND, text: &str) -> windows::core::Result<()> {
-    const CF_UNICODETEXT: u32 = 13;
     let wide: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
     let bytes = wide.len() * 2;
     // SAFETY: the clipboard is opened and closed here; the global block is
@@ -1170,7 +1170,7 @@ pub fn copy_text(owner: HWND, text: &str) -> windows::core::Result<()> {
         }
         let _ = EmptyClipboard();
         let result = SetClipboardData(
-            CF_UNICODETEXT,
+            u32::from(CF_UNICODETEXT.0),
             Some(windows::Win32::Foundation::HANDLE(block.0)),
         );
         let _ = CloseClipboard();

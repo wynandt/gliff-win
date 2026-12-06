@@ -13,11 +13,10 @@ mod on {
 
     use crate::cli::Args;
     use crate::keymap::Press;
+    use crate::win32::VK_F23;
 
     /// The only key the stall test applies to.
     const VK_F24: u16 = 0x87;
-    /// The key that makes the hook panic under `--test-panic`.
-    const VK_F23: u16 = 0x86;
 
     /// A test-only way to prove the hook survives a slow callback: the next
     /// `times` Downs of F24 make the callback wait `delay`.
