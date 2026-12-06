@@ -26,11 +26,7 @@ pub struct FrameSlot {
 
 impl FrameSlot {
     pub fn put(&self, picture: Picture) -> Put {
-        let old = self
-            .picture
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .replace(picture);
+        let old = crate::sync::lock(&self.picture).replace(picture);
         match old {
             Some(_) => {
                 self.dropped.fetch_add(1, Ordering::Relaxed);
@@ -41,10 +37,7 @@ impl FrameSlot {
     }
 
     pub fn take(&self) -> Option<Picture> {
-        self.picture
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
+        crate::sync::lock(&self.picture).take()
     }
 
     /// Pictures replaced before they were taken.

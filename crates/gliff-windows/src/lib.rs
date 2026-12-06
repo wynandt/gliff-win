@@ -88,6 +88,7 @@ pub mod strip_gdi;
 #[cfg(windows)]
 pub mod strip_win;
 pub mod super_l;
+pub mod sync;
 pub mod system_paths;
 pub mod tabs;
 #[cfg(test)]

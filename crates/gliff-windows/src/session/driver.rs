@@ -160,10 +160,7 @@ impl SessionHandle {
 
     /// A snapshot of the counters.
     pub fn stats(&self) -> SessionStats {
-        self.stats
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone()
+        crate::sync::lock(&self.stats).clone()
     }
 
     pub fn is_finished(&self) -> bool {
@@ -302,10 +299,7 @@ impl Out {
     fn publish(&self, stats: &SessionStats, decoder: DecoderKind) {
         let mut stats = stats.clone();
         stats.decoder = Some(decoder);
-        *self
-            .stats
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = stats;
+        *crate::sync::lock(&self.stats) = stats;
     }
 
     /// A session that never reached the protocol: tell the UI it ended.

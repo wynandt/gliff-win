@@ -214,20 +214,13 @@ struct WinHost {
 
 impl WinHost {
     fn take(&self) -> Vec<HostEvent> {
-        self.queue
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .drain(..)
-            .collect()
+        crate::sync::lock(&self.queue).drain(..).collect()
     }
 }
 
 impl Host for WinHost {
     fn event(&self, event: HostEvent) {
-        self.queue
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push_back(event);
+        crate::sync::lock(&self.queue).push_back(event);
         let hwnd = hwnd_of(self.hwnd.load(Ordering::Acquire));
         // SAFETY: PostMessageW takes any HWND value; a window that is gone
         // makes it fail, and nothing is left to wake.

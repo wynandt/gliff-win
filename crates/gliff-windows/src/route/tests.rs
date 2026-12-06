@@ -106,7 +106,7 @@ fn the_old_session_ends_every_key_up_whatever_the_timing() {
 
 fn send_outside_the_lock(route: &InputRoute<Cmd>, gap: &dyn Fn(), command: Cmd) -> bool {
     let sender = {
-        let target = route.target.lock().expect("lock");
+        let target = crate::sync::lock(&route.target);
         target.as_ref().map(|(_, sender)| sender.clone())
     };
     gap();

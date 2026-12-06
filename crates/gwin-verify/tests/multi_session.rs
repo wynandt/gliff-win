@@ -56,9 +56,7 @@ struct Held {
 
 impl Gate {
     fn lock(&self) -> MutexGuard<'_, GateState> {
-        self.state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        gliff_windows::sync::lock(&self.state)
     }
 
     fn shared(&self) -> Held {

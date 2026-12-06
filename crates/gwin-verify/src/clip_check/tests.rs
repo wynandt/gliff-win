@@ -688,9 +688,7 @@ mod over_ssh {
 
     #[test]
     fn a_tree_copied_over_ssh_reads_back_by_path_size_and_hash() {
-        let _turn = FAKE_CLIPBOARD
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _turn = gliff_windows::sync::lock(&FAKE_CLIPBOARD);
         let (remote, dir) = scratch_remote("tree");
         let spec = tree();
         remote.set_files(&spec).expect("copy");
@@ -710,9 +708,7 @@ mod over_ssh {
 
     #[test]
     fn a_replaced_tree_leaves_nothing_of_the_old_one() {
-        let _turn = FAKE_CLIPBOARD
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _turn = gliff_windows::sync::lock(&FAKE_CLIPBOARD);
         let (remote, _dir) = scratch_remote("replace");
         remote.set_files(&tree()).expect("copy");
         let small = Spec {
@@ -730,9 +726,7 @@ mod over_ssh {
 
     #[test]
     fn a_remote_clipboard_with_text_only_has_no_files() {
-        let _turn = FAKE_CLIPBOARD
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _turn = gliff_windows::sync::lock(&FAKE_CLIPBOARD);
         let (remote, _dir) = scratch_remote("text");
         remote.set_text("just text").expect("copy");
         assert_eq!(remote.files().expect("paste"), None);
@@ -740,9 +734,7 @@ mod over_ssh {
 
     #[test]
     fn text_copied_over_ssh_reads_back_exactly() {
-        let _turn = FAKE_CLIPBOARD
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _turn = gliff_windows::sync::lock(&FAKE_CLIPBOARD);
         let remote = remote();
         let text = "caf\u{e9} \u{1f389}\nline two \"quoted\" 'single' $HOME `tick`";
         remote.set_text(text).expect("copy");
@@ -751,9 +743,7 @@ mod over_ssh {
 
     #[test]
     fn an_empty_remote_clipboard_reads_as_none() {
-        let _turn = FAKE_CLIPBOARD
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _turn = gliff_windows::sync::lock(&FAKE_CLIPBOARD);
         let _ = std::fs::remove_file(fake_file());
         assert_eq!(remote().text().expect("paste"), None);
         assert_eq!(remote().image().expect("paste"), None);
@@ -771,9 +761,7 @@ mod over_ssh {
 
     #[test]
     fn a_picture_copied_over_ssh_reads_back_byte_for_byte() {
-        let _turn = FAKE_CLIPBOARD
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _turn = gliff_windows::sync::lock(&FAKE_CLIPBOARD);
         let remote = remote();
         let png = noisy_png();
         assert!(png.len() > 300_000, "{}", png.len());
@@ -783,9 +771,7 @@ mod over_ssh {
 
     #[test]
     fn a_remote_clipboard_holds_one_type_at_a_time() {
-        let _turn = FAKE_CLIPBOARD
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _turn = gliff_windows::sync::lock(&FAKE_CLIPBOARD);
         let remote = remote();
         remote.set_text("words").expect("copy");
         assert_eq!(remote.image().expect("paste"), None, "text is no picture");

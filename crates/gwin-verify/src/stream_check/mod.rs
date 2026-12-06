@@ -328,7 +328,7 @@ pub async fn run(opts: Options) -> Line {
                     while !stop.load(Ordering::Relaxed) {
                         std::thread::sleep(every);
                         if let Some(p) = slot.take() {
-                            *last.lock().expect("picture lock") = Some(p);
+                            *gliff_windows::sync::lock(&last) = Some(p);
                         }
                     }
                 }
@@ -686,7 +686,7 @@ impl Run {
             Some(slot) => {
                 slot.put(picture);
             }
-            None => *self.last_picture.lock().expect("picture lock") = Some(picture),
+            None => *gliff_windows::sync::lock(&self.last_picture) = Some(picture),
         }
     }
 
@@ -816,7 +816,7 @@ impl Run {
         for why in probes.iter().filter_map(|p| p.as_ref().err()) {
             self.failures.push(Failure::Placement(why.clone()));
         }
-        let picture = self.last_picture.lock().expect("picture lock").take();
+        let picture = take_last_picture(&self.last_picture);
         let pattern_json = match (&picture, measured) {
             (Some(p), _) => {
                 let bgra = p.frame.to_bgra();
@@ -973,6 +973,10 @@ impl Run {
     }
 }
 
+fn take_last_picture(last_picture: &Mutex<Option<Picture>>) -> Option<Picture> {
+    gliff_windows::sync::lock(last_picture).take()
+}
+
 fn note_consumer_join(failures: &mut Vec<Failure>, result: std::thread::Result<()>) {
     if result.is_err() {
         failures.push(Failure::Link("consumer panicked".to_owned()));
@@ -981,8 +985,40 @@ fn note_consumer_join(failures: &mut Vec<Failure>, result: std::thread::Result<(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::Mutex;
+
+    use gliff_windows::session::Geometry;
+    use gliff_windows::session::Picture;
+    use gliff_windows::yuv::YuvFrame;
+
     use super::Failure;
     use super::note_consumer_join;
+    use super::take_last_picture;
+
+    #[test]
+    fn a_poisoned_last_picture_lock_recovers_without_panicking() {
+        let last = Arc::new(Mutex::new(None));
+        let holder = Arc::clone(&last);
+        let joined = std::thread::spawn(move || {
+            let mut guard = gliff_windows::sync::lock(&holder);
+            *guard = Some(Picture {
+                frame: YuvFrame::solid((2, 2), [16, 128, 128]).expect("2x2 picture"),
+                geometry: Geometry {
+                    stream: (2, 2),
+                    view: (2, 2),
+                    scale_milli: 1000,
+                },
+                frame_id: 7,
+            });
+            panic!("poison last_picture");
+        })
+        .join();
+        assert!(joined.is_err());
+        assert!(last.is_poisoned());
+        let picture = take_last_picture(&last).expect("recovered picture");
+        assert_eq!(picture.frame_id, 7);
+    }
 
     #[test]
     fn a_consumer_panic_is_recorded_as_a_link_failure() {
