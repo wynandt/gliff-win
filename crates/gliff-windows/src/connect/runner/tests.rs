@@ -139,7 +139,7 @@ mod real {
     static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn serial() -> std::sync::MutexGuard<'static, ()> {
-        SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+        crate::sync::lock(&SERIAL)
     }
 
     #[test]

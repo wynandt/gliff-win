@@ -41,11 +41,7 @@ impl YuvPool {
     /// are whatever the last user left, so callers overwrite all of it.
     pub fn get(&self, len: usize) -> PooledBuf {
         let reused = {
-            let mut idle = self
-                .shared
-                .idle
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut idle = crate::sync::lock(&self.shared.idle);
             idle.iter()
                 .position(|b| b.len() == len)
                 .map(|i| idle.swap_remove(i))
@@ -58,11 +54,7 @@ impl YuvPool {
 
     /// Idle buffers waiting for reuse.
     pub fn idle(&self) -> usize {
-        self.shared
-            .idle
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .len()
+        crate::sync::lock(&self.shared.idle).len()
     }
 }
 
@@ -101,10 +93,7 @@ impl Drop for PooledBuf {
         let Some(home) = self.home.upgrade() else {
             return;
         };
-        let mut idle = home
-            .idle
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut idle = crate::sync::lock(&home.idle);
         if idle.len() < home.keep {
             idle.push(std::mem::take(&mut self.buf));
         }

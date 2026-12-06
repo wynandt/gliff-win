@@ -9,7 +9,6 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::OnceLock;
-use std::sync::PoisonError;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
@@ -115,7 +114,7 @@ pub fn line(message: &str) {
     };
     let stamp = timestamp(unix_secs(SystemTime::now()));
     let text = format!("{stamp} {message}\n");
-    let mut sink = log.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut sink = crate::sync::lock(log);
     let text = match sink.budget.admit(text.len() as u64) {
         Fate::Write => text,
         Fate::Notice => {

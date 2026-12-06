@@ -50,7 +50,7 @@ struct Recorder(Mutex<mpsc::Sender<HostEvent>>);
 
 impl Host for Recorder {
     fn event(&self, event: HostEvent) {
-        let _ = self.0.lock().expect("the recorder lock").send(event);
+        let _ = crate::sync::lock(&self.0).send(event);
     }
 }
 
@@ -79,7 +79,7 @@ fn rig(label: &str, prepare: impl FnOnce(&Path)) -> Rig {
     let engine = spawn(
         port,
         Arc::new(move |msg, payload| {
-            let _ = wire_tx.lock().expect("the wire lock").send((msg, payload));
+            let _ = crate::sync::lock(&wire_tx).send((msg, payload));
         }),
     )
     .expect("start the engine thread");

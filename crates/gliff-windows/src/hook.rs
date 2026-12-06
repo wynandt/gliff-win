@@ -12,7 +12,6 @@ use std::convert::Infallible;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::OnceLock;
-use std::sync::PoisonError;
 use std::sync::atomic::AtomicIsize;
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::AtomicU64;
@@ -126,11 +125,7 @@ pub fn set_switch_window(hwnd: HWND) {
 /// Replaces the release chord and the switch chords the hook watches for.
 /// Takes effect with the next key.
 pub fn set_chords(release: Chord, switch: SwitchChords) {
-    if let Some(watch) = WATCH
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .as_mut()
-    {
+    if let Some(watch) = crate::sync::lock(&WATCH).as_mut() {
         watch.set_chords(release, switch);
     }
 }
@@ -161,19 +156,13 @@ static PASSED: Mutex<PassLog> = Mutex::new(PassLog::new());
 /// True if the hook let this key through on purpose a moment ago, so the key
 /// message that just reached the window is not a sign of a silent hook.
 pub fn was_passed(vk: u16, press: Press, time_ms: u32) -> bool {
-    PASSED
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .take(vk, press, time_ms)
+    crate::sync::lock(&PASSED).take(vk, press, time_ms)
 }
 
 /// True if the hook noted this key's family a while ago (see
 /// [`PassLog::noted_near`]); for the silent-hook line.
 pub fn noted_near(vk: u16, time_ms: u32) -> bool {
-    PASSED
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .noted_near(vk, time_ms)
+    crate::sync::lock(&PASSED).noted_near(vk, time_ms)
 }
 
 /// How the hook's callbacks went since it was installed, kept in atomics
@@ -232,10 +221,7 @@ static LEDGER: Mutex<KeyLedger> = Mutex::new(KeyLedger::new());
 static PHYSICAL: Mutex<Physical> = Mutex::new(Physical::new());
 
 fn physical_saw(vk: u16, press: Press) {
-    PHYSICAL
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .saw(vk, press);
+    crate::sync::lock(&PHYSICAL).saw(vk, press);
 }
 
 /// The Win keys whose Up the hook kept from Windows (see
@@ -243,7 +229,7 @@ fn physical_saw(vk: u16, press: Press) {
 static WIN_OWED: Mutex<WinOwed> = Mutex::new(WinOwed::new());
 
 fn win_owed() -> std::sync::MutexGuard<'static, WinOwed> {
-    WIN_OWED.lock().unwrap_or_else(PoisonError::into_inner)
+    crate::sync::lock(&WIN_OWED)
 }
 
 /// Every Win key whose Up Windows is still owed, for the exit's release. A
@@ -282,7 +268,7 @@ fn note_win(vk: u16, press: Press, swallowed: bool, time_ms: u32) {
 /// taken for a silent hook.
 fn give_win_up(vk: u16, time_ms: u32) {
     {
-        let mut passed = PASSED.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut passed = crate::sync::lock(&PASSED);
         passed.record(VK_MASK, Press::Down, time_ms);
         passed.record(VK_MASK, Press::Up, time_ms);
         passed.record(vk, Press::Up, time_ms);
@@ -300,19 +286,13 @@ fn give_win_up(vk: u16, time_ms: u32) {
 
 /// What the hook has seen so far, as a copy.
 fn physical_now() -> Physical {
-    PHYSICAL
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
+    crate::sync::lock(&PHYSICAL).clone()
 }
 
 /// True if the hook has handled an event of this key later than a key
 /// message from `time_ms` (see [`Physical::saw_later`]).
 pub fn saw_later(key: KeyId, time_ms: u32) -> bool {
-    PHYSICAL
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .saw_later(key, time_ms)
+    crate::sync::lock(&PHYSICAL).saw_later(key, time_ms)
 }
 
 /// What Windows, the ledger and the hook's own view say is down: a count and
@@ -324,18 +304,8 @@ fn state_line() -> String {
          ledger (Windows saw go down): {}; user holds (hook's view): {}",
         describe_down(held_keys()),
         describe_down(win_owed().owed()),
-        describe_down(
-            LEDGER
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .windows_held()
-        ),
-        describe_down(
-            PHYSICAL
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .down_keys()
-        )
+        describe_down(crate::sync::lock(&LEDGER).windows_held()),
+        describe_down(crate::sync::lock(&PHYSICAL).down_keys())
     )
 }
 
@@ -368,7 +338,7 @@ fn release_at_reinstall() -> Vec<crate::modifiers::Modifier> {
 /// wants: after the release chord the hook is off until the UI thread has
 /// caught up.
 pub fn mode() -> HookMode {
-    GATE.lock().unwrap_or_else(PoisonError::into_inner).mode()
+    crate::sync::lock(&GATE).mode()
 }
 
 /// A key message reached the window while the hook looked silent, and `sent`
@@ -378,11 +348,8 @@ pub fn mode() -> HookMode {
 pub fn note_legacy(key: KeyId, press: Press, sent: bool, time_ms: u32) {
     let vk = key.vk();
     physical_saw(vk, press);
-    let _gate = GATE.lock().unwrap_or_else(PoisonError::into_inner);
-    LEDGER
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .legacy(key, press, sent, time_ms);
+    let _gate = crate::sync::lock(&GATE);
+    crate::sync::lock(&LEDGER).legacy(key, press, sent, time_ms);
 }
 
 /// The virtual keys Windows has down now, for [`crate::pass_log::silent_line`],
@@ -397,23 +364,20 @@ pub fn held_now() -> Vec<u16> {
 /// back by itself (the release chord), a request for a grab is refused until
 /// [`release_handled`].
 pub fn set_mode(mode: HookMode) {
-    let mut gate = GATE.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut gate = crate::sync::lock(&GATE);
     let was = gate.mode();
     let now = gate.request(mode);
     let ended = (was == HookMode::Grab && now != HookMode::Grab).then(state_line);
     if was == HookMode::Off && now != HookMode::Off {
-        PHYSICAL
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .forget();
+        crate::sync::lock(&PHYSICAL).forget();
     }
-    let mut ledger = LEDGER.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut ledger = crate::sync::lock(&LEDGER);
     if now != HookMode::Grab {
         ledger.forget_windows();
     } else if was != HookMode::Grab {
         ledger.seed(held_keys());
     }
-    let mut watch = WATCH.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut watch = crate::sync::lock(&WATCH);
     if let Some(watch) = watch.as_mut() {
         if now == HookMode::Off {
             watch.clear();
@@ -432,18 +396,14 @@ pub fn set_mode(mode: HookMode) {
 /// The UI thread has taken in a release chord: its state no longer wants a
 /// grab, so the hook may be asked for one again (a click).
 pub fn release_handled() {
-    GATE.lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .acknowledge();
+    crate::sync::lock(&GATE).acknowledge();
 }
 
 /// One UI tick: true when a release chord the hook fired has waited too long
 /// for [`release_handled`] (see [`HookGate::overdue`]). The caller then takes
 /// the chord in and calls [`release_handled`].
 pub fn release_overdue() -> bool {
-    GATE.lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .overdue()
+    crate::sync::lock(&GATE).overdue()
 }
 
 /// The virtual keys Windows has down now. Virtual keys 1 to 6 are the mouse
@@ -460,9 +420,7 @@ fn held_keys() -> Vec<u16> {
 
 /// Feeds the key to the chord watch; what it decided, if a chord completed. Locked only under [`GATE`].
 fn watch_decides(raw: &RawKey) -> Option<WatchDecision> {
-    WATCH
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+    crate::sync::lock(&WATCH)
         .as_mut()
         .and_then(|watch| watch.push(raw))
 }
@@ -509,7 +467,7 @@ impl HookThread {
     ) -> Result<Self, String> {
         reset_timing();
         let mode = {
-            let gate = GATE.lock().unwrap_or_else(PoisonError::into_inner);
+            let gate = crate::sync::lock(&GATE);
             let mode = gate.mode();
             let held = if mode == HookMode::Off {
                 Vec::new()
@@ -517,14 +475,14 @@ impl HookThread {
                 held_keys()
             };
             if mode == HookMode::Grab {
-                LEDGER
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .reinstall(held.iter().copied());
+                crate::sync::lock(&LEDGER).reinstall(held.iter().copied());
             }
-            *WATCH.lock().unwrap_or_else(PoisonError::into_inner) = Some(
-                ChordWatch::after_reinstall(release_chord, switch_chords, mode, held),
-            );
+            *crate::sync::lock(&WATCH) = Some(ChordWatch::after_reinstall(
+                release_chord,
+                switch_chords,
+                mode,
+                held,
+            ));
             mode
         };
         let remote = (mode == HookMode::Grab).then(|| cmds.clone());
@@ -554,10 +512,7 @@ impl HookThread {
                         state_line()
                     ));
                     if let Some(remote) = remote {
-                        let user_holds = PHYSICAL
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .held_modifiers();
+                        let user_holds = crate::sync::lock(&PHYSICAL).held_modifiers();
                         remote.send(UiCmd::ClearModifiers { user_holds });
                         crate::logging::line(
                             "hook installed again: told the remote Win, Ctrl, Alt and Shift are \
@@ -713,28 +668,20 @@ impl Ctx {
             _ => return false,
         };
         let vk = key.vkCode as u16;
-        if PASSED
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .note_if_own(key.dwExtraInfo, vk, press, key.time)
-        {
+        if crate::sync::lock(&PASSED).note_if_own(key.dwExtraInfo, vk, press, key.time) {
             return false;
         }
         {
-            let mut real = PHYSICAL.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut real = crate::sync::lock(&PHYSICAL);
             real.saw(vk, press);
             let extended = key.flags.0 & LLKHF_EXTENDED.0 != 0;
             real.moved(KeyId::of_hook(vk, extended), key.time);
         }
         self.test_hooks
             .on_key(vk, press, key.flags.0 & LLKHF_INJECTED.0 != 0);
-        let mut gate = GATE.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut gate = crate::sync::lock(&GATE);
         let id = KeyId::of_hook(vk, key.flags.0 & LLKHF_EXTENDED.0 != 0);
-        if LEDGER
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .window_took(id, press, key.time)
-        {
+        if crate::sync::lock(&LEDGER).window_took(id, press, key.time) {
             drop(gate);
             crate::logging::line(&format!(
                 "keyboard hook: a key the window already sent came late from a hook call \
@@ -776,17 +723,12 @@ impl Ctx {
         match fate {
             Fate::Release => {
                 gate.chord_fired();
-                WATCH
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
+                crate::sync::lock(&WATCH)
                     .iter_mut()
                     .for_each(ChordWatch::clear);
                 let sent = self.cmds.send(UiCmd::ReleaseGrab);
                 if sent {
-                    LEDGER
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .take_remote_held();
+                    crate::sync::lock(&LEDGER).take_remote_held();
                 }
                 return sent;
             }
@@ -811,17 +753,11 @@ impl Ctx {
     }
 
     fn grab(&mut self, raw: RawKey) -> bool {
-        let route = LEDGER
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .route(raw.vk, raw.press);
+        let route = crate::sync::lock(&LEDGER).route(raw.vk, raw.press);
         let forwards = self.policy.forwards(&raw);
         if route != Route::Remote || !forwards {
             self.chords.push(raw.vk, raw.press, true);
-            PASSED
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .record(raw.vk, raw.press, raw.time_ms);
+            crate::sync::lock(&PASSED).record(raw.vk, raw.press, raw.time_ms);
             if route == (Route::Windows { remote: true }) && forwards {
                 let _ = self.cmds.send(UiCmd::Key(raw));
             }
@@ -839,15 +775,12 @@ impl Ctx {
         }
         let (vk, press, time_ms) = (raw.vk, raw.press, raw.time_ms);
         let sent = self.cmds.send(UiCmd::Key(raw));
-        let mut ledger = LEDGER.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut ledger = crate::sync::lock(&LEDGER);
         if sent {
             ledger.remote_saw(vk, press);
         } else {
             ledger.windows_saw(vk, press);
-            PASSED
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .record(vk, press, time_ms);
+            crate::sync::lock(&PASSED).record(vk, press, time_ms);
         }
         sent
     }
@@ -862,14 +795,8 @@ impl Ctx {
             return;
         }
         self.chords.push(raw.vk, raw.press, true);
-        LEDGER
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .windows_saw(raw.vk, raw.press);
-        PASSED
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .record(raw.vk, raw.press, raw.time_ms);
+        crate::sync::lock(&LEDGER).windows_saw(raw.vk, raw.press);
+        crate::sync::lock(&PASSED).record(raw.vk, raw.press, raw.time_ms);
     }
 
     /// The grab ended (or the hook found it had): the remote machine lets go
@@ -877,10 +804,7 @@ impl Ctx {
     /// this too when it ends a grab; this covers a command that did not get
     /// through.
     fn release_remote(&self) {
-        let held = LEDGER
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take_remote_held();
+        let held = crate::sync::lock(&LEDGER).take_remote_held();
         if !held.is_empty() {
             let _ = self.cmds.send(UiCmd::ReleaseInput);
         }
@@ -896,9 +820,9 @@ impl Ctx {
         if !self.cmds.send(UiCmd::ReleaseInput) {
             return false;
         }
-        let mut ledger = LEDGER.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut ledger = crate::sync::lock(&LEDGER);
         ledger.take_remote_held();
-        let mut passed = PASSED.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut passed = crate::sync::lock(&PASSED);
         let mut inputs = Vec::with_capacity(modifiers.len() + 2);
         for &vk in modifiers {
             ledger.windows_saw(vk, Press::Down);

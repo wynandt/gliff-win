@@ -18,7 +18,6 @@
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::sync::PoisonError;
 
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -46,7 +45,7 @@ impl<C> InputRoute<C> {
     /// Sends a command to the current session. False when there is none or
     /// its channel is closed: the caller lets the event through to Windows.
     pub fn send(&self, command: C) -> bool {
-        let target = self.target.lock().unwrap_or_else(PoisonError::into_inner);
+        let target = crate::sync::lock(&self.target);
         match target.as_ref() {
             Some((_, sender)) => sender.send(command).is_ok(),
             None => false,
@@ -56,15 +55,13 @@ impl<C> InputRoute<C> {
     /// Moves the route and returns the session it pointed at. Every command
     /// `send` accepted before this returns is in the old session's channel.
     pub fn switch(&self, to: Option<(SessionId, UnboundedSender<C>)>) -> Option<SessionId> {
-        let mut target = self.target.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut target = crate::sync::lock(&self.target);
         std::mem::replace(&mut *target, to).map(|(session, _)| session)
     }
 
     /// The session the route points at.
     pub fn target(&self) -> Option<SessionId> {
-        self.target
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        crate::sync::lock(&self.target)
             .as_ref()
             .map(|(session, _)| *session)
     }

@@ -90,7 +90,7 @@ fn a_poisoned_log_lock_still_writes_the_line() {
 
     let log = super::LOG.get().expect("init opened the log");
     let joined = std::thread::spawn(|| {
-        let _guard = log.lock().expect("the log lock");
+        let _guard = crate::sync::lock(log);
         panic!("poison the log lock");
     })
     .join();

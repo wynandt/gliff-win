@@ -203,7 +203,7 @@ fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> Reader {
                 if n == 0 {
                     break;
                 }
-                let mut kept = sink.lock().unwrap_or_else(|e| e.into_inner());
+                let mut kept = crate::sync::lock(&sink);
                 let room = (KEEP_BYTES as usize).saturating_sub(kept.len());
                 kept.extend_from_slice(&chunk[..n.min(room)]);
             }
@@ -218,7 +218,7 @@ fn collect(reader: Reader, until: Instant) -> String {
     let _ = reader
         .ended
         .recv_timeout(until.saturating_duration_since(Instant::now()));
-    let kept = reader.kept.lock().unwrap_or_else(|e| e.into_inner());
+    let kept = crate::sync::lock(&reader.kept);
     String::from_utf8_lossy(&kept).into_owned()
 }
 

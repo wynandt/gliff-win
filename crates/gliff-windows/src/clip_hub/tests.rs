@@ -33,13 +33,13 @@ impl Host for FakeWindows {
             }
             HostEvent::Transfer { id, .. } => format!("transfer {id}"),
         };
-        self.0.lock().expect("lock").push(line);
+        crate::sync::lock(&self.0).push(line);
     }
 }
 
 impl FakeWindows {
     fn lines(&self) -> Vec<String> {
-        self.0.lock().expect("lock").clone()
+        crate::sync::lock(&self.0).clone()
     }
 }
 
