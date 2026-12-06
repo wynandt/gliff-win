@@ -32,6 +32,7 @@ use windows::Win32::Graphics::Gdi::SetTextColor;
 use windows::Win32::Graphics::Gdi::TRANSPARENT;
 use windows::Win32::System::DataExchange::IsClipboardFormatAvailable;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Ole::CF_UNICODETEXT;
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_RETURN;
@@ -78,13 +79,9 @@ use crate::window::with_app;
 
 /// Edit-control messages (their header, `Win32_UI_Controls`, is not in the
 /// feature list; the numbers are fixed).
-const EM_SETSEL: u32 = 0x00b1;
 const EM_GETRECT: u32 = 0x00b2;
 const EM_GETSEL: u32 = 0x00b0;
 const EM_LIMITTEXT: u32 = 0x00c5;
-
-/// The clipboard format of Unicode text (`CF_UNICODETEXT`).
-const CF_UNICODETEXT: u32 = 13;
 
 /// The most the field takes: longer than any `user@host`.
 const LIMIT: usize = 256;
@@ -150,7 +147,7 @@ pub fn set_text(edit: HWND, text: &str) {
         let end = wide.len() - 1;
         SendMessageW(
             edit,
-            EM_SETSEL,
+            edit_menu::EM_SETSEL,
             Some(WPARAM(end)),
             Some(LPARAM(end as isize)),
         );
@@ -227,7 +224,7 @@ fn context_menu(hwnd: HWND, lparam: LPARAM) {
         let facts = edit_menu::Facts {
             has_selection: start != end,
             has_text: GetWindowTextLengthW(hwnd) != 0,
-            can_paste: IsClipboardFormatAvailable(CF_UNICODETEXT).is_ok(),
+            can_paste: IsClipboardFormatAvailable(u32::from(CF_UNICODETEXT.0)).is_ok(),
         };
         let (x, y) = if x == -1 && y == -1 {
             let mut rect = RECT::default();
@@ -289,7 +286,12 @@ extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) ->
         WM_CHAR if wparam.0 == CTRL_A => {
             // SAFETY: our own child.
             unsafe {
-                SendMessageW(hwnd, EM_SETSEL, Some(WPARAM(0)), Some(LPARAM(-1)));
+                SendMessageW(
+                    hwnd,
+                    edit_menu::EM_SETSEL,
+                    Some(WPARAM(0)),
+                    Some(LPARAM(-1)),
+                );
             }
             return LRESULT(0);
         }

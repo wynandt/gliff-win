@@ -22,27 +22,28 @@ use crate::keymap::Evdev;
 use crate::keymap::KeyEvent;
 use crate::keymap::KeyState;
 use crate::keymap::ModifierSet;
-use crate::keymap::Prefix;
 use crate::keymap::Press;
 use crate::keymap::evdev;
+use crate::modifiers::VK_LCONTROL;
+use crate::modifiers::VK_LMENU;
+use crate::modifiers::VK_LSHIFT;
+use crate::modifiers::VK_LWIN;
+use crate::modifiers::VK_RCONTROL;
+use crate::modifiers::VK_RMENU;
+use crate::modifiers::VK_RSHIFT;
+use crate::modifiers::VK_RWIN;
 use crate::tabs::SwitchTo;
-
-const VK_LCONTROL: u16 = 0xa2;
-const VK_MENU: u16 = 0x12;
-const VK_RMENU: u16 = 0xa5;
-const SCAN_CTRL: u16 = 0x1d;
-const SCAN_ALT: u16 = 0x38;
 
 /// The modifier keys `GetAsyncKeyState` can seed, by virtual key.
 pub(crate) const SEEDABLE: [(u16, Evdev); 8] = [
-    (0xa0, Evdev::LEFT_SHIFT),
-    (0xa1, Evdev::RIGHT_SHIFT),
-    (0xa2, Evdev::LEFT_CTRL),
-    (0xa3, Evdev::RIGHT_CTRL),
-    (0xa4, Evdev::LEFT_ALT),
-    (0xa5, Evdev::RIGHT_ALT),
-    (0x5b, Evdev::LEFT_META),
-    (0x5c, Evdev::RIGHT_META),
+    (VK_LSHIFT, Evdev::LEFT_SHIFT),
+    (VK_RSHIFT, Evdev::RIGHT_SHIFT),
+    (VK_LCONTROL, Evdev::LEFT_CTRL),
+    (VK_RCONTROL, Evdev::RIGHT_CTRL),
+    (VK_LMENU, Evdev::LEFT_ALT),
+    (VK_RMENU, Evdev::RIGHT_ALT),
+    (VK_LWIN, Evdev::LEFT_META),
+    (VK_RWIN, Evdev::RIGHT_META),
 ];
 
 /// The switch chords: each can be off.
@@ -191,10 +192,10 @@ impl ChordWatch {
             key: code,
             press: key.press,
         };
-        if is_left_ctrl(key) && key.press == Press::Down {
+        if key.is_left_ctrl() && key.press == Press::Down {
             self.ctrl_down_ms = Some(key.time_ms);
         }
-        if is_right_alt(key)
+        if key.is_right_alt()
             && key.press == Press::Down
             && self
                 .ctrl_down_ms
@@ -232,14 +233,6 @@ impl ChordWatch {
                     .map(|jump| Decision::Switch(SwitchTo::Position(jump.place)))
             })
     }
-}
-
-fn is_left_ctrl(key: &RawKey) -> bool {
-    key.vk == VK_LCONTROL && key.scan == SCAN_CTRL && key.prefix == Prefix::None
-}
-
-fn is_right_alt(key: &RawKey) -> bool {
-    (key.vk == VK_RMENU || key.vk == VK_MENU) && key.prefix == Prefix::E0 && key.scan == SCAN_ALT
 }
 
 /// A tab switch as the word of the window message the hook posts to the UI

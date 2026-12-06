@@ -61,7 +61,7 @@ pub struct Message {
 const WM_CUT: u32 = 0x0300;
 const WM_COPY: u32 = 0x0301;
 const WM_PASTE: u32 = 0x0302;
-const EM_SETSEL: u32 = 0x00b1;
+pub const EM_SETSEL: u32 = 0x00b1;
 
 /// The message that does what the row says: the one the stock menu sends.
 pub fn message(command: EditCommand) -> Message {

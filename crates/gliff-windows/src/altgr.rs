@@ -10,14 +10,15 @@
 
 use crate::keymap::Prefix;
 use crate::keymap::Press;
+use crate::modifiers::VK_LCONTROL;
+use crate::modifiers::VK_MENU;
+use crate::modifiers::VK_RMENU;
 
 /// How long a left-Ctrl Down waits for the right Alt that follows it.
 pub const DEADLINE_MS: u32 = 10;
 
-const VK_LCONTROL: u16 = 0xa2;
-const VK_MENU: u16 = 0x12;
-const VK_RMENU: u16 = 0xa5;
 const SCAN_CTRL: u16 = 0x1d;
+const SCAN_ALT: u16 = 0x38;
 
 /// Where a key came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,14 +43,14 @@ pub struct RawKey {
 }
 
 impl RawKey {
-    fn is_left_ctrl(&self) -> bool {
+    pub(crate) fn is_left_ctrl(&self) -> bool {
         self.vk == VK_LCONTROL && self.scan == SCAN_CTRL && self.prefix == Prefix::None
     }
 
-    fn is_right_alt(&self) -> bool {
+    pub(crate) fn is_right_alt(&self) -> bool {
         (self.vk == VK_RMENU || self.vk == VK_MENU)
             && self.prefix == Prefix::E0
-            && self.scan == 0x38
+            && self.scan == SCAN_ALT
     }
 }
 

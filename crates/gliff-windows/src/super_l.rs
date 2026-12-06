@@ -6,9 +6,9 @@
 use crate::keymap::Evdev;
 use crate::keymap::KeyEvent;
 use crate::keymap::Press;
+use crate::modifiers::VK_LWIN;
+use crate::modifiers::VK_RWIN;
 
-const VK_LWIN: u16 = 0x5b;
-const VK_RWIN: u16 = 0x5c;
 const VK_L: u16 = 0x4c;
 
 /// What the hook does with a key.
