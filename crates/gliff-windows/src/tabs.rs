@@ -211,15 +211,34 @@ impl Closing {
     }
 }
 
+/// Whether a tab has a live session, is waiting for a stopped or restarted
+/// session to finish closing, or has neither. Making these variants of one
+/// enum keeps a closing tab from holding a live session at the same time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TabSession {
+    None,
+    Live(SessionId),
+    Closing(Closing),
+}
+
+impl TabSession {
+    fn live(self) -> Option<SessionId> {
+        match self {
+            Self::Live(session) => Some(session),
+            Self::None | Self::Closing(_) => None,
+        }
+    }
+
+    fn is_idle(self) -> bool {
+        matches!(self, Self::None)
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Tab {
     id: TabId,
     target: HostTarget,
-    session: Option<SessionId>,
-    /// The session stop or reconnect told to leave, until the runner joined it,
-    /// or stopped waiting for it. While set, the tab starts no session. A
-    /// closing tab has no session.
-    closing: Option<Closing>,
+    session: TabSession,
     status: Status,
     /// Retries so far and uptime ([`crate::reconnect`]).
     backoff: Backoff,
@@ -237,7 +256,7 @@ struct Tab {
 
 impl Tab {
     fn is_running(&self) -> bool {
-        self.session.is_some()
+        self.session.live().is_some()
     }
 
     /// The tab gave up for a reason that only the person can fix, so
@@ -263,7 +282,7 @@ impl<'a> TabView<'a> {
     }
     /// The live session, if the tab has one.
     pub fn session(&self) -> Option<SessionId> {
-        self.0.session
+        self.0.session.live()
     }
     pub fn status(&self) -> &'a Status {
         &self.0.status
@@ -363,7 +382,7 @@ impl Tabs {
     pub fn tab_of(&self, session: SessionId) -> Option<TabView<'_>> {
         self.tabs
             .iter()
-            .find(|tab| tab.session == Some(session))
+            .find(|tab| tab.session.live() == Some(session))
             .map(TabView)
     }
 
@@ -376,7 +395,7 @@ impl Tabs {
     pub fn shown_session(&self) -> Option<SessionId> {
         self.shown
             .and_then(|id| self.find(id))
-            .and_then(|index| self.tabs[index].session)
+            .and_then(|index| self.tabs[index].session.live())
     }
 
     /// The number of tabs.
@@ -444,10 +463,10 @@ impl Tabs {
             return Vec::new();
         };
         let mut effects = Vec::new();
-        if let Some(session) = self.tabs[index].session {
-            self.restart_running(index, session, &mut effects);
-        } else {
-            self.start_into(id, &mut effects);
+        match self.tabs[index].session {
+            TabSession::Live(session) => self.restart_running(index, session, &mut effects),
+            TabSession::None => self.start_into(id, &mut effects),
+            TabSession::Closing(_) => {}
         }
         effects
     }
@@ -525,7 +544,7 @@ impl Tabs {
         let retryable = reconnect::retryable(&why);
         let policy = self.policy;
         let tab = &mut self.tabs[index];
-        tab.session = None;
+        tab.session = TabSession::None;
         tab.failure = None;
         let text = match why {
             End::Closed => "the remote machine closed the session".to_owned(),
@@ -613,9 +632,12 @@ impl Tabs {
         };
         let mut effects = Vec::new();
         self.retire(index, &mut effects);
-        let restarting = matches!(self.tabs[index].closing, Some(Closing::Restart(_)));
-        if let Some(Closing::Restart(session)) = self.tabs[index].closing {
-            self.tabs[index].closing = Some(Closing::Stop(session));
+        let restarting = matches!(
+            self.tabs[index].session,
+            TabSession::Closing(Closing::Restart(_))
+        );
+        if let TabSession::Closing(Closing::Restart(session)) = self.tabs[index].session {
+            self.tabs[index].session = TabSession::Closing(Closing::Stop(session));
         }
         if restarting && self.shown == Some(id) {
             match self.neighbour(index) {
@@ -643,13 +665,13 @@ impl Tabs {
     pub fn closed(&mut self, session: SessionId) -> Vec<Effect> {
         let mut effects = Vec::new();
         for index in 0..self.tabs.len() {
-            let Some(closing) = self.tabs[index].closing else {
+            let TabSession::Closing(closing) = self.tabs[index].session else {
                 continue;
             };
             if closing.session() != session {
                 continue;
             }
-            self.tabs[index].closing = None;
+            self.tabs[index].session = TabSession::None;
             if matches!(closing, Closing::Restart(_)) && !self.window_closing {
                 let id = self.tabs[index].id;
                 effects.push(self.begin(index, Cause::User));
@@ -710,7 +732,7 @@ impl Tabs {
     fn index_of(&self, session: SessionId) -> Option<usize> {
         self.tabs
             .iter()
-            .position(|tab| tab.session == Some(session))
+            .position(|tab| tab.session.live() == Some(session))
     }
 
     fn push_tab(&mut self, target: HostTarget, known: bool) -> usize {
@@ -719,8 +741,7 @@ impl Tabs {
         self.tabs.push(Tab {
             id,
             target,
-            session: None,
-            closing: None,
+            session: TabSession::None,
             status: Status::Stopped,
             backoff: Backoff::default(),
             known,
@@ -736,7 +757,12 @@ impl Tabs {
         let session = SessionId(self.next_session);
         self.next_session += 1;
         let tab = &mut self.tabs[index];
-        tab.session = Some(session);
+        assert_eq!(
+            tab.session,
+            TabSession::None,
+            "begin may only start an idle tab"
+        );
+        tab.session = TabSession::Live(session);
         tab.open = true;
         match cause {
             Cause::User => tab.record_pending = true,
@@ -776,10 +802,7 @@ impl Tabs {
             return;
         };
         let old = self.shown_session();
-        if self.tabs[index].is_running()
-            || self.tabs[index].needs_the_person()
-            || self.tabs[index].closing.is_some()
-        {
+        if !self.tabs[index].session.is_idle() || self.tabs[index].needs_the_person() {
             if self.shown != Some(id) {
                 self.show(old, id, effects);
                 effects.push(Effect::Persist);
@@ -795,7 +818,7 @@ impl Tabs {
         let Some(index) = self.find(id) else {
             return;
         };
-        if self.tabs[index].is_running() || self.tabs[index].closing.is_some() {
+        if !self.tabs[index].session.is_idle() {
             return;
         }
         let old = self.shown_session();
@@ -817,7 +840,7 @@ impl Tabs {
         let Some(index) = self.find(id) else {
             return;
         };
-        if self.tabs[index].is_running() || self.tabs[index].closing.is_some() {
+        if !self.tabs[index].session.is_idle() {
             return;
         }
         effects.push(self.begin(index, Cause::User));
@@ -840,7 +863,7 @@ impl Tabs {
         let Some(index) = self.find(id) else {
             return;
         };
-        let new = self.tabs[index].session;
+        let new = self.tabs[index].session.live();
         self.shown = Some(id);
         effects.push(Effect::InputTo(new));
         if let Some(old) = old.filter(|old| Some(*old) != new) {
@@ -871,8 +894,7 @@ impl Tabs {
             effects.push(Effect::PresentNothing);
         }
         let tab = &mut self.tabs[index];
-        tab.session = None;
-        tab.closing = Some(Closing::Restart(session));
+        tab.session = TabSession::Closing(Closing::Restart(session));
         tab.status = Status::Connecting;
         tab.backoff.reset();
         tab.record_pending = false;
@@ -884,7 +906,7 @@ impl Tabs {
     /// Ends the session of the tab at `index`, if it has one: when it is
     /// shown, first moves the show to the neighbour rule's tab.
     fn retire(&mut self, index: usize, effects: &mut Vec<Effect>) {
-        let Some(session) = self.tabs[index].session else {
+        let Some(session) = self.tabs[index].session.live() else {
             return;
         };
         let id = self.tabs[index].id;
@@ -902,8 +924,7 @@ impl Tabs {
             }
         }
         let tab = &mut self.tabs[index];
-        tab.session = None;
-        tab.closing = Some(Closing::Stop(session));
+        tab.session = TabSession::Closing(Closing::Stop(session));
         tab.record_pending = false;
         effects.push(Effect::ClipGone(session));
         effects.push(Effect::Stop(session));
