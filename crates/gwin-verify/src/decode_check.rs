@@ -14,6 +14,7 @@ use gliff_windows::yuv::YuvFrame;
 
 use crate::clip::Clip;
 use crate::line::Line;
+use crate::line::quantile;
 use crate::line::round2;
 use crate::size::Size;
 
@@ -288,18 +289,6 @@ fn fingerprint(p: &YuvFrame) -> Fingerprint {
     }
 }
 
-/// Nearest-rank quantile of `samples` (the smallest value with at least
-/// `q` of the samples at or below it); 0 when empty.
-pub fn quantile(samples: &[f64], q: f64) -> f64 {
-    if samples.is_empty() {
-        return 0.0;
-    }
-    let mut sorted = samples.to_vec();
-    sorted.sort_by(f64::total_cmp);
-    let rank = (q.clamp(0.0, 1.0) * sorted.len() as f64).ceil() as usize;
-    sorted[rank.clamp(1, sorted.len()) - 1]
-}
-
 /// The result lines for one clip (and its Dual420 aux): one per decoder
 /// run, and with `Both` the compare.
 pub fn lines(
@@ -527,15 +516,6 @@ mod tests {
         assert_eq!(line.metrics["kill_rule"], false);
         let line = judge(&clip, &measured(&[40.0; 10], 100.0), LIMITS);
         assert_eq!(line.metrics["kill_rule"], true);
-    }
-
-    #[test]
-    fn quantile_is_nearest_rank() {
-        let samples = [5.0, 1.0, 4.0, 2.0, 3.0];
-        assert_eq!(super::quantile(&samples, 0.5), 3.0);
-        assert_eq!(super::quantile(&samples, 0.95), 5.0);
-        assert_eq!(super::quantile(&samples, 0.0), 1.0);
-        assert_eq!(super::quantile(&[], 0.95), 0.0);
     }
 
     /// Build-machine-only parity on a High-profile clip (`scripts/make-clips`): the

@@ -118,15 +118,11 @@ pub fn judge_fps(
         problems.push(FpsProblem::CapBelowFloor { cap: lowest });
         return problems;
     }
-    let expected = round2(fps_of_cap * effective_cap(at_start, steps, window));
+    let expected = crate::line::round2_f64(fps_of_cap * effective_cap(at_start, steps, window));
     if fps < expected {
         problems.push(FpsProblem::BelowCap { fps, expected });
     }
     problems
-}
-
-fn round2(x: f64) -> f64 {
-    (x * 100.0).round() / 100.0
 }
 
 /// The longest gap between frames in a window of length `window`, with
@@ -176,16 +172,6 @@ impl IdGaps {
     }
 }
 
-/// Nearest-rank quantile of `samples` (sorted here); 0 when empty.
-pub fn quantile(samples: &mut [f64], q: f64) -> f64 {
-    if samples.is_empty() {
-        return 0.0;
-    }
-    samples.sort_by(f64::total_cmp);
-    let rank = ((q.clamp(0.0, 1.0) * samples.len() as f64).ceil() as usize).max(1);
-    samples[rank - 1]
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -198,7 +184,6 @@ mod tests {
     use super::judge_config;
     use super::judge_fps;
     use super::max_gap;
-    use super::quantile;
     use super::stalls;
 
     fn ms(v: &[u64]) -> Vec<Duration> {
@@ -321,15 +306,6 @@ mod tests {
             late.see(id);
         }
         assert_eq!((late.missing, late.out_of_order), (0, 1), "starts anywhere");
-    }
-
-    #[test]
-    fn quantiles_are_nearest_rank() {
-        let mut v: Vec<f64> = (1..=100).map(f64::from).collect();
-        v.reverse();
-        assert_eq!(quantile(&mut v, 0.5), 50.0, "p50");
-        assert_eq!(quantile(&mut v, 0.95), 95.0, "p95");
-        assert_eq!(quantile(&mut [], 0.5), 0.0, "empty");
     }
 
     #[test]
