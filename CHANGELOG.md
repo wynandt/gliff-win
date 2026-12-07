@@ -7,12 +7,21 @@ release, see [CONTRIBUTING.md](CONTRIBUTING.md#releasing).
 
 ## [Unreleased]
 
+- On a server that lists `lock-state` (gliff-server 0.5.0 and later), Caps
+  Lock and Num Lock follow the Windows keys. The client sends that state
+  when the session starts, when the window gains the keyboard, when the tab
+  is shown, and when either lock changes, including a change made while the
+  window was in the background. The lock keys stay on Windows, so the remote
+  is set to the Windows state and is not toggled a second time by the key.
+  On an older server the client still forwards those keys and does not send
+  the state. (Addresses [#53](https://github.com/wynandt/gliff-win/issues/53))
 - The upstream Gliff crates (`gliff-proto`, `gliff-transport`, `gliff-sw`)
   are pinned to tag v0.5.0
   (`64fd0fec49f22a6effcedcc799ad7420045c8506`). The client still speaks
-  protocol version 1, still advertises no optional features, and does not
-  yet send lock state, treat a host-ended session as final, or set
-  `seen_server` on a clipboard offer. On gliff-server v0.5.0 a touchpad
+  protocol version 1. It advertises `lock-state` and sends the Windows Caps
+  Lock and Num Lock state to a server that lists that feature. It does not
+  yet treat a host-ended session as final, or set `seen_server` on a
+  clipboard offer. On gliff-server v0.5.0 a touchpad
   scroll is a finger scroll (upstream pull request #141). On a server
   before that, the same scroll still arrives as a wheel.
 - When the client exits while the remote pointer shape is showing, it now

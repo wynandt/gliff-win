@@ -53,7 +53,8 @@ server.
    Windows keyboard layout, and `client_caps`: H.264, a maximum of at least
    3840x2400, the chroma modes (Single420 only, or Dual420 and Single420
    when the machine's *Sharp colour* choice is on), and the optional protocol
-   features this client implements, `session::FEATURES`, none yet), then runs
+   features this client implements, `session::FEATURES`, which is
+   `lock-state`), then runs
    the message loop.
 4. The server answers `HelloAck`, `StreamConfig`, then `VideoFrame`s. `link`
    reads each message with its payloads. `Core` turns each message into
@@ -156,7 +157,9 @@ Each choice names the alternative that was rejected.
   so while a slow ssh was still connecting the hook already swallowed every key
   and the chord did nothing.
 - **While the keyboard is grabbed, every key is swallowed, with an
-  input-desktop poll.** Rejected: swallowing only the Win key and Alt+Tab
+  input-desktop poll.** Caps Lock and Num Lock are the exception while the
+  shown session's server lists `lock-state`: those two stay on Windows, and
+  the client sends the resulting toggle state instead of the key. Rejected: swallowing only the Win key and Alt+Tab
   (what some clients do). In a model of both policies the minimal one left a
   stuck key and caused three local side effects (menu mode, the Alt+Shift
   layout switch, a Sticky Keys prompt); swallowing everything plus the poll left
