@@ -31,9 +31,13 @@ privately through the Security tab, see [SECURITY.md](SECURITY.md).
   and links to [docs/ssh-keys.md](docs/ssh-keys.md) when a key is the problem.
 - **The remote screen, fitted into your window.** By default the window
   mirrors the remote machine's focused screen, as the Linux client does, and
-  the picture keeps its shape. `--headless` asks the server for a private
-  screen that follows your window instead, and `--output` mirrors a named
-  screen.
+  the picture keeps its shape. `--headless` (or *Own screen* in the tab menu)
+  asks the server for a private screen that follows your window instead, and
+  `--output` mirrors a named screen. A private screen is one more output of the
+  remote machine's Hyprland session, not a separate session. Unlocking the lock
+  screen through gliff unlocks the remote machine's physical monitors as well,
+  and connecting can turn those monitors back on. Anyone at the remote machine
+  can then see the desktop and use its keyboard and mouse while you work.
 - **Own screen scale, per machine.** *Auto* follows the Windows display
   scale; 125%, 160% and 200% stay fixed. The choice is greyed out while the
   tab mirrors the remote screen.
