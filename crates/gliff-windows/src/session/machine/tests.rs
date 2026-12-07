@@ -38,6 +38,15 @@ fn hello_ack(version: u16) -> ServerMsg {
 }
 
 fn hello_ack_of(version: u16, headless: bool, output: &str) -> ServerMsg {
+    hello_ack_listing(version, headless, output, Vec::new())
+}
+
+fn hello_ack_listing(
+    version: u16,
+    headless: bool,
+    output: &str,
+    features: Vec<String>,
+) -> ServerMsg {
     ServerMsg::HelloAck {
         version,
         session: SessionInfo {
@@ -50,7 +59,7 @@ fn hello_ack_of(version: u16, headless: bool, output: &str) -> ServerMsg {
             height: 1080,
             scale_milli: 1000,
         }],
-        features: Vec::new(),
+        features,
     }
 }
 
@@ -1375,6 +1384,111 @@ mod input {
             })],
             "keymap"
         );
+    }
+
+    fn num_lock(press: Press) -> UiCmd {
+        UiCmd::Key(raw(0x90, 0x45, Prefix::None, press))
+    }
+
+    fn caps_lock(press: Press) -> UiCmd {
+        UiCmd::Key(raw(0x14, 0x3a, Prefix::None, press))
+    }
+
+    fn lock_state_server() -> Core {
+        let mut core = Core::new(PANEL);
+        let _ = core.on_server(
+            hello_ack_listing(
+                PROTOCOL_VERSION,
+                true,
+                "gliff-1234",
+                vec!["lock-state".to_owned()],
+            ),
+            Bytes::new(),
+            Bytes::new(),
+        );
+        let _ = core.on_server(
+            config((1920, 1080), (1920, 1080), 1000, 30),
+            Bytes::new(),
+            Bytes::new(),
+        );
+        core
+    }
+
+    #[test]
+    fn a_server_that_lists_lock_state_is_sent_the_locks_and_not_the_lock_keys() {
+        let mut core = Core::new(PANEL);
+        let actions = core.on_server(
+            hello_ack_listing(
+                PROTOCOL_VERSION,
+                true,
+                "gliff-1234",
+                vec!["lock-state".to_owned()],
+            ),
+            Bytes::new(),
+            Bytes::new(),
+        );
+        assert!(
+            actions
+                .iter()
+                .any(|a| matches!(a, Action::Ui(UiEvent::LockSync))),
+            "HelloAck that lists lock-state asks the UI for the Windows toggles: {actions:?}"
+        );
+        let mut core = lock_state_server();
+        assert_eq!(
+            core.on_ui(UiCmd::Locks {
+                caps: false,
+                num: true
+            }),
+            vec![send(ClientMsg::Locks {
+                caps: false,
+                num: true
+            })],
+            "the Windows state is sent when the session starts"
+        );
+        assert_eq!(
+            core.on_ui(num_lock(Press::Down)),
+            Vec::new(),
+            "Num Lock is not forwarded, so the server is not toggled again"
+        );
+        assert_eq!(core.on_ui(num_lock(Press::Up)), Vec::new());
+        assert_eq!(core.on_ui(caps_lock(Press::Down)), Vec::new());
+        assert_eq!(core.on_ui(caps_lock(Press::Up)), Vec::new());
+        assert_eq!(
+            core.on_ui(UiCmd::Locks {
+                caps: true,
+                num: true
+            }),
+            vec![send(ClientMsg::Locks {
+                caps: true,
+                num: true
+            })],
+            "a later change, including one picked up on focus, is sent"
+        );
+        assert_eq!(
+            core.on_ui(key_a(Press::Down)),
+            vec![key(30, true)],
+            "a letter is still forwarded"
+        );
+    }
+
+    #[test]
+    fn a_server_without_lock_state_still_gets_the_lock_key() {
+        let mut core = streaming();
+        assert!(
+            core.on_ui(UiCmd::Locks {
+                caps: true,
+                num: false
+            })
+            .is_empty(),
+            "an older server is not sent Locks"
+        );
+        assert_eq!(
+            core.on_ui(num_lock(Press::Down)),
+            vec![key(69, true)],
+            "Num Lock is still forwarded"
+        );
+        assert_eq!(core.on_ui(caps_lock(Press::Down)), vec![key(58, true)]);
+        assert_eq!(core.on_ui(caps_lock(Press::Up)), vec![key(58, false)]);
     }
 
     fn keymap(text: &str) -> ClientMsg {

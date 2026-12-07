@@ -156,6 +156,8 @@ pub enum UiEvent {
     Resyncing,
     /// The first picture after a resync: the server is answering again.
     Resynced,
+    /// The server listed `lock-state`. The UI sends [`UiCmd::Locks`].
+    LockSync,
 }
 
 /// Commands from the UI (and, for keys, from the hook thread).
@@ -195,6 +197,11 @@ pub enum UiCmd {
     /// is released too.
     ClearModifiers {
         user_holds: Vec<Evdev>,
+    },
+    /// The Windows Caps Lock and Num Lock toggle state.
+    Locks {
+        caps: bool,
+        num: bool,
     },
 }
 
@@ -649,6 +656,7 @@ impl Core {
             UiCmd::ClearModifiers { user_holds } => {
                 self.input.release_modifiers_not_held(&user_holds)
             }
+            UiCmd::Locks { .. } => Vec::new(),
             UiCmd::Resize(_) | UiCmd::Bye | UiCmd::ReleaseGrab => Vec::new(),
         };
         for msg in &msgs {

@@ -183,6 +183,62 @@ fn keys_and_a_resize_reach_the_remote_side_and_nothing_is_held_at_bye() {
 }
 
 #[test]
+fn a_server_that_advertises_lock_state_gets_the_locks_and_not_the_lock_keys() {
+    let (handle, log) = session("locks");
+    streaming(&handle);
+    handle.send(UiCmd::Locks {
+        caps: false,
+        num: true,
+    });
+    let mut t = 3000;
+    for (vk, scan) in [(0x90u16, 0x45u16), (0x14, 0x3a), (0x41, 0x1e)] {
+        for press in [Press::Down, Press::Up] {
+            handle.send(key(vk, scan, press, t));
+            t += 20;
+        }
+    }
+    handle.send(UiCmd::Locks {
+        caps: true,
+        num: true,
+    });
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !lines(&log)
+        .iter()
+        .any(|l| l["ev"] == "key" && l["code"] == 30 && l["down"] == false)
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the letter never arrived: {:?}",
+            lines(&log)
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    handle.send(UiCmd::Bye);
+    let end = handle.join();
+    assert_eq!(end.ssh_exit, Some(0), "{end:?}");
+
+    let seen = lines(&log);
+    assert_eq!(
+        of(&seen, "locks"),
+        vec![
+            json!({"ev": "locks", "caps": false, "num": true}),
+            json!({"ev": "locks", "caps": true, "num": true}),
+        ],
+        "the fake server advertises lock-state, so the Windows state is sent \
+         at session start and again when it changes: {seen:?}"
+    );
+    let codes: Vec<u64> = of(&seen, "key")
+        .iter()
+        .map(|l| l["code"].as_u64().expect("code"))
+        .collect();
+    assert_eq!(
+        codes,
+        vec![30, 30],
+        "Num Lock (69) and Caps Lock (58) are not forwarded: {seen:?}"
+    );
+}
+
+#[test]
 fn the_version_check_runs_through_the_loopback() {
     let out = std::process::Command::new(FAKE_SSH)
         .args(["-T", "--", "verify@loopback", "gliff-server", "--version"])

@@ -596,6 +596,7 @@ impl App {
                     self.input.grab_released();
                 }
             }
+            UiEvent::LockSync => {}
             UiEvent::Ended(_) => {}
         }
         if shown && config_changed && self.sync_overlay() {

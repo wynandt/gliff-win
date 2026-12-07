@@ -731,6 +731,7 @@ impl Run {
             | UiEvent::GrabReleased
             | UiEvent::Resyncing
             | UiEvent::Resynced
+            | UiEvent::LockSync
             | UiEvent::Ended(EndReason::Bye) => {}
             UiEvent::Ended(reason) => {
                 self.failures.push(Failure::Ended(format!("{reason:?}")));
