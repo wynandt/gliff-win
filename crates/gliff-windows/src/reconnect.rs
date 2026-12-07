@@ -120,11 +120,11 @@ impl Backoff {
 /// Retried: what a reboot, a network drop or a late network can cause. Not
 /// retried: what the person has to fix, since under `BatchMode` the same
 /// attempt fails the same way (a key, a host key, a missing program, a
-/// version).
+/// version), and a session the host ended on purpose.
 pub fn retryable(end: &End) -> bool {
     match end {
         End::Closed | End::Error(_) => true,
-        End::Incompatible => false,
+        End::Incompatible | End::EndedByHost => false,
         End::Ssh(failure) => match failure {
             SshFailure::Refused
             | SshFailure::Unreachable

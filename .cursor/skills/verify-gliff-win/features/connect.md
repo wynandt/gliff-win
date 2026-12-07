@@ -13,6 +13,11 @@ never asks for a password, and ssh is the only transport.
   ssh after a check; a `host:port` and a `ssh://` URL are refused.
 - CONNECT-3: a drop that can pass is retried up to five times with a growing
   wait; a refused or changed host key is not retried.
+- CONNECT-4: a session the host ends on purpose (server error 257,
+  `ERROR_ENDED_BY_HOST`) stops the tab. The window title says "Disconnected
+  by the host. Click the tab to reconnect." No retry starts. Clicking the
+  tab, or Reconnect in the tab menu, starts it again. Any other server error
+  is still retried.
 
 ## How to get to it (user POV)
 
@@ -41,6 +46,15 @@ Loopback (no remote machine):
   server this run started. Pass: a second `hello` in `input.jsonl` and a
   streaming session in `stats.json` within 30 s; `evidence\drop.json`
   keeps `sessions` with `retries`.
+- Host ended the session (CONNECT-4): on a gliff-server 0.5.0 host, connect,
+  then on the remote machine send SIGTERM or SIGINT to that session's
+  `gliff-server` process (`kill` its pid). Pass: the tab stops, the window
+  title is `gliff - session ended (Disconnected by the host. Click the tab to
+  reconnect.)`, and no new ssh session starts. Right-click the tab and choose
+  Reconnect, or click the tab: a new session starts. The loopback fault
+  `GWIN_FAKE_SERVER=ended-by-host` sends the same error after the first
+  StreamConfig; `launch` still expects a session that stays streaming, so
+  this fault is for the reconnect test, not for `launch` plus `doctor`.
 - Windows run: passed under Windows PowerShell 5.1 on one high-DPI laptop
   screen at 200% scale, built from this branch, in a run folder with a fresh
   config. Connect and reconnect both passed:
@@ -59,6 +73,9 @@ Host companions (not native proof):
 - `gwin-verify stream --host <target> ...`: the session core, resize, fps and
   the test pattern, headless.
 - `cargo test -p gwin-verify --test ssh --test stream --test reconnect --test fake_ping --locked`.
+  The reconnect test covers CONNECT-4: a fake server that sends error 257
+  leaves the tab stopped, and Reconnect starts it again; a server error 300
+  is still retried.
 - `gwin-verify strip-shot`: address-bar scenes (`bar-empty`, `bar-typed`,
   `bar-error`, and the others listed in `docs/gwin-verify.md`), no window.
 

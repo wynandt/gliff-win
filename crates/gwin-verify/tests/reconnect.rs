@@ -69,6 +69,8 @@ export GWIN_FAKE_TINT=90,90,90
 case "$act" in
   ok) exec "{fake}" "$@" ;;
   die:*) exec timeout --signal=KILL "${{act#die:}}" "{fake}" "$@" ;;
+  host-end) GWIN_FAKE_SERVER=ended-by-host exec "{fake}" "$@" ;;
+  error) GWIN_FAKE_SERVER=error exec "{fake}" "$@" ;;
   *) GWIN_FAKE_SSH_STDERR="{corpus}/$act.stderr" GWIN_FAKE_SSH_EXIT=255 exec "{fake}" "$@" ;;
 esac
 "#,
@@ -240,6 +242,67 @@ fn gave_up(rig: &Rig, target: &str) -> Option<String> {
 
 fn waiting(rig: &Rig, target: &str) -> bool {
     matches!(rig.status(target), Status::Reconnecting { at: Some(_), .. })
+}
+
+#[test]
+fn a_host_that_ends_the_session_is_not_retried_and_reconnect_starts_it_again() {
+    let mut rig = Rig::new("host-end", &[("a@one", "host-end")]);
+    assert!(
+        rig.run(Duration::from_secs(30), |r| gave_up(r, "a@one").is_some()),
+        "the host ends the session: {}",
+        rig.describe("a@one")
+    );
+    let text = gave_up(&rig, "a@one").expect("the tab stopped");
+    assert!(
+        text.contains("Disconnected by the host"),
+        "the tab should say the host disconnected it: {text}"
+    );
+    rig.run(Duration::from_secs(3), |_| false);
+    assert_eq!(rig.attempts("a@one"), 1, "no automatic retry");
+    assert!(
+        gave_up(&rig, "a@one").is_some_and(|text| text.contains("Disconnected by the host")),
+        "still stopped: {}",
+        rig.describe("a@one")
+    );
+
+    let id = rig
+        .tabs
+        .iter()
+        .find(|tab| tab.target().as_str() == "a@one")
+        .expect("the tab")
+        .id();
+    let effects = rig.tabs.reconnect(id);
+    rig.set.run(&mut rig.tabs, effects);
+    assert!(
+        rig.run(Duration::from_secs(30), |r| r.attempts("a@one") == 2),
+        "Reconnect starts the tab again: {}",
+        rig.describe("a@one")
+    );
+    assert!(
+        rig.run(Duration::from_secs(30), |r| gave_up(r, "a@one").is_some()),
+        "the second session also ends when the host ends it: {}",
+        rig.describe("a@one")
+    );
+    rig.run(Duration::from_secs(3), |_| false);
+    assert_eq!(
+        rig.attempts("a@one"),
+        2,
+        "the second end is not retried either"
+    );
+    rig.finish();
+}
+
+#[test]
+fn a_server_error_is_still_retried() {
+    let mut rig = Rig::new("server-error", &[("a@one", "error ok")]);
+    assert!(
+        rig.run(Duration::from_secs(30), |r| {
+            r.attempts("a@one") == 2 && streaming("a@one")(r)
+        }),
+        "error 300 is retried and the next attempt streams: {}",
+        rig.describe("a@one")
+    );
+    rig.finish();
 }
 
 #[test]

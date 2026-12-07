@@ -141,6 +141,22 @@ fn a_session_line_names_each_reason_the_ssh_exit_and_the_errors() {
         "session 3: ended: the server is incompatible: no chroma; ssh exit 0"
     );
 
+    let host_ended = session_end_line(
+        Some(5),
+        &ended(
+            Some(EndReason::EndedByHost(
+                "The host ended the session".to_owned(),
+            )),
+            Some(0),
+            Vec::new(),
+        ),
+        None,
+    );
+    assert_eq!(
+        host_ended,
+        "session 5: ended: the host ended the session: The host ended the session; ssh exit 0"
+    );
+
     let server = session_end_line(
         None,
         &ended(
@@ -394,6 +410,7 @@ fn server_link_and_error_text_get_the_same_scrub_as_the_tail() {
             code: 300,
             message: text.to_owned(),
         },
+        EndReason::EndedByHost(text.to_owned()),
         EndReason::Link(text.to_owned()),
         EndReason::Incompatible(text.to_owned()),
     ] {

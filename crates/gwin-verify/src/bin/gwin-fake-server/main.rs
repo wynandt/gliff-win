@@ -28,6 +28,9 @@
 //! StreamConfig), `error` (after the first StreamConfig, send server error
 //! 300 "fake error on purpose", or the text of the file named by
 //! `GWIN_FAKE_ERROR_FILE`, then exit 0 once stdin closes),
+//! `ended-by-host` (after the first StreamConfig, send server error 257,
+//! `ERROR_ENDED_BY_HOST`, with "The host ended the session", then exit 0
+//! once stdin closes),
 //! `incompatible` (answer Hello with error 2 "fake incompatible on purpose"
 //! instead of HelloAck, then exit 0 once stdin closes) and `crash` (after
 //! the first StreamConfig, write "fake-server: crashed on purpose" to
@@ -74,6 +77,7 @@ use std::time::UNIX_EPOCH;
 use gliff_proto::msg::ChromaMode;
 use gliff_proto::msg::ClientMsg;
 use gliff_proto::msg::Codec;
+use gliff_proto::msg::ERROR_ENDED_BY_HOST;
 use gliff_proto::msg::OutputInfo;
 use gliff_proto::msg::PROTOCOL_VERSION;
 use gliff_proto::msg::Rect;
@@ -112,6 +116,8 @@ enum Fault {
     Reload,
     /// Server error 300 after the first StreamConfig. Exit 0 after stdin closes.
     Error,
+    /// `ERROR_ENDED_BY_HOST` after the first StreamConfig. Exit 0 after stdin closes.
+    EndedByHost,
     /// Error code 2 instead of HelloAck. Exit 0 after stdin closes.
     Incompatible,
     /// Exit 1 after the first StreamConfig, with one stderr line and no Bye.
@@ -138,11 +144,35 @@ impl Fault {
             "cursor" => Self::Cursor,
             "reload" => Self::Reload,
             "error" => Self::Error,
+            "ended-by-host" => Self::EndedByHost,
             "incompatible" => Self::Incompatible,
             "crash" => Self::Crash,
             other => anyhow::bail!("unknown GWIN_FAKE_SERVER={other}"),
         })
     }
+}
+
+/// The server error a fault sends after the first StreamConfig, if it ends
+/// the session that way.
+fn fault_notice(fault: Fault) -> Option<ServerMsg> {
+    match fault {
+        Fault::Error => Some(ServerMsg::error(300, error_text())),
+        Fault::EndedByHost => Some(ServerMsg::error(
+            ERROR_ENDED_BY_HOST,
+            "The host ended the session",
+        )),
+        _ => None,
+    }
+}
+
+/// `GWIN_FAKE_ERROR_FILE` when set, otherwise the stock error text.
+fn error_text() -> String {
+    std::env::var_os("GWIN_FAKE_ERROR_FILE")
+        .and_then(|path| std::fs::read(path).ok())
+        .map_or_else(
+            || "fake error on purpose".to_owned(),
+            |bytes| String::from_utf8_lossy(&bytes).into_owned(),
+        )
 }
 
 /// The stall fault: when it starts after the Resize, and how long.
@@ -258,20 +288,8 @@ async fn serve() -> anyhow::Result<()> {
         .write_msg(&ServerMsg::Ping { t: first_ping })
         .await?;
     server.send_config().await?;
-    if fault == Fault::Error {
-        server
-            .writer
-            .write_msg(&ServerMsg::Error {
-                code: 300,
-                message: std::env::var_os("GWIN_FAKE_ERROR_FILE")
-                    .and_then(|path| std::fs::read(path).ok())
-                    .map_or_else(
-                        || "fake error on purpose".to_owned(),
-                        |bytes| String::from_utf8_lossy(&bytes).into_owned(),
-                    ),
-                version: Some(PROTOCOL_VERSION),
-            })
-            .await?;
+    if let Some(notice) = fault_notice(fault) {
+        server.writer.write_msg(&notice).await?;
         wait_for_stdin_close(reader).await;
         return Ok(());
     }

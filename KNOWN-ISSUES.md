@@ -108,11 +108,6 @@ The client has run on one Windows machine. Not tried yet
   `lock-state`, [omacom/gliff#143](https://github.com/omacom/gliff/pull/143)).
   This client does not send it yet, so the keypad still follows the server's
   locks.
-- **The client reconnects when the host ends the session on purpose**
-  ([#19](https://github.com/wynandt/gliff-win/issues/19)). Upstream reports
-  this as error code 257 (`ERROR_ENDED_BY_HOST`) since v0.5.0
-  ([omacom/gliff#87](https://github.com/omacom/gliff/pull/87)). This client
-  still treats that code like any other server error and tries again.
 - **A refused clipboard read shows as a failed paste on gliff-server before
   v0.5.0**
   ([#28](https://github.com/wynandt/gliff-win/issues/28)). Upstream merged

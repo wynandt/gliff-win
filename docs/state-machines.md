@@ -129,8 +129,10 @@ returned decision, not a stored phase.
 `Ended [retryable] / increment -> wait 1.5, 3, 6, 12, 24 seconds`, then give up after
 five retries. At least 30 seconds of uptime resets the history on the next ending.
 Repeated `up()` does not move the uptime origin. Authentication, host-key,
-missing-program, and incompatible-protocol failures require intervention instead of
-automatic retries. Manual reset clears history.
+missing-program, incompatible-protocol, and host-ended-session failures require
+intervention instead of automatic retries. A host-ended session
+(`ERROR_ENDED_BY_HOST`) leaves the tab stopped until a click or Reconnect.
+Manual reset clears history.
 
 Invariant: a brief successful connection does not create unlimited retries. Tests
 explicitly cover five retries, 29 versus 30 seconds, repeated-up idempotence, and manual

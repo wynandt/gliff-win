@@ -123,6 +123,10 @@ pub enum Cause {
     Retry,
 }
 
+/// Status text when the host ended the session. A click on the tab, or
+/// Reconnect in its menu, starts it again.
+pub const DISCONNECTED_BY_HOST: &str = "Disconnected by the host. Click the tab to reconnect.";
+
 /// How a session ended, as the session reports it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum End {
@@ -133,6 +137,9 @@ pub enum End {
     /// The server speaks another protocol version. Starting again cannot
     /// help, so the text says to update.
     Incompatible,
+    /// The host ended the session on purpose. The tab stops until the user
+    /// asks to start it again.
+    EndedByHost,
     /// ssh failed, and its own words said why ([`crate::connect::classify`]).
     Ssh(SshFailure),
 }
@@ -550,6 +557,7 @@ impl Tabs {
             End::Closed => "the remote machine closed the session".to_owned(),
             End::Error(text) => text,
             End::Incompatible => explain(tab, SshFailure::ProtocolMismatch),
+            End::EndedByHost => DISCONNECTED_BY_HOST.to_owned(),
             End::Ssh(failure) => explain(tab, failure),
         };
         tab.status = match tab.backoff.ended(&policy, now, retryable) {

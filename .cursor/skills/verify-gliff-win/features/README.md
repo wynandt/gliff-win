@@ -6,7 +6,8 @@ are not native UI evidence. Start with the parent skill's isolated launch
 and doctor. Preserve proof after cleanup and record each skipped entry
 point separately.
 
-- [Connect](connect.md): address bar, command-line targets, ssh start, retry.
+- [Connect](connect.md): address bar, command-line targets, ssh start, retry,
+  and a session the host ends on purpose.
 - [Resize](resize.md): the window size reaching the remote output.
 - [Failure panel](failure-panel.md): the panel when a connection fails.
 - [Tabs](tabs.md): strip, dots, menus, switch chords, several sessions.

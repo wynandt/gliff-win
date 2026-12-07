@@ -457,6 +457,35 @@ fn an_ended_background_tab_only_cleans_up() {
 }
 
 #[test]
+fn the_host_ending_the_session_stops_the_tab_until_the_user_asks() {
+    use super::DISCONNECTED_BY_HOST;
+    use super::window_title;
+    let mut tabs = three();
+    let id = tab_of(&tabs, "c@x");
+    let old = session_of(&tabs, "c@x");
+    tabs.ended(old, End::EndedByHost, at(0));
+    assert_eq!(
+        status_of(&tabs, "c@x"),
+        Status::GaveUp(DISCONNECTED_BY_HOST.to_owned())
+    );
+    assert_eq!(tabs.next_due(), None, "no retry is scheduled");
+    assert_eq!(
+        window_title(Some(&status_of(&tabs, "c@x")), false),
+        format!("gliff - session ended ({DISCONNECTED_BY_HOST})")
+    );
+    let view = tabs.tab(id).expect("the tab");
+    assert_eq!(view.failure(), None, "this is not an ssh failure panel");
+
+    let clicked = started(&tabs.click(id));
+    assert_ne!(clicked, old, "a click starts the tab again");
+    tabs.ended(clicked, End::EndedByHost, at(0));
+    assert_eq!(tabs.next_due(), None);
+    let reconnected = started(&tabs.reconnect(id));
+    assert_ne!(reconnected, clicked, "Reconnect starts the tab again");
+    assert_eq!(status_of(&tabs, "c@x"), Status::Connecting);
+}
+
+#[test]
 fn an_incompatible_server_says_to_update() {
     let mut tabs = three();
     let c = session_of(&tabs, "c@x");
@@ -1504,10 +1533,11 @@ fn session_lifecycle_invariants_hold_across_arbitrary_sequences() {
                     } else {
                         known_sessions[(next() as usize) % known_sessions.len()]
                     };
-                    let why = match next() % 4 {
+                    let why = match next() % 5 {
                         0 => End::Closed,
                         1 => End::Error("lost".into()),
                         2 => End::Incompatible,
+                        3 => End::EndedByHost,
                         _ => End::Ssh(SshFailure::KeyRefused),
                     };
                     now_ms += next() % 400;

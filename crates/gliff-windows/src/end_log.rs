@@ -146,6 +146,9 @@ fn reason_text(reason: Option<&EndReason>) -> String {
         Some(EndReason::Incompatible(text)) => {
             format!("the server is incompatible: {}", one_line(text))
         }
+        Some(EndReason::EndedByHost(text)) => {
+            format!("the host ended the session: {}", one_line(text))
+        }
         Some(EndReason::ServerError { code, message }) => {
             format!("the server sent error {code}: {}", one_line(message))
         }

@@ -155,6 +155,22 @@ fn a_server_error_is_named_with_its_code() {
 }
 
 #[test]
+fn a_host_that_ends_the_session_is_named_as_such() {
+    let handle = session(10, "ended-by-host");
+    wait_for(&handle, |event| matches!(event, UiEvent::Ended(_)));
+    let _ = handle.join();
+    let line = ended_line(10);
+    assert!(
+        line.contains("the host ended the session: The host ended the session"),
+        "{line}"
+    );
+    assert!(
+        !line.contains("the server sent error"),
+        "a host-ended session is its own reason: {line}"
+    );
+}
+
+#[test]
 fn an_incompatible_server_is_named_as_such() {
     let handle = session(3, "incompatible");
     wait_for(&handle, |event| matches!(event, UiEvent::Ended(_)));
