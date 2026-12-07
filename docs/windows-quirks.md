@@ -214,10 +214,13 @@ otherwise.
   Windows does not toggle, and with Num Lock on locally the keypad can
   arrive as arrow and navigation keys
   ([KNOWN-ISSUES.md](../KNOWN-ISSUES.md)).
-- **Pause and NumLock share scan code 0x45.** Only the virtual key tells them
-  apart, and a catch-all on 0x45 swallowed E0 45 (the `KEY_SHOP` key) in a
-  prototype. The key table names `VK_PAUSE` and `VK_NUMLOCK` only; the case is a
-  test.
+- **Pause and NumLock share scan code 0x45.** Windows sets the extended flag
+  (`LLKHF_EXTENDED` in the hook and bit 24 of `lParam` in key messages) on
+  `VK_NUMLOCK` and clears it on `VK_PAUSE`, while a catch-all on 0x45 would
+  swallow `E0 45` (the `KEY_SHOP` key). `keymap::evdev` maps `VK_NUMLOCK` on
+  scan `0x45` to `Evdev::NUM_LOCK` with or without `Prefix::E0`, and maps
+  `VK_PAUSE` on unextended `0x45` to `Evdev::PAUSE`, while other virtual keys
+  on `E0 45` remain `KEY_SHOP`.
 - **Right Shift is an extended key.** A probe of the keyboard hook on a built-in keyboard (Num Lock off)
   measured the real keys:
 
