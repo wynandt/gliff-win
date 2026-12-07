@@ -248,6 +248,7 @@ pub fn end_of(reason: &EndReason) -> End {
     match reason {
         EndReason::Bye => End::Closed,
         EndReason::Incompatible(_) => End::Incompatible,
+        EndReason::EndedByHost(_) => End::EndedByHost,
         EndReason::ServerError { message, .. } => End::Error(message.clone()),
         EndReason::Link(text) => End::Error(text.clone()),
         EndReason::Ssh(failure) => End::Ssh(failure.clone()),

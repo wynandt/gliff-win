@@ -31,8 +31,8 @@ pub struct ClientStats {
     pub resizes: Vec<ResizeRecord>,
     /// The last StreamConfig's fps cap; 0 before the first.
     pub fps_cap: u32,
-    /// `EndReason` in snake case ("bye", "server_error", ...); empty while
-    /// running.
+    /// `EndReason` in snake case ("bye", "ended_by_host", "server_error",
+    /// ...); empty while running.
     pub end: String,
     pub ssh_exit: Option<i32>,
     /// Keyboard and pointer state; absent in files from older builds.
@@ -359,6 +359,7 @@ pub fn end_name(reason: &EndReason) -> &'static str {
     match reason {
         EndReason::Bye => "bye",
         EndReason::Incompatible(_) => "incompatible",
+        EndReason::EndedByHost(_) => "ended_by_host",
         EndReason::ServerError { .. } => "server_error",
         EndReason::Link(_) => "link",
         EndReason::Ssh(_) => "ssh",

@@ -230,6 +230,10 @@ fn end_names_are_snake_case() {
         "incompatible"
     );
     assert_eq!(
+        super::end_name(&EndReason::EndedByHost(String::new())),
+        "ended_by_host"
+    );
+    assert_eq!(
         super::end_name(&EndReason::ServerError {
             code: 300,
             message: String::new()

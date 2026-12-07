@@ -546,6 +546,10 @@ fn the_end_a_session_reports_maps_to_the_models_words() {
         End::Incompatible
     );
     assert_eq!(
+        end_of(&EndReason::EndedByHost("The host ended the session".into())),
+        End::EndedByHost
+    );
+    assert_eq!(
         end_of(&EndReason::Link("broken".into())),
         End::Error("broken".into())
     );
