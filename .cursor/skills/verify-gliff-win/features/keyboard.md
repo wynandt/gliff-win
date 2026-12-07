@@ -15,6 +15,13 @@ the local chords and the chord that gives the keyboard back to Windows.
   nor the remote machine holds a key the user has let go of.
 - KEYS-4: the client logs no keystrokes (counts, modifier names and the
   layout name only).
+- KEYS-5: on a server that lists `lock-state` (gliff-server 0.5.0 and
+  later), Caps Lock and Num Lock follow Windows. The client sends that
+  state when the session starts, when the window gains the keyboard, when
+  the tab is shown, and when either changes, including a toggle made while
+  the window was in the background. The lock keys stay on Windows. On a
+  server that does not list the feature, the client still forwards those
+  keys and sends no state.
 
 Pointer clicks and the wheel are [Input](input.md) and `gwin-verify pointer`.
 Per-machine *Send Win+L to this machine* is also [Settings](settings.md).
@@ -70,6 +77,21 @@ Host companions (not native proof):
   release paths. See `formal/held-keys/README.md`.
 - Unit tests of `grab_state`, `key_ledger`, `local_chords`, `chord_watch`,
   `altgr` and the other pure input modules in `crates/gliff-windows`.
+- KEYS-5, host only: `cargo test -p gwin-verify --test loopback --locked
+  lock_state` and `cargo test -p gliff-windows --lib lock_state --locked`.
+  The fake server advertises `lock-state`. The session is told a Caps/Num
+  state and must send `ClientMsg::Locks` and no lock-key events; the same
+  keys are still forwarded when the HelloAck lists no feature. This does
+  not press a real keyboard or read the Windows toggle lights.
+
+## Native check not run
+
+KEYS-5 has not been driven on a Windows machine. A manual check against
+gliff-server 0.5.0 is: Num Lock on locally, connect, type keypad digits in
+a remote text field and expect digits; press Caps Lock and expect the
+remote case to follow the Windows light, including a toggle made while the
+window is in the background and then focused again. Against a 0.4 server
+the keypad can still arrive as navigation keys after a forwarded lock key.
 
 ## Gotchas
 

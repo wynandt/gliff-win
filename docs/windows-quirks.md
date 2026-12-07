@@ -196,6 +196,24 @@ otherwise.
   back. `--grab-follows hover` is not checked: there the keyboard follows the
   pointer, not the foreground. The check was not run against a real game: that
   needs a live test.
+- **Caps Lock and Num Lock follow Windows when the server lists `lock-state`.**
+  gliff-server 0.5.0 and later advertise that feature
+  ([omacom/gliff#143](https://github.com/omacom/gliff/pull/143)). The client
+  reads the Windows toggle state (`GetKeyState` on `VK_CAPITAL` and
+  `VK_NUMLOCK`) and sends `ClientMsg::Locks` when the session starts, when
+  the window gains the keyboard, when that tab is shown, and when either
+  lock key is pressed while the window has the keyboard. The hook lets those
+  two keys through to Windows, so the toggle and the keyboard light change
+  locally, and it does not forward the key. The server sets its locks to the
+  values in the message. A press that started before the session had agreed
+  the feature still keeps Windows from seeing the key-up: the hook had
+  swallowed the key-down, so the key-up is swallowed too. Keys are not sent
+  before HelloAck, and once the feature is agreed a lock key is not sent, so
+  that press toggles neither side. A server that does not list the
+  feature is unchanged. The hook swallows the lock keys and forwards them,
+  Windows does not toggle, and with Num Lock on locally the keypad can
+  arrive as arrow and navigation keys
+  ([KNOWN-ISSUES.md](../KNOWN-ISSUES.md)).
 - **Pause and NumLock share scan code 0x45.** Only the virtual key tells them
   apart, and a catch-all on 0x45 swallowed E0 45 (the `KEY_SHOP` key) in a
   prototype. The key table names `VK_PAUSE` and `VK_NUMLOCK` only; the case is a

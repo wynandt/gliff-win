@@ -289,6 +289,14 @@ choose Reconnect, to start it again.
 ### Keyboard
 
 While the window has the keyboard, every key goes to the remote machine.
+On gliff-server 0.5.0 or later, Caps Lock and Num Lock follow the Windows
+keys. The client sends that state when the session starts, when the window
+gains the keyboard, when the tab is shown, and when either lock changes,
+including a change made while the window was in the background. Those two
+keys stay on Windows, so the remote lock is set to the Windows state and is
+not toggled a second time by the key itself. On an older server the client
+still forwards the keys and does not send the state. With Num Lock on in
+Windows, the keypad can then arrive as arrow and navigation keys.
 
 | Chord | What it does |
 |---|---|

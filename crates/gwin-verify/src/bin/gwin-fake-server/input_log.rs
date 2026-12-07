@@ -13,6 +13,7 @@
 //! - `{"ev":"resize","width":..,"height":..,"scale":..}`
 //! - `{"ev":"clipboard_offer","serial":..,"mime_types":[..],"files":N}`:
 //!   the kinds on offer, never the data.
+//! - `{"ev":"locks","caps":..,"num":..}`: Caps Lock and Num Lock.
 //! - `{"ev":"bye","held_keys":[..],"held_buttons":[..],"motions":N}`: what
 //!   the remote side still held when the client said Bye. Both lists are
 //!   empty when no key or button was left down.
@@ -75,6 +76,9 @@ impl Observed {
                 height,
                 scale,
             } => Some(json!({"ev": "resize", "width": width, "height": height, "scale": scale})),
+            ClientMsg::Locks { caps, num } => {
+                Some(json!({"ev": "locks", "caps": caps, "num": num}))
+            }
             ClientMsg::ClipboardOffer {
                 serial,
                 mime_types,

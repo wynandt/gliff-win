@@ -421,7 +421,9 @@ impl Grab {
             origin: Origin::LegacyMessage,
             injected: false,
         };
-        let sent = self.config.policy.forwards(&raw) && self.cmds.send(UiCmd::Key(raw));
+        let local_lock = crate::input::pass_lock_toggles() && crate::input::is_lock_toggle(&raw);
+        let sent =
+            !local_lock && self.config.policy.forwards(&raw) && self.cmds.send(UiCmd::Key(raw));
         crate::hook::note_legacy(key, press, sent, time_ms);
         if self.counters.legacy_keys == 1 || self.counters.legacy_keys.is_multiple_of(100) {
             crate::logging::line(&silent_line(
@@ -438,6 +440,9 @@ impl Grab {
         self.hook = None;
         self.counters.hook_reinstalls += 1;
         self.install();
+        if local_lock {
+            return None;
+        }
         Some(())
     }
 

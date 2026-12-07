@@ -98,6 +98,14 @@ impl KeyLedger {
         }
     }
 
+    /// The hook handed this key's Down to the remote and has not handed it
+    /// the Up.
+    pub fn remote_holds(&self, vk: u16) -> bool {
+        self.slots
+            .get(usize::from(vk))
+            .is_some_and(|slot| slot.remote)
+    }
+
     /// The hook handed this event to the remote's session. A Down is held on
     /// the remote until its Up.
     pub fn remote_saw(&mut self, vk: u16, press: Press) {

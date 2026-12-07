@@ -3,13 +3,18 @@
 //! on Windows (injected keys and media keys), the table, the release chord,
 //! and the held-key state.
 
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+
 use crate::altgr::AltGrFilter;
 use crate::altgr::Filtered;
+use crate::altgr::Origin;
 use crate::altgr::RawKey;
 use crate::keymap::Chord;
 use crate::keymap::Evdev;
 use crate::keymap::KeyEvent;
 use crate::keymap::KeyState;
+use crate::keymap::Prefix;
 use crate::keymap::Press;
 use crate::keymap::evdev;
 
@@ -79,6 +84,52 @@ impl KeyPolicy {
     }
 }
 
+/// Shown session negotiated `lock-state`: Caps Lock and Num Lock stay on
+/// Windows. The hook reads this; each session's pipeline has its own flag.
+static PASS_LOCK_TOGGLES: AtomicBool = AtomicBool::new(false);
+
+/// `on` while the shown session's server listed `lock-state`.
+pub fn set_pass_lock_toggles(on: bool) {
+    PASS_LOCK_TOGGLES.store(on, Ordering::Relaxed);
+}
+
+/// Whether the shown session lets Caps Lock and Num Lock toggle Windows.
+pub fn pass_lock_toggles() -> bool {
+    PASS_LOCK_TOGGLES.load(Ordering::Relaxed)
+}
+
+/// Caps Lock or Num Lock. Pause shares Num Lock's scan code and is not one.
+pub fn is_lock_toggle(key: &RawKey) -> bool {
+    matches!(
+        evdev(key.vk, key.scan, key.prefix),
+        Some(Evdev::CAPS_LOCK | Evdev::NUM_LOCK)
+    )
+}
+
+/// The key stays on Windows: the shown session syncs locks, and the remote
+/// does not already hold this key from a press that started earlier.
+pub fn lock_toggle_stays_local(pass: bool, key: &RawKey, remote_holds: bool) -> bool {
+    pass && !remote_holds && is_lock_toggle(key)
+}
+
+/// A window key message (`lparam` as Windows packs the scan code and the
+/// extended bit) for Caps Lock or Num Lock.
+pub fn message_is_lock_toggle(vk: u16, lparam: isize) -> bool {
+    is_lock_toggle(&RawKey {
+        vk,
+        scan: ((lparam >> 16) & 0xff) as u16,
+        prefix: if (lparam >> 24) & 1 == 1 {
+            Prefix::E0
+        } else {
+            Prefix::None
+        },
+        press: Press::Down,
+        time_ms: 0,
+        origin: Origin::LegacyMessage,
+        injected: false,
+    })
+}
+
 /// What the command line decides about keys, handed to the session.
 #[derive(Clone, Debug)]
 pub struct InputOptions {
@@ -131,6 +182,8 @@ pub struct KeyPipeline {
     chord: Chord,
     policy: KeyPolicy,
     stand_in: Option<Chord>,
+    /// The server listed `lock-state`. Caps Lock and Num Lock are not sent.
+    lock_sync: bool,
     /// The key whose Down completed the stand-in chord and has not had its
     /// Up yet, so its auto-repeats do not send Super+L again.
     stand_in_trigger: Option<Evdev>,
@@ -144,8 +197,24 @@ impl KeyPipeline {
             chord,
             policy,
             stand_in: None,
+            lock_sync: false,
             stand_in_trigger: None,
         }
+    }
+
+    /// The server listed `lock-state`. Later Caps Lock and Num Lock events
+    /// are dropped, and any already held are forgotten so a later release
+    /// does not send their key-up.
+    pub fn set_lock_sync(&mut self, on: bool) {
+        if on {
+            self.keys.forget(Evdev::CAPS_LOCK);
+            self.keys.forget(Evdev::NUM_LOCK);
+        }
+        self.lock_sync = on;
+    }
+
+    pub fn lock_sync(&self) -> bool {
+        self.lock_sync
     }
 
     /// Turns on the Super+L stand-in chord (see [`Self::stand_in`]).
@@ -241,6 +310,9 @@ impl KeyPipeline {
             let Some(code) = evdev(key.vk, key.scan, key.prefix) else {
                 continue;
             };
+            if self.lock_sync && matches!(code, Evdev::CAPS_LOCK | Evdev::NUM_LOCK) {
+                continue;
+            }
             let event = KeyEvent {
                 key: code,
                 press: key.press,

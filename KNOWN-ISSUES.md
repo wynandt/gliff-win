@@ -98,16 +98,17 @@ The client has run on one Windows machine. Not tried yet
   private screen, it sends a key-up for every modifier you are not holding,
   Super included. Hyprland 0.56.2 ignores such a release. A desktop that acts
   on a lone Super release could open its launcher.
-- **Keypad keys can arrive as arrow keys**
-  ([#53](https://github.com/wynandt/gliff-win/issues/53)). The server starts
-  with Num Lock and Caps Lock off, and the client does not send its lock
-  state. With Num Lock on in Windows, keypad digits reach the remote as
+- **Keypad keys can arrive as arrow keys on gliff-server before v0.5.0**
+  ([#53](https://github.com/wynandt/gliff-win/issues/53)). A server that
+  lists `lock-state` (gliff-server 0.5.0 and later) is told the Windows Caps
+  Lock and Num Lock state when the session starts, when the window gains the
+  keyboard, when that tab is shown, and when either lock changes. The lock
+  keys stay on Windows, so the server is set to that state and is not
+  toggled again by the key. A server that does not list `lock-state` is
+  unchanged: the client still forwards the lock keys and does not send the
+  state. With Num Lock on in Windows, keypad digits can reach that server as
   Home, End, arrows and Page keys. Reproduced on 18 November 2026 with stock
   gliff-server 0.4.3.
-  Upstream shipped lock sync in v0.5.0 (`ClientMsg::Locks`, feature
-  `lock-state`, [omacom/gliff#143](https://github.com/omacom/gliff/pull/143)).
-  This client does not send it yet, so the keypad still follows the server's
-  locks.
 - **A refused clipboard read shows as a failed paste on gliff-server before
   v0.5.0**
   ([#28](https://github.com/wynandt/gliff-win/issues/28)). Upstream merged

@@ -48,9 +48,13 @@ Explicit. `Core.phase: Phase` already names `AwaitHelloAck`, `AwaitStreamConfig`
 `Streaming`, and `Ended`. `initial: ResizeReq`, `pending_keymap: Option<String>`,
 `headless: bool`, and `last_resize: Option<ResizeReq>` supplement the phase.
 
-`AwaitHelloAck --compatible HelloAck / Connected, initial Resize, pending keymap-->
+`AwaitHelloAck --compatible HelloAck / Connected, initial Resize, pending keymap, LockSync when the server lists lock-state-->
 AwaitStreamConfig --valid StreamConfig--> Streaming`. Version mismatch, server error, or
 unexpected preconfiguration ordering ends the session. `Ended` absorbs later commands.
+After HelloAck, `UiCmd::Locks` becomes `ClientMsg::Locks` only when the server listed
+`lock-state`. Caps Lock and Num Lock key events are then dropped, so the absolute state
+is the only update. A server that did not list the feature still receives those keys and
+ignores `UiCmd::Locks`.
 Ping is answered in every non-ended phase. Before HelloAck, resize replaces the initial
 request and keymap is buffered. Clipboard messages are accepted after HelloAck, before
 video configuration. Input cleanup still runs before the handshake, without forwarding

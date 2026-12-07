@@ -509,3 +509,48 @@ fn release_all_ends_every_left_and_right_modifier_that_was_sent() {
     want.sort_unstable();
     assert_eq!(ups, want, "an Up for each of the eight modifiers");
 }
+
+#[test]
+fn caps_and_num_lock_are_the_lock_toggles_and_pause_is_not() {
+    let caps = raw(0x14, 0x3a, Prefix::None, Press::Down, 0);
+    let num = raw(0x90, 0x45, Prefix::None, Press::Down, 0);
+    let pause = raw(0x13, 0x45, Prefix::None, Press::Down, 0);
+    assert!(super::is_lock_toggle(&caps));
+    assert!(super::is_lock_toggle(&num));
+    assert!(!super::is_lock_toggle(&pause));
+    assert!(super::lock_toggle_stays_local(true, &caps, false));
+    assert!(!super::lock_toggle_stays_local(true, &caps, true));
+    assert!(!super::lock_toggle_stays_local(false, &num, false));
+    assert!(super::message_is_lock_toggle(0x14, 0x3a << 16));
+    assert!(!super::message_is_lock_toggle(0x13, 0x45 << 16));
+}
+
+#[test]
+fn lock_sync_drops_lock_keys_and_forgets_one_already_held() {
+    let mut p = pipeline();
+    assert_eq!(
+        p.push(raw(0x14, 0x3a, Prefix::None, Press::Down, 0)),
+        KeyOutcome::Send(vec![ev(58, Press::Down)])
+    );
+    p.set_lock_sync(true);
+    assert!(p.lock_sync());
+    assert_eq!(
+        p.push(raw(0x14, 0x3a, Prefix::None, Press::Up, 1)),
+        KeyOutcome::Nothing
+    );
+    assert_eq!(
+        p.push(raw(0x90, 0x45, Prefix::None, Press::Down, 2)),
+        KeyOutcome::Nothing
+    );
+    assert_eq!(
+        p.push(a(Press::Down, 3)),
+        KeyOutcome::Send(vec![ev(30, Press::Down)]),
+        "a letter is still forwarded"
+    );
+    assert!(
+        p.release_all()
+            .iter()
+            .all(|event| event.key != Evdev::CAPS_LOCK),
+        "the lock key held before the agreement is not released"
+    );
+}
