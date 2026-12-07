@@ -98,6 +98,7 @@ fn a_server_offer_reaches_the_windows_thread() {
     rig.engine.peer(
         ClipboardMsg::Offer {
             serial: 4,
+            seen_server: None,
             mime_types: vec![TEXT.to_owned()],
             files: Vec::new(),
         },
@@ -140,6 +141,7 @@ fn a_paste_fetches_the_body_from_the_server() {
     rig.engine.peer(
         ClipboardMsg::Offer {
             serial: 9,
+            seen_server: None,
             mime_types: vec![TEXT.to_owned()],
             files: Vec::new(),
         },
@@ -187,6 +189,7 @@ fn start_and_stop_clean_the_spool_but_never_a_running_clients() {
     rig.engine.peer(
         ClipboardMsg::Offer {
             serial: 1,
+            seen_server: None,
             mime_types: vec![TEXT.to_owned()],
             files: Vec::new(),
         },
@@ -212,6 +215,7 @@ fn stopping_releases_a_paste_still_waiting() {
     rig.engine.peer(
         ClipboardMsg::Offer {
             serial: 2,
+            seen_server: None,
             mime_types: vec![TEXT.to_owned()],
             files: Vec::new(),
         },

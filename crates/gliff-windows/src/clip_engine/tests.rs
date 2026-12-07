@@ -204,6 +204,7 @@ impl Rig {
         self.server
             .send(ClipboardMsg::Offer {
                 serial,
+                seen_server: None,
                 mime_types: mimes.iter().map(|m| (*m).to_owned()).collect(),
                 files,
             })

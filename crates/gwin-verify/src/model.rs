@@ -33,7 +33,7 @@ pub fn initial_mode(max: (u32, u32)) -> (u32, u32) {
 
 /// The server's headless output cap: 4096 on a side, and 3840x2160 pixels.
 ///
-/// Upstream: `HEADLESS_LIMIT` at 58c7424.
+/// Upstream: `HEADLESS_LIMIT` at 64fd0fe.
 const HEADLESS_SIDE: u32 = 4096;
 const HEADLESS_PIXELS: u64 = 3840 * 2160;
 
@@ -41,7 +41,7 @@ const HEADLESS_PIXELS: u64 = 3840 * 2160;
 /// aspect ratio and the sides even. A window too narrow to scale stays at
 /// the smallest size resize accepts.
 ///
-/// Upstream: `headless_cap` at 58c7424.
+/// Upstream: `headless_cap` at 64fd0fe.
 pub fn headless_cap(width: u32, height: u32) -> (u32, u32) {
     let (w, h) = (f64::from(width), f64::from(height));
     let fit = (f64::from(HEADLESS_SIDE) / w)
@@ -56,7 +56,7 @@ pub fn headless_cap(width: u32, height: u32) -> (u32, u32) {
 /// The headless mode to create: the request within the server's cap,
 /// rounded so the scale divides it.
 ///
-/// Upstream: `headless_target` at 58c7424.
+/// Upstream: `headless_target` at 64fd0fe.
 pub fn headless_target(width: u32, height: u32, scale: f32) -> (u32, u32) {
     let (width, height) = headless_cap(width, height);
     clean_mode(width, height, scale)

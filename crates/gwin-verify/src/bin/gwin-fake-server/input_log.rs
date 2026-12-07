@@ -79,6 +79,7 @@ impl Observed {
                 serial,
                 mime_types,
                 files,
+                seen_server: _,
             } => Some(json!({
                 "ev": "clipboard_offer",
                 "serial": serial,

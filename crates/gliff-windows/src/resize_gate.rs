@@ -193,7 +193,7 @@ pub fn request_for(client: (u32, u32), dpi: u32) -> ResizeReq {
 /// change nothing.
 ///
 /// Upstream: `Session::resize` calls `set_monitor_mode` on the existing
-/// headless output at 58c7424, so the output is not recreated. The output
+/// headless output at 64fd0fe, so the output is not recreated. The output
 /// is removed only when the session ends (`remove_output`).
 pub fn apply_live_scale(
     is_tab_session: bool,

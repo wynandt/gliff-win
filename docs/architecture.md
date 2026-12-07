@@ -1136,9 +1136,9 @@ Hardware that has not been tried is listed in [windows-quirks.md](windows-quirks
 
 - Upstream `gliff-proto` (messages), `gliff-transport` (framing) and `gliff-sw`
   (the CPU conversion used as a test oracle) are pinned by git revision
-  `58c742452ded3f10a2ce61f60eb4845f18205e29` (v0.4.1) in the workspace
-  `Cargo.toml`. The server the client is tested against is Gliff v0.4.1 (0.4.1-1
-  in the final hardware run). `Cargo.lock` is committed.
+  `64fd0fec49f22a6effcedcc799ad7420045c8506` (tag v0.5.0) in the workspace
+  `Cargo.toml`. The hardware run recorded on this page used Gliff v0.4.1
+  (0.4.1-1). `Cargo.lock` is committed.
 - `openh264` (built from source, which needs `nasm` and `clang-cl`; see
   [development.md](development.md)), `png`, `tokio` (a current-thread runtime
   with `fs`, `process` and `io-util`), `clap`, `serde`, `serde_json`,
