@@ -72,8 +72,8 @@ fn toggled(vk: VIRTUAL_KEY) -> bool {
     // SAFETY: GetKeyState has no preconditions.
     // Platform: the low bit is the toggle. On the UI thread it already
     // matches the key message being handled (docs/windows-quirks.md).
-    unsafe { GetKeyState(i32::from(vk.0)) }
-    &1 != 0
+    let state = unsafe { GetKeyState(i32::from(vk.0)) };
+    (state & 1) != 0
 }
 
 /// `WTS_SESSION_LOCK` and `WTS_SESSION_UNLOCK`, the `wparam` of
