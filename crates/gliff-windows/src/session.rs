@@ -24,6 +24,7 @@ use gliff_proto::msg::ChromaMode;
 use gliff_proto::msg::ClientCaps;
 use gliff_proto::msg::ClientMsg;
 use gliff_proto::msg::Codec;
+use gliff_proto::msg::FEATURE_LOCK_STATE;
 use gliff_proto::msg::PROTOCOL_VERSION;
 
 /// The smallest size the client advertises, so a later panel or a
@@ -36,9 +37,9 @@ pub const ADVERTISED_FLOOR: (u32, u32) = (3840, 2400);
 /// cannot advertise a feature this client ignores. Add a name here only in
 /// the change that implements it, and use the feature only when the server's
 /// `HelloAck` lists it too: a behaviour is used only when both ends list it.
-/// `Core` does not keep the `HelloAck` features yet, so the change that adds
-/// the first name must also keep them and check them.
-pub const FEATURES: &[&str] = &[];
+/// [`FEATURE_LOCK_STATE`] is the one name. [`Core`] keeps whether the server
+/// listed it, and sends `ClientMsg::Locks` only then.
+pub const FEATURES: &[&str] = &[FEATURE_LOCK_STATE];
 
 /// The colour a session asks for: a machine's *Sharp colour* choice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -169,8 +170,11 @@ mod tests {
     use gliff_proto::msg::Codec;
     use gliff_proto::msg::PROTOCOL_VERSION;
 
+    use gliff_proto::msg::FEATURE_LOCK_STATE;
+
     use super::ADVERTISED_FLOOR;
     use super::Colour;
+    use super::FEATURES;
     use super::Histogram;
     use super::client_caps;
     use super::hello;
@@ -201,12 +205,13 @@ mod tests {
     }
 
     #[test]
-    fn caps_advertise_no_protocol_features_yet() {
+    fn caps_advertise_lock_state() {
+        assert_eq!(FEATURES, [FEATURE_LOCK_STATE]);
         for colour in [Colour::Standard, Colour::Sharp] {
             assert_eq!(
                 client_caps((1920, 1080), colour).features,
-                Vec::<String>::new(),
-                "this client implements no optional feature, whatever the upstream pin lists"
+                vec![FEATURE_LOCK_STATE.to_owned()],
+                "Hello offers lock-state, and nothing the client does not implement"
             );
         }
     }

@@ -206,9 +206,10 @@ otherwise.
   two keys through to Windows, so the toggle and the keyboard light change
   locally, and it does not forward the key. The server sets its locks to the
   values in the message. A press that started before the session had agreed
-  the feature still finishes the old way: the remote already has the key
-  down, so the matching key-up is forwarded and swallowed, and Windows is
-  not given an Up for a Down it never saw. A server that does not list the
+  the feature still keeps Windows from seeing the key-up: the hook had
+  swallowed the key-down, so the key-up is swallowed too. Keys are not sent
+  before HelloAck, and once the feature is agreed a lock key is not sent, so
+  that press toggles neither side. A server that does not list the
   feature is unchanged. The hook swallows the lock keys and forwards them,
   Windows does not toggle, and with Num Lock on locally the keypad can
   arrive as arrow and navigation keys

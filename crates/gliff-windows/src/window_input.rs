@@ -10,9 +10,13 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::Foundation::LPARAM;
 use windows::Win32::Foundation::LRESULT;
 use windows::Win32::Foundation::WPARAM;
+use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayoutNameW;
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows::Win32::UI::Input::KeyboardAndMouse::SetCapture;
+use windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY;
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_CAPITAL;
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_NUMLOCK;
 use windows::Win32::UI::WindowsAndMessaging::GetMessageExtraInfo;
 use windows::Win32::UI::WindowsAndMessaging::GetMessageTime;
 use windows::Win32::UI::WindowsAndMessaging::PBT_APMRESUMEAUTOMATIC;
@@ -63,6 +67,14 @@ use crate::stats_out::InputInfo;
 use crate::win32::WM_MOUSELEAVE;
 use crate::xkb::KeymapTracker;
 use crate::xkb::Reason;
+
+fn toggled(vk: VIRTUAL_KEY) -> bool {
+    // SAFETY: GetKeyState has no preconditions.
+    // Platform: the low bit is the toggle. On the UI thread it already
+    // matches the key message being handled (docs/windows-quirks.md).
+    unsafe { GetKeyState(i32::from(vk.0)) }
+    &1 != 0
+}
 
 /// `WTS_SESSION_LOCK` and `WTS_SESSION_UNLOCK`, the `wparam` of
 /// `WM_WTSSESSION_CHANGE`.
@@ -169,6 +181,7 @@ impl WindowInput {
             WM_SETFOCUS => {
                 self.grab.focus(Focus::Gained);
                 self.check_keymap(Reason::Focus);
+                self.report_locks();
                 Some(LRESULT(0))
             }
             WM_KILLFOCUS => {
@@ -242,9 +255,16 @@ impl WindowInput {
                 let time = unsafe { GetMessageTime() } as u32;
                 // SAFETY: no preconditions. Only whether it is set is kept.
                 let extra_info = unsafe { GetMessageExtraInfo() }.0 != 0;
-                self.grab
-                    .legacy_key(wparam.0 as u16, lparam.0, press, time, extra_info)
-                    .map(|()| LRESULT(0))
+                let handled =
+                    self.grab
+                        .legacy_key(wparam.0 as u16, lparam.0, press, time, extra_info);
+                if handled.is_none()
+                    && crate::input::pass_lock_toggles()
+                    && crate::input::message_is_lock_toggle(wparam.0 as u16, lparam.0)
+                {
+                    self.report_locks();
+                }
+                handled.map(|()| LRESULT(0))
             }
             WM_CHAR | WM_SYSCHAR if self.grab.mode() == HookMode::Grab => Some(LRESULT(0)),
             _ => None,
@@ -253,6 +273,18 @@ impl WindowInput {
 
     fn send(&self, cmd: UiCmd) {
         self.cmds.send(cmd);
+    }
+
+    /// The Windows Caps Lock and Num Lock toggles.
+    pub fn lock_state(&self) -> (bool, bool) {
+        (toggled(VK_CAPITAL), toggled(VK_NUMLOCK))
+    }
+
+    /// Tells the shown session the Windows Caps Lock and Num Lock toggles.
+    /// A session that did not negotiate `lock-state` drops the command.
+    pub fn report_locks(&self) {
+        let (caps, num) = self.lock_state();
+        self.send(UiCmd::Locks { caps, num });
     }
 
     fn check_keymap(&mut self, reason: Reason) {

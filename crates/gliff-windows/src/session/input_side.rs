@@ -43,6 +43,17 @@ impl InputSide {
         }
     }
 
+    /// The server listed `lock-state`: drop Caps Lock and Num Lock from here
+    /// on, and forget any already held so their key-up is not sent.
+    pub fn set_lock_sync(&mut self, on: bool) {
+        self.pipeline.set_lock_sync(on);
+    }
+
+    /// Whether [`Self::set_lock_sync`] was turned on.
+    pub fn lock_sync(&self) -> bool {
+        self.pipeline.lock_sync()
+    }
+
     /// One key from the hook (or the legacy-message watchdog).
     pub fn key(&mut self, key: RawKey) -> KeyOut {
         outcome(self.pipeline.push(key))

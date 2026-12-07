@@ -753,6 +753,15 @@ impl Ctx {
     }
 
     fn grab(&mut self, raw: RawKey) -> bool {
+        let remote_holds = crate::sync::lock(&LEDGER).remote_holds(raw.vk);
+        if crate::input::lock_toggle_stays_local(
+            crate::input::pass_lock_toggles(),
+            &raw,
+            remote_holds,
+        ) {
+            self.windows_gets(&raw, HookMode::Grab);
+            return false;
+        }
         let route = crate::sync::lock(&LEDGER).route(raw.vk, raw.press);
         let forwards = self.policy.forwards(&raw);
         if route != Route::Remote || !forwards {

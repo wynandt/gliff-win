@@ -14,6 +14,7 @@ use gliff_proto::msg::ChromaMode;
 use gliff_proto::msg::ClientMsg;
 use gliff_proto::msg::ClipboardMsg;
 use gliff_proto::msg::Codec;
+use gliff_proto::msg::FEATURE_LOCK_STATE;
 use gliff_proto::msg::PROTOCOL_VERSION;
 use gliff_proto::msg::ServerMsg;
 use gliff_proto::msg::SessionInfo;
@@ -506,9 +507,12 @@ impl Core {
             (
                 Phase::AwaitHelloAck,
                 ServerMsg::HelloAck {
-                    version, session, ..
+                    version,
+                    session,
+                    features,
+                    ..
                 },
-            ) => self.on_hello_ack(version, session),
+            ) => self.on_hello_ack(version, session, features),
             (Phase::AwaitStreamConfig | Phase::Streaming, msg @ ServerMsg::StreamConfig { .. }) => {
                 self.on_stream_config(msg)
             }
@@ -656,7 +660,13 @@ impl Core {
             UiCmd::ClearModifiers { user_holds } => {
                 self.input.release_modifiers_not_held(&user_holds)
             }
-            UiCmd::Locks { .. } => Vec::new(),
+            UiCmd::Locks { caps, num } => {
+                if self.input.lock_sync() {
+                    vec![ClientMsg::Locks { caps, num }]
+                } else {
+                    Vec::new()
+                }
+            }
             UiCmd::Resize(_) | UiCmd::Bye | UiCmd::ReleaseGrab => Vec::new(),
         };
         for msg in &msgs {
@@ -665,7 +675,12 @@ impl Core {
         msgs.into_iter().map(send).collect()
     }
 
-    fn on_hello_ack(&mut self, version: u16, session: SessionInfo) -> Vec<Action> {
+    fn on_hello_ack(
+        &mut self,
+        version: u16,
+        session: SessionInfo,
+        features: Vec<String>,
+    ) -> Vec<Action> {
         if version != PROTOCOL_VERSION {
             return self.end(EndReason::Incompatible(
                 version_mismatch(PROTOCOL_VERSION, version).to_owned(),
@@ -674,6 +689,10 @@ impl Core {
         self.phase = Phase::AwaitStreamConfig;
         self.headless = session.headless;
         let mut actions = vec![Action::Ui(UiEvent::Connected(session))];
+        if features.iter().any(|feature| feature == FEATURE_LOCK_STATE) {
+            self.input.set_lock_sync(true);
+            actions.push(Action::Ui(UiEvent::LockSync));
+        }
         actions.extend(self.resize(self.initial));
         if let Some(keymap) = self.pending_keymap.take() {
             actions.extend(self.on_input(UiCmd::Keymap(keymap)));

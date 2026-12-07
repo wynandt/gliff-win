@@ -26,6 +26,7 @@ impl Evdev {
     pub const HOME: Self = Self(102);
     pub const LEFT_META: Self = Self(125);
     pub const RIGHT_META: Self = Self(126);
+    pub const CAPS_LOCK: Self = Self(58);
     pub const NUM_LOCK: Self = Self(69);
     pub const PAUSE: Self = Self(119);
     pub const SYSRQ: Self = Self(99);
@@ -364,6 +365,11 @@ impl KeyState {
             Press::Up => self.held.remove(&event.key),
         };
         changed.then_some(event)
+    }
+
+    /// Drops `key` if it is held, and sends nothing.
+    pub fn forget(&mut self, key: Evdev) {
+        self.held.remove(&key);
     }
 
     /// An Up for every held key, and the set is empty afterwards.

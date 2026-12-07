@@ -266,6 +266,8 @@ struct SessionView {
     /// The session started with its clipboard engine, so sharing can be
     /// turned off and on again in place.
     started_sharing: bool,
+    /// The server listed `lock-state`. Caps Lock and Num Lock follow Windows.
+    lock_sync: bool,
 }
 
 impl SessionView {
@@ -284,6 +286,7 @@ impl SessionView {
             resyncing: false,
             running: launched.running,
             started_sharing: launched.running.share_clipboard,
+            lock_sync: false,
         }
     }
 }
@@ -543,6 +546,7 @@ impl App {
         let ms = self.ms(now);
         let shown = self.shown == Some(session);
         let config_changed = matches!(&event, UiEvent::StreamConfig(_));
+        let mut sync_locks = false;
         let Some(view) = self.views.get_mut(&session) else {
             return;
         };
@@ -596,8 +600,17 @@ impl App {
                     self.input.grab_released();
                 }
             }
-            UiEvent::LockSync => {}
+            UiEvent::LockSync => {
+                view.lock_sync = true;
+                sync_locks = true;
+            }
             UiEvent::Ended(_) => {}
+        }
+        if sync_locks {
+            self.send_locks(session);
+            if shown {
+                crate::input::set_pass_lock_toggles(true);
+            }
         }
         if shown && config_changed && self.sync_overlay() {
             self.redraw();
@@ -609,8 +622,17 @@ impl App {
         self.views.remove(&session);
         if self.shown == Some(session) {
             self.shown = None;
+            crate::input::set_pass_lock_toggles(false);
         }
         self.finals.push((session, end));
+    }
+
+    /// The Windows toggles, to this session even when another tab is shown.
+    fn send_locks(&self, session: SessionId) {
+        let (caps, num) = self.input.lock_state();
+        if let Some(handle) = self.set.get(session) {
+            handle.send(UiCmd::Locks { caps, num });
+        }
     }
 
     /// The window shows `session` (or nothing): point the input at it, catch
@@ -632,6 +654,13 @@ impl App {
             }
         }
         self.sync_overlay();
+        let pass = session
+            .and_then(|id| self.views.get(&id))
+            .is_some_and(|view| view.lock_sync);
+        crate::input::set_pass_lock_toggles(pass);
+        if changed && pass {
+            self.input.report_locks();
+        }
         let drawn = self.present_due();
         if !drawn && !has_last {
             self.redraw();

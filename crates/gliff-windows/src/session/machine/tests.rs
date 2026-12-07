@@ -1491,6 +1491,38 @@ mod input {
         assert_eq!(core.on_ui(caps_lock(Press::Up)), vec![key(58, false)]);
     }
 
+    #[test]
+    fn a_lock_key_held_before_hello_ack_is_not_released_after_lock_state() {
+        let mut core = Core::new(PANEL);
+        assert!(
+            core.on_ui(caps_lock(Press::Down)).is_empty(),
+            "nothing is sent before HelloAck"
+        );
+        let _ = core.on_server(
+            hello_ack_listing(
+                PROTOCOL_VERSION,
+                true,
+                "gliff-1234",
+                vec!["lock-state".to_owned()],
+            ),
+            Bytes::new(),
+            Bytes::new(),
+        );
+        let _ = core.on_server(
+            config((1920, 1080), (1920, 1080), 1000, 30),
+            Bytes::new(),
+            Bytes::new(),
+        );
+        let bye = core.on_ui(UiCmd::Bye);
+        assert!(
+            bye.iter().all(|action| !matches!(
+                action,
+                Action::Send(ClientMsg::Key { keycode: 58, .. }, _)
+            )),
+            "the swallowed Caps Lock is forgotten, not released: {bye:?}"
+        );
+    }
+
     fn keymap(text: &str) -> ClientMsg {
         ClientMsg::Keymap {
             keymap: text.to_owned(),
