@@ -96,16 +96,20 @@ fn lines(log: &Path) -> Vec<Value> {
         .collect()
 }
 
-fn key(vk: u16, scan: u16, press: Press, time_ms: u32) -> UiCmd {
+fn key_with_prefix(vk: u16, scan: u16, prefix: Prefix, press: Press, time_ms: u32) -> UiCmd {
     UiCmd::Key(RawKey {
         vk,
         scan,
-        prefix: Prefix::None,
+        prefix,
         press,
         time_ms,
         origin: Origin::Hook,
         injected: false,
     })
+}
+
+fn key(vk: u16, scan: u16, press: Press, time_ms: u32) -> UiCmd {
+    key_with_prefix(vk, scan, Prefix::None, press, time_ms)
 }
 
 fn of(lines: &[Value], ev: &str) -> Vec<Value> {
@@ -191,9 +195,14 @@ fn a_server_that_advertises_lock_state_gets_the_locks_and_not_the_lock_keys() {
         num: true,
     });
     let mut t = 3000;
-    for (vk, scan) in [(0x90u16, 0x45u16), (0x14, 0x3a), (0x41, 0x1e)] {
+    for (vk, scan, prefix) in [
+        (0x90u16, 0x45u16, Prefix::E0),
+        (0x90, 0x45, Prefix::None),
+        (0x14, 0x3a, Prefix::None),
+        (0x41, 0x1e, Prefix::None),
+    ] {
         for press in [Press::Down, Press::Up] {
-            handle.send(key(vk, scan, press, t));
+            handle.send(key_with_prefix(vk, scan, prefix, press, t));
             t += 20;
         }
     }

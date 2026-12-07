@@ -105,7 +105,12 @@ fn pause_and_num_lock_share_a_scan_code_and_the_vk_decides() {
     assert_eq!(
         evdev(VK_NUMLOCK, 0x45, Prefix::None),
         Some(Evdev(69)),
-        "Num Lock"
+        "Num Lock without the extended flag"
+    );
+    assert_eq!(
+        evdev(VK_NUMLOCK, 0x45, Prefix::E0),
+        Some(Evdev(69)),
+        "Num Lock with Windows' extended flag"
     );
     assert_eq!(
         evdev(VK_ANY, 0x45, Prefix::None),
