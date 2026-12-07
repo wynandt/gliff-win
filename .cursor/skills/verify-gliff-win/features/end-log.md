@@ -6,8 +6,9 @@ client exits, so a bug report can say why without guessing.
 ## Sub-features
 
 - ENDLOG-1: `session <n>: ended: <reason>; ssh exit <code>` for each session
-  that ends. The reason is Bye, a server error, an incompatible server, a lost
-  link or an ssh failure.
+  that ends. The reason is Bye, the host ended the session, a server error,
+  an incompatible server, a lost link or an ssh failure. A host-ended session
+  reads `the host ended the session: <message>`.
 - ENDLOG-2: after an ssh error, `; ssh stderr tail: ...` with at most 6 lines
   of 200 characters. File paths, host key fingerprints, key text, long hex
   digests, private key blocks and secret values are hidden. Control and
@@ -39,6 +40,8 @@ client ended").
   Record the tail and check that none of that text is in the log. A symbolic
   link needs admin rights or Developer Mode. Do not change either setting.
 - `GWIN_FAKE_SERVER=error` with `GWIN_FAKE_ERROR_FILE` drives a server error.
+- `GWIN_FAKE_SERVER=ended-by-host` drives a host-ended session (error 257).
+  The end line names the host, and the message is "The host ended the session".
 
 Host companions (not native proof):
 

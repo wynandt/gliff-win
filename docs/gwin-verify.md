@@ -229,10 +229,13 @@ as a server whose output mode was reset by a compositor reload does. `hold30` pa
 hyprctl message. The Linux integration test runs all of these at 640x400:
 `cargo test -p gwin-verify --test stream`.
 
-`error`, `incompatible` and `crash` are for the session-end log, not the
-stream check. `error` sends server error 300 after the first StreamConfig and
-exits 0 once stdin closes. With `GWIN_FAKE_ERROR_FILE` set, the error text is
-that file's contents, so a test can send hostile text. `incompatible` answers Hello with error 2 instead
+`error`, `ended-by-host`, `incompatible` and `crash` are for the session-end
+log, not the stream check. `error` sends server error 300 after the first
+StreamConfig and exits 0 once stdin closes. With `GWIN_FAKE_ERROR_FILE` set,
+the error text is that file's contents, so a test can send hostile text.
+`ended-by-host` sends server error 257 (`ERROR_ENDED_BY_HOST`) after the
+first StreamConfig, with the message "The host ended the session", and exits
+0 once stdin closes. `incompatible` answers Hello with error 2 instead
 of HelloAck and exits 0 once stdin closes. `crash` exits 1 after the first
 StreamConfig and writes one line to stderr.
 
