@@ -514,14 +514,22 @@ fn release_all_ends_every_left_and_right_modifier_that_was_sent() {
 fn caps_and_num_lock_are_the_lock_toggles_and_pause_is_not() {
     let caps = raw(0x14, 0x3a, Prefix::None, Press::Down, 0);
     let num = raw(0x90, 0x45, Prefix::None, Press::Down, 0);
+    let num_extended = raw(0x90, 0x45, Prefix::E0, Press::Down, 0);
     let pause = raw(0x13, 0x45, Prefix::None, Press::Down, 0);
     assert!(super::is_lock_toggle(&caps));
     assert!(super::is_lock_toggle(&num));
+    assert!(super::is_lock_toggle(&num_extended));
     assert!(!super::is_lock_toggle(&pause));
     assert!(super::lock_toggle_stays_local(true, &caps, false));
+    assert!(super::lock_toggle_stays_local(true, &num_extended, false));
     assert!(!super::lock_toggle_stays_local(true, &caps, true));
     assert!(!super::lock_toggle_stays_local(false, &num, false));
+    assert!(!super::lock_toggle_stays_local(false, &num_extended, false));
     assert!(super::message_is_lock_toggle(0x14, 0x3a << 16));
+    assert!(super::message_is_lock_toggle(
+        0x90,
+        (0x45 << 16) | (1 << 24)
+    ));
     assert!(!super::message_is_lock_toggle(0x13, 0x45 << 16));
 }
 
@@ -543,7 +551,15 @@ fn lock_sync_drops_lock_keys_and_forgets_one_already_held() {
         KeyOutcome::Nothing
     );
     assert_eq!(
-        p.push(a(Press::Down, 3)),
+        p.push(raw(0x90, 0x45, Prefix::E0, Press::Down, 3)),
+        KeyOutcome::Nothing
+    );
+    assert_eq!(
+        p.push(raw(0x90, 0x45, Prefix::E0, Press::Up, 4)),
+        KeyOutcome::Nothing
+    );
+    assert_eq!(
+        p.push(a(Press::Down, 5)),
         KeyOutcome::Send(vec![ev(30, Press::Down)]),
         "a letter is still forwarded"
     );

@@ -801,6 +801,12 @@ impl Session {
 
     fn send(&self, msg: ClientMsg, payload: Bytes) {
         if let Some(tx) = &self.tx {
+            if let ClientMsg::Locks { caps, num } = &msg {
+                crate::logging::line(&format!(
+                    "{}: locks: caps={caps} num={num}",
+                    session_name(self.spec.log_tag)
+                ));
+            }
             let _ = tx.send((msg, payload));
         }
     }

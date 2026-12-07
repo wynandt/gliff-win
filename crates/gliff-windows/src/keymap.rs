@@ -59,14 +59,16 @@ pub const VK_PAUSE: u16 = 0x13;
 pub const VK_NUMLOCK: u16 = 0x90;
 
 /// Windows key to evdev. The virtual key decides only where the scan code is
-/// ambiguous (0x45 is both Pause and Num Lock). Scan code 0 (a key injected
-/// by VK only), E0 2A, and a scan code above one byte give `None`. Windows
-/// sets the "simulated" bit, 0x200, in the scan code of the events it makes
-/// up (the fake shifts 0x22A and 0x236 around a keypad key with Num Lock on,
-/// the fake Ctrl 0x21D of AltGr), so those are above one byte. A real right
-/// Shift is E0 36 and is `KEY_RIGHTSHIFT`; a fake one without the simulated
-/// bit would look the same, which is an open decision. F13 to F24 fall back to
-/// the VK. Total: it never panics.
+/// ambiguous (0x45 is both Pause and Num Lock: Windows sets the extended flag
+/// on Num Lock (`E0 45`) and clears it on Pause (`45`), while other virtual
+/// keys on `E0 45` remain `KEY_SHOP`). Scan code 0 (a key injected by VK only),
+/// E0 2A, and a scan code above one byte give `None`. Windows sets the
+/// "simulated" bit, 0x200, in the scan code of the events it makes up (the fake
+/// shifts 0x22A and 0x236 around a keypad key with Num Lock on, the fake Ctrl
+/// 0x21D of AltGr), so those are above one byte. A real right Shift is E0 36
+/// and is `KEY_RIGHTSHIFT`; a fake one without the simulated bit would look the
+/// same, which is an open decision. F13 to F24 fall back to the VK. Total: it
+/// never panics.
 pub fn evdev(vk: u16, scan: u16, prefix: Prefix) -> Option<Evdev> {
     let scan = u8::try_from(scan).ok()?;
     if scan == 0 {
@@ -74,7 +76,7 @@ pub fn evdev(vk: u16, scan: u16, prefix: Prefix) -> Option<Evdev> {
     }
     let mapped = match prefix {
         Prefix::None if scan == 0x45 && vk == VK_PAUSE => Some(Evdev::PAUSE.0),
-        Prefix::None if scan == 0x45 && vk == VK_NUMLOCK => Some(Evdev::NUM_LOCK.0),
+        Prefix::None | Prefix::E0 if scan == 0x45 && vk == VK_NUMLOCK => Some(Evdev::NUM_LOCK.0),
         Prefix::None => normal(scan),
         Prefix::E0 => e0(scan),
     };

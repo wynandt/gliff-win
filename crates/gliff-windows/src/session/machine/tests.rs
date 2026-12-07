@@ -1405,6 +1405,10 @@ mod input {
     }
 
     fn num_lock(press: Press) -> UiCmd {
+        UiCmd::Key(raw(0x90, 0x45, Prefix::E0, press))
+    }
+
+    fn num_lock_unextended(press: Press) -> UiCmd {
         UiCmd::Key(raw(0x90, 0x45, Prefix::None, press))
     }
 
@@ -1469,6 +1473,8 @@ mod input {
             "Num Lock is not forwarded, so the server is not toggled again"
         );
         assert_eq!(core.on_ui(num_lock(Press::Up)), Vec::new());
+        assert_eq!(core.on_ui(num_lock_unextended(Press::Down)), Vec::new());
+        assert_eq!(core.on_ui(num_lock_unextended(Press::Up)), Vec::new());
         assert_eq!(core.on_ui(caps_lock(Press::Down)), Vec::new());
         assert_eq!(core.on_ui(caps_lock(Press::Up)), Vec::new());
         assert_eq!(
