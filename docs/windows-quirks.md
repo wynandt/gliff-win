@@ -410,20 +410,25 @@ on Windows and pasted on Linux). See
   the last message. Windows already adds the touchpad's inertia, so the remote
   sees it as more smooth deltas.
 
-  The client marks the smooth scroll as a finger scroll (`discrete` empty),
-  but the remote does not see it as one. The server's virtual pointer
-  sends the axis source before the axis (`crates/hypr-input/src/thread.rs`,
-  the `InputCmd::Axis` arm), and Hyprland's virtual pointer starts a new axis
-  event, whose source is the wheel, on every axis request
-  (`src/protocols/VirtualPointer.cpp`, `setAxis`). So each smooth delta
-  reaches the remote as a wheel event with no step, Hyprland makes up a
+  The client marks the smooth scroll as a finger scroll (`discrete` empty).
+  gliff-server v0.5.0 sends the axis source after the axis
+  (`crates/hypr-input/src/thread.rs`, the `InputCmd::Axis` arm; upstream
+  pull request #141). Hyprland's virtual pointer starts a new axis event,
+  whose source is the wheel, on every axis request
+  (`src/protocols/VirtualPointer.cpp`, `setAxis`), and writes a later source
+  into the event of the last axis named. With the source after the axis, a
+  smooth delta is a finger scroll: wheel binds do not fire for it, and an
+  application can add its own kinetic scrolling.
+
+  A gliff-server before v0.5.0 sends the source first, so each smooth delta
+  reaches the remote as a wheel event with no step. Hyprland makes up a
   high-resolution wheel value for it (8 per pixel), and applications that read
-  that value scroll smoothly. Two things follow: Hyprland's wheel binds
-  (`mouse_up`, `mouse_down` and so on) can fire during a touchpad scroll, at
-  most once per `binds:scroll_event_delay`, and applications see no finger
-  scroll, so they add no kinetic scrolling of their own. The upstream Linux
-  client sends its touchpad the same way and is affected the same way.
-  Sending the source after the axis would fix it on the server.
+  that value scroll smoothly. Hyprland's wheel binds (`mouse_up`, `mouse_down`
+  and so on) can fire during a touchpad scroll, at most once per
+  `binds:scroll_event_delay`, and applications see no finger scroll, so they
+  add no kinetic scrolling of their own. The upstream Linux client sends its
+  touchpad the same way, so it has the same split: a finger scroll on
+  gliff-server v0.5.0, and the wheel behaviour on an earlier server.
 - **Thumb buttons** are `XBUTTON1` (back) and `XBUTTON2` (forward). They are sent
   as `BTN_SIDE` and `BTN_EXTRA`, the codes the pinned server uses, with the
   default `--side-buttons upstream` and with `linux-mouse` alike.

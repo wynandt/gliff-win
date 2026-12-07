@@ -56,8 +56,10 @@ settings*. All are off by default except *GPU decode*, which is on, and
   ([#29](https://github.com/wynandt/gliff-win/issues/29)), after upstream
   [omacom/gliff#117](https://github.com/omacom/gliff/pull/117) merges.
 - **Send the stale clipboard abort reason**
-  ([#28](https://github.com/wynandt/gliff-win/issues/28)), after upstream
-  [omacom/gliff#118](https://github.com/omacom/gliff/pull/118) merges.
+  ([#28](https://github.com/wynandt/gliff-win/issues/28)). Upstream added
+  `seen_server` on clipboard offers in v0.5.0
+  ([omacom/gliff#118](https://github.com/omacom/gliff/pull/118)). This client
+  still leaves that field unset.
 
 ## Not tested
 
@@ -107,12 +109,15 @@ The client has run on one Windows machine. Not tried yet
   state. With Num Lock on in Windows, keypad digits reach the remote as
   Home, End, arrows and Page keys. Reproduced on 18 November 2026 with stock
   gliff-server 0.4.3.
-  The fix is blocked on upstream
-  [omacom/gliff#143](https://github.com/omacom/gliff/pull/143).
+  Upstream shipped lock sync in v0.5.0 (`ClientMsg::Locks`, feature
+  `lock-state`, [omacom/gliff#143](https://github.com/omacom/gliff/pull/143)).
+  This client does not send it yet, so the keypad still follows the server's
+  locks.
 - **The client reconnects when the host ends the session on purpose**
-  ([#19](https://github.com/wynandt/gliff-win/issues/19)). Upstream is adding
-  an error code for this. Until the client knows it, it treats that end like
-  any server error and tries again.
+  ([#19](https://github.com/wynandt/gliff-win/issues/19)). Upstream reports
+  this as error code 257 (`ERROR_ENDED_BY_HOST`) since v0.5.0
+  ([omacom/gliff#87](https://github.com/omacom/gliff/pull/87)). This client
+  still treats that code like any other server error and tries again.
 - **GPU decode could show a black or wrong-colour picture without falling
   back** ([#20](https://github.com/wynandt/gliff-win/issues/20)). Not seen on
   Windows. The client falls back to the CPU only when the GPU decoder reports
@@ -120,10 +125,12 @@ The client has run on one Windows machine. Not tried yet
 - **A fake right Shift with Num Lock on** has not been probed. Until it is, such
   a Shift is forwarded rather than dropped, so a real Shift is never lost; see
   [docs/windows-quirks.md](docs/windows-quirks.md#keyboard).
-- **A touchpad scroll reaches the remote as a wheel scroll.** It scrolls
-  smoothly, but Hyprland's wheel binds can fire during it and applications add
-  no kinetic scrolling. The cause is the order in which the server sends the
-  scroll; see [docs/windows-quirks.md](docs/windows-quirks.md#pointer-and-dpi).
+- **A touchpad scroll reaches the remote as a wheel scroll on gliff-server
+  before v0.5.0.** It scrolls smoothly, but Hyprland's wheel binds can fire
+  during it and applications add no kinetic scrolling. gliff-server v0.5.0
+  sends the axis source after the axis (upstream pull request #141), so the
+  same client scroll is a finger scroll there. See
+  [docs/windows-quirks.md](docs/windows-quirks.md#pointer-and-dpi).
 - **A click between the two halves of an AltGr press** carries a Ctrl; see
   [docs/windows-quirks.md](docs/windows-quirks.md#known-limitations).
 - **`--output auto` can pick a leftover private screen** left by a server that

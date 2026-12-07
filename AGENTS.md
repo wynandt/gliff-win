@@ -119,7 +119,7 @@ Never change ssh policy or provision host trust for a test.
   `accept-new` or `no`. `scripts/lint-ssh` and the runner tests enforce this.
 - The `gliff-proto`, `gliff-transport`, and `gliff-sw` crates are pinned
   to one git revision in the workspace `Cargo.toml`, currently the
-  [Gliff v0.4.1](https://github.com/omacom/gliff/releases/tag/v0.4.1)
+  [Gliff v0.5.0](https://github.com/omacom/gliff/releases/tag/v0.5.0)
   commit. Bump that revision only deliberately, one upstream release at a
   time, in its own change. Speak the stock protocol unchanged. Do not add a
   protocol feature in this client until upstream has shipped it. Advertise

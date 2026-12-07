@@ -26,11 +26,11 @@ disallowed_methods = "deny"
 [workspace.dependencies]
 gliff-windows = { path = "crates/gliff-windows" }
 
-# Upstream gliff, pinned to one commit; bump the rev deliberately. These
-# three crates build for x86_64-pc-windows-msvc.
-gliff-proto = { git = "https://github.com/omacom/gliff", rev = "58c742452ded3f10a2ce61f60eb4845f18205e29" }
-gliff-transport = { git = "https://github.com/omacom/gliff", rev = "58c742452ded3f10a2ce61f60eb4845f18205e29" }
-gliff-sw = { git = "https://github.com/omacom/gliff", rev = "58c742452ded3f10a2ce61f60eb4845f18205e29" }
+# Upstream gliff, pinned to one commit (tag v0.5.0); bump the rev deliberately.
+# These three crates build for x86_64-pc-windows-msvc.
+gliff-proto = { git = "https://github.com/omacom/gliff", rev = "64fd0fec49f22a6effcedcc799ad7420045c8506" }
+gliff-transport = { git = "https://github.com/omacom/gliff", rev = "64fd0fec49f22a6effcedcc799ad7420045c8506" }
+gliff-sw = { git = "https://github.com/omacom/gliff", rev = "64fd0fec49f22a6effcedcc799ad7420045c8506" }
 
 anyhow = "1"
 bytes = "1"

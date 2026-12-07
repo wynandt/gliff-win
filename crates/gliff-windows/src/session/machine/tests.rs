@@ -1450,12 +1450,14 @@ fn clipboard_messages_go_to_the_engine_with_their_payload() {
         serial: 7,
         mime_types: vec!["text/plain".to_owned()],
         files: Vec::new(),
+        seen_server: None,
     };
     assert_eq!(
         core.on_server(offer, Bytes::new(), Bytes::new()),
         vec![Action::Clipboard(
             ClipboardMsg::Offer {
                 serial: 7,
+                seen_server: None,
                 mime_types: vec!["text/plain".to_owned()],
                 files: Vec::new()
             },

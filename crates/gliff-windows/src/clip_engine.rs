@@ -1,6 +1,7 @@
 //! The clipboard bridge: joins upstream's transfer engine to the Windows
-//! clipboard thread. It mirrors upstream's client bridge (v0.4.1), with the
-//! GTK thread replaced by [`Command`]s in and [`HostEvent`]s out.
+//! clipboard thread. It mirrors upstream's client bridge, leaves `seen_server`
+//! unset on the offers it sends, and replaces the GTK thread with [`Command`]s
+//! in and [`HostEvent`]s out.
 //!
 //! Remote to local: the remote offer becomes a [`HostEvent::RemoteOffer`],
 //! which the Windows thread puts on the clipboard as promised formats. When an
@@ -184,6 +185,7 @@ impl Engine {
         match self.transfers.on_msg(msg, payload) {
             Some(Event::Offer {
                 serial,
+                seen_server: _,
                 mime_types,
                 files,
             }) => self.on_remote_offer(serial, mime_types, files),
@@ -366,6 +368,7 @@ impl Engine {
             let _ = transfers
                 .send(ClipboardMsg::Offer {
                     serial,
+                    seen_server: None,
                     mime_types,
                     files: entries,
                 })
