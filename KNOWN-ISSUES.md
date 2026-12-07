@@ -55,11 +55,6 @@ settings*. All are off by default except *GPU decode*, which is on, and
 - **Send the monitor refresh rate in Resize**
   ([#29](https://github.com/wynandt/gliff-win/issues/29)), after upstream
   [omacom/gliff#117](https://github.com/omacom/gliff/pull/117) merges.
-- **Send the stale clipboard abort reason**
-  ([#28](https://github.com/wynandt/gliff-win/issues/28)). Upstream added
-  `seen_server` on clipboard offers in v0.5.0
-  ([omacom/gliff#118](https://github.com/omacom/gliff/pull/118)). This client
-  still leaves that field unset.
 
 ## Not tested
 
@@ -118,6 +113,18 @@ The client has run on one Windows machine. Not tried yet
   this as error code 257 (`ERROR_ENDED_BY_HOST`) since v0.5.0
   ([omacom/gliff#87](https://github.com/omacom/gliff/pull/87)). This client
   still treats that code like any other server error and tries again.
+- **A refused clipboard read shows as a failed paste on gliff-server before
+  v0.5.0**
+  ([#28](https://github.com/wynandt/gliff-win/issues/28)). Upstream merged
+  [omacom/gliff#118](https://github.com/omacom/gliff/pull/118) without a
+  reason field: `ClipboardAbort` is still only an id. This client's `refuse`
+  already sends `Abort { id }`. On gliff-server v0.5.0 the pasting side's
+  `Jobs::finish` (`gliff-transport`, `clipboard/progress.rs`) treats an abort
+  that arrives before any bytes as cancelled, so it is never shown as an
+  urgent failure, and that server is the fix for this issue. A server before
+  v0.5.0 still shows the notification. `seen_server`
+  ([omacom/gliff#161](https://github.com/omacom/gliff/pull/161)) is a separate
+  tie-break for crossed offers, and this client leaves it unset.
 - **GPU decode could show a black or wrong-colour picture without falling
   back** ([#20](https://github.com/wynandt/gliff-win/issues/20)). Not seen on
   Windows. The client falls back to the CPU only when the GPU decoder reports
