@@ -288,6 +288,7 @@ perform, in order: `Send`, `Decode`, `ResetDecoder`, `Present` and `Ui`.
   `UiEvent` is `Connected`, `StreamConfig`, `Cursor`, `Resyncing`, `Resynced` or
   `Ended`.
 - `EndReason` is `Bye`, `Incompatible` (version or capability mismatch),
+  `EndedByHost` (the host ended the session on purpose, server error 257),
   `ServerError` or `Link` (the server broke the protocol). Streams above
   4096x4096 are refused.
 - `SessionEnd` (from `SessionHandle::join`) carries the reason, ssh's exit
@@ -614,13 +615,17 @@ it.
 `reconnect.rs` holds the policy and the count; `tabs` applies them. Both are
 pure: the time comes in as an argument.
 
-- **Which ends are retried.** A link that dropped, a server error, an order
+- **Which ends are retried.** A link that dropped, a server error, an orderly
   close, a machine that refused or was unreachable, a name that did not
   resolve, and ssh text this client has no class for (which includes a
   connection reset): retry. A refused key, a key file with bad permissions,
   too many keys, a host key that is new or changed, a missing ssh program or
   server, an old or mismatched server: no retry, because the same attempt
-  fails the same way. `reconnect::retryable` is the one exhaustive list, and
+  fails the same way. A session the host ended on purpose
+  (`ERROR_ENDED_BY_HOST`, code 257): no retry, so that choice stands. The
+  tab's title is "Disconnected by the host. Click the tab to reconnect."
+  Reconnect in the tab menu, and a click on the tab, start it again.
+  `reconnect::retryable` is the one exhaustive list, and
   the table in 5.10 of multi-machine-and-tray gives the reasons.
 - **Delay.** 1.5 s, then doubling to a cap of 30 s: 1.5, 3, 6, 12, 24 s.
 - **Cap.** Five retries, then the tab gives up and says so ("gave up after 5

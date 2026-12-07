@@ -109,11 +109,6 @@ The client has run on one Windows machine. Not tried yet
   state. With Num Lock on in Windows, keypad digits can reach that server as
   Home, End, arrows and Page keys. Reproduced on 18 November 2026 with stock
   gliff-server 0.4.3.
-- **The client reconnects when the host ends the session on purpose**
-  ([#19](https://github.com/wynandt/gliff-win/issues/19)). Upstream reports
-  this as error code 257 (`ERROR_ENDED_BY_HOST`) since v0.5.0
-  ([omacom/gliff#87](https://github.com/omacom/gliff/pull/87)). This client
-  still treats that code like any other server error and tries again.
 - **A refused clipboard read shows as a failed paste on gliff-server before
   v0.5.0**
   ([#28](https://github.com/wynandt/gliff-win/issues/28)). Upstream merged

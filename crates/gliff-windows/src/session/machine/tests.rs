@@ -1,3 +1,4 @@
+use gliff_proto::msg::ERROR_ENDED_BY_HOST;
 use gliff_proto::msg::OutputInfo;
 
 use super::Action;
@@ -879,6 +880,23 @@ fn server_errors_end_the_session() {
         ended(&actions),
         Some(&EndReason::Incompatible("no chroma".to_owned())),
         "a code below 256 is incompatible"
+    );
+    let mut host_ended = streaming();
+    let actions = host_ended.on_server(
+        ServerMsg::Error {
+            code: ERROR_ENDED_BY_HOST,
+            message: "The host ended the session".to_owned(),
+            version: Some(PROTOCOL_VERSION),
+        },
+        Bytes::new(),
+        Bytes::new(),
+    );
+    assert_eq!(
+        ended(&actions),
+        Some(&EndReason::EndedByHost(
+            "The host ended the session".to_owned()
+        )),
+        "error 257 is the host ending the session"
     );
 }
 

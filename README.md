@@ -171,7 +171,7 @@ Each tab shows the machine's full name and a dot:
 | Connecting | ssh and the server are starting. |
 | Live | The session is running. |
 | Reconnecting | The session ended for a reason that can pass, and the tab is trying again. |
-| Failed | The tab gave up. The panel says why. |
+| Failed | The tab stopped. A connection failure shows the panel. A session the host ended says so in the window title. |
 
 - **Click a tab** to show it. After you disconnect a tab, a click only shows
   it until its previous session has finished closing (usually under a second,
@@ -245,9 +245,9 @@ report can say why without guessing:
     session 2: ended: the link was lost: closed; ssh exit 1; ssh stderr tail: gliff-server: out of memory
     client exit: the window was closed; exit code 1; sessions: 1 clean, 1 not clean, 0 failed to start
 
-A session line names the reason (the client said Bye, the server sent an
-error, the server is incompatible, the link was lost, or ssh failed) and ssh's
-exit code. When ssh exits with an error, the line ends with the last lines ssh
+A session line names the reason (the client said Bye, the host ended the
+session, the server sent an error, the server is incompatible, the link was
+lost, or ssh failed) and ssh's exit code. When ssh exits with an error, the line ends with the last lines ssh
 printed: at most 6 lines of 200 characters, joined by ` | `. Before the tail
 goes in the log, file paths become "(a file)", and host key fingerprints, key
 text, long hex digests and the values of password, token and secret settings
@@ -278,10 +278,13 @@ ssh started from your ssh config, such as a `ProxyCommand`, the ssh behind a
 session's line then has `errors: ssh still running 5s after Bye and stdin
 EOF`.
 
-A session that ends on its own for a reason that can pass (the server exits,
-ssh drops) is tried again by itself, up to five times with a growing wait. A
-failure a retry cannot fix, such as a refused key or a changed host key, is
-not retried.
+A session that ends because the link dropped, ssh dropped, or the server
+reported an error it might recover from is tried again by itself, up to five
+times with a growing wait. A refused key, a changed host key, and a session
+the host ended on purpose are left stopped. When the host ends the session
+(gliff-server 0.5.0 sends error 257), the window title says "Disconnected by
+the host. Click the tab to reconnect." Click the tab, or right-click it and
+choose Reconnect, to start it again.
 
 ### Keyboard
 

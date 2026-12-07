@@ -14,6 +14,7 @@ use gliff_proto::msg::ChromaMode;
 use gliff_proto::msg::ClientMsg;
 use gliff_proto::msg::ClipboardMsg;
 use gliff_proto::msg::Codec;
+use gliff_proto::msg::ERROR_ENDED_BY_HOST;
 use gliff_proto::msg::FEATURE_LOCK_STATE;
 use gliff_proto::msg::PROTOCOL_VERSION;
 use gliff_proto::msg::ServerMsg;
@@ -131,6 +132,9 @@ pub enum EndReason {
     /// A version or capability mismatch (an error code below 256, or a
     /// HelloAck with another protocol version).
     Incompatible(String),
+    /// The host ended the session on purpose (`ERROR_ENDED_BY_HOST`).
+    /// The string is the server's message. The client does not reconnect.
+    EndedByHost(String),
     /// Any other server Error.
     ServerError { code: u16, message: String },
     /// The server broke the protocol.
@@ -499,6 +503,8 @@ impl Core {
                 let message = bounded_message(&message);
                 let reason = if is_incompatible(code) {
                     EndReason::Incompatible(message)
+                } else if code == ERROR_ENDED_BY_HOST {
+                    EndReason::EndedByHost(message)
                 } else {
                     EndReason::ServerError { code, message }
                 };

@@ -195,6 +195,7 @@ fn what_the_person_has_to_fix_is_not_retried() {
     let old = ServerVersion::new(0, 3, 2);
     for end in [
         End::Incompatible,
+        End::EndedByHost,
         End::Ssh(SshFailure::ClientMissing),
         End::Ssh(SshFailure::HostUnknown),
         End::Ssh(SshFailure::HostKeyChanged),
