@@ -60,12 +60,14 @@ has what Windows does to the clipboard.
 ## Protocol (upstream v0.5.0)
 
 The client mirrors upstream's client. Outgoing offers carry `seen_server`, the
-latest server selection processed by the Windows clipboard thread, so
-`gliff-server` 0.5.0 keeps the remote machine's selection when copies cross.
+latest server selection the client has handled (after the Windows clipboard
+thread receives it for the shown session, or at the clipboard hub for a hidden
+or unshared session), so `gliff-server` 0.5.0 keeps the remote machine's
+selection when copies cross.
 
 | Message | Meaning |
 |---|---|
-| `Offer { serial, seen_server, mime_types, files }` | The sender's selection changed. Empty lists mean cleared or nothing forwardable. Outgoing offers carry `seen_server`, the latest server selection processed by the Windows clipboard thread. |
+| `Offer { serial, seen_server, mime_types, files }` | The sender's selection changed. Empty lists mean cleared or nothing forwardable. Outgoing offers carry `seen_server`, the latest server selection the client has handled. |
 | `Request { id, serial, item }` | Send one item of the offer with that serial. A stale serial is refused with `Abort`. |
 | `Data { id, offset, data_len, done }` + payload | One chunk of at most 256 KiB, at most 4 in flight. |
 | `Ack { id, received }` | The receiver consumed this many bytes. |

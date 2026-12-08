@@ -27,10 +27,11 @@ release, see [CONTRIBUTING.md](CONTRIBUTING.md#releasing).
   (`64fd0fec49f22a6effcedcc799ad7420045c8506`). The client still speaks
   protocol version 1. It advertises `lock-state` and sends the Windows Caps
   Lock and Num Lock state to a server that lists that feature. A session
-  the host ends on purpose is final. It does not set `seen_server` on a
-  clipboard offer. On gliff-server v0.5.0 a touchpad scroll is a finger
-  scroll (upstream pull request #141). On a server before that, the same
-  scroll still arrives as a wheel.
+  the host ends on purpose is final. Outgoing clipboard offers carry
+  `seen_server`, so gliff-server v0.5.0 keeps the remote machine's selection
+  when copies cross (upstream pull request #161). On gliff-server v0.5.0 a
+  touchpad scroll is a finger scroll (upstream pull request #141). On a
+  server before that, the same scroll still arrives as a wheel.
 - When the client exits while the remote pointer shape is showing, it now
   puts the system arrow back before it frees that shape. Before, it freed
   the cursor Windows was still using, which Windows leaves undefined.

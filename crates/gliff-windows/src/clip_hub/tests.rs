@@ -485,3 +485,57 @@ fn remote_offer_before_windows_is_attached_still_updates_seen_server() {
     });
     assert!(rx.try_recv().is_err());
 }
+
+#[test]
+fn closed_session_pending_seen_does_not_misroute_same_serial_for_next_session() {
+    let mut fx = fixture(1);
+    fx.hosts[0].event(HostEvent::RemoteOffer {
+        serial: 1,
+        mime_types: vec!["text/plain".to_owned()],
+        files: Vec::new(),
+    });
+    fx.hub.session_gone(SessionId::from_raw(1));
+    assert_eq!(kinds(&mut fx.engines[0]), ["stop"]);
+    fx.hub.show(Some(SessionId::from_raw(2)));
+    fx.hosts[1].event(HostEvent::RemoteOffer {
+        serial: 1,
+        mime_types: vec!["text/plain".to_owned()],
+        files: Vec::new(),
+    });
+    fx.input
+        .send(EngineIn::Command(Command::SawServerOffer(1)))
+        .expect("send first ack for closed session 1");
+    fx.input
+        .send(EngineIn::Command(Command::RevokeLocal(
+            RevokeWhy::LocalChange,
+        )))
+        .expect("send fence");
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let mut seen = Vec::new();
+    while seen.last() != Some(&"revoke") {
+        seen.extend(kinds(&mut fx.engines[1]));
+        assert!(
+            std::time::Instant::now() < deadline,
+            "session 2 never got the fence"
+        );
+        std::thread::yield_now();
+    }
+    assert_eq!(
+        seen,
+        ["revoke"],
+        "first SawServerOffer(1) belongs to closed session 1 and must not advance session 2 early"
+    );
+    fx.input
+        .send(EngineIn::Command(Command::SawServerOffer(1)))
+        .expect("send second ack for session 2");
+    let mut seen = Vec::new();
+    while seen.is_empty() {
+        seen.extend(kinds(&mut fx.engines[1]));
+        assert!(
+            std::time::Instant::now() < deadline,
+            "session 2 never received its own SawServerOffer(1)"
+        );
+        std::thread::yield_now();
+    }
+    assert_eq!(seen, ["saw-server"]);
+}
