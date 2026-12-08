@@ -81,6 +81,7 @@ fn kinds(rx: &mut mpsc::UnboundedReceiver<EngineIn>) -> Vec<&'static str> {
             EngineIn::Command(Command::FetchMime { .. }) => "fetch",
             EngineIn::Command(Command::FetchFiles { .. }) => "fetch-files",
             EngineIn::Command(Command::CancelTransfer(_)) => "cancel",
+            EngineIn::Command(Command::SawServerOffer(_)) => "saw-server",
             EngineIn::Peer(..) => "peer",
             EngineIn::Stop => "stop",
         });
@@ -268,7 +269,7 @@ fn sharing_off_stops_both_ways_and_takes_back_only_its_own_offer() {
     assert_eq!(
         drained(&mut fx),
         [
-            vec!["revoke", "revoke"],
+            vec!["revoke", "saw-server", "revoke"],
             vec!["revoke", "revoke"],
             vec!["revoke"]
         ],
@@ -395,7 +396,10 @@ fn another_tabs_empty_offer_never_reaches_windows_or_redirects_a_paste() {
             result,
         }))
         .expect("send");
-    assert_eq!(drained(&mut fx), [vec!["fetch"], vec![], vec![]]);
+    assert_eq!(
+        drained(&mut fx),
+        [vec!["fetch"], vec!["saw-server"], vec![]]
+    );
     fx.hub.show(Some(SessionId::from_raw(1)));
     fx.hosts[0].event(HostEvent::RemoteOffer {
         serial: 3,
@@ -409,4 +413,75 @@ fn another_tabs_empty_offer_never_reaches_windows_or_redirects_a_paste() {
         .filter(|line| line.starts_with("remote-offer"))
         .collect();
     assert_eq!(offers, ["remote-offer text/plain", "remote-offer "]);
+}
+
+#[test]
+fn saw_server_offer_routes_to_the_originating_session_even_after_a_tab_switch() {
+    let mut fx = fixture(1);
+    fx.hosts[0].event(HostEvent::RemoteOffer {
+        serial: 42,
+        mime_types: vec!["text/plain".to_owned()],
+        files: Vec::new(),
+    });
+    assert_eq!(fx.windows.lines(), ["remote-offer text/plain"]);
+    assert!(kinds(&mut fx.engines[0]).is_empty());
+
+    fx.hub.show(Some(SessionId::from_raw(2)));
+    fx.input
+        .send(EngineIn::Command(Command::SawServerOffer(42)))
+        .expect("send");
+
+    let mut seen = Vec::new();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Ok(EngineIn::Command(Command::SawServerOffer(serial))) = fx.engines[0].try_recv() {
+            seen.push(serial);
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "session 1 never received SawServerOffer"
+        );
+        std::thread::yield_now();
+    }
+    assert_eq!(seen, [42]);
+    assert_eq!(drained(&mut fx), [Vec::<&str>::new(), vec![], vec![]]);
+}
+
+#[test]
+fn dropped_background_remote_offer_sends_saw_server_offer_directly_to_its_engine() {
+    let mut fx = fixture(1);
+    fx.hosts[1].event(HostEvent::RemoteOffer {
+        serial: 9,
+        mime_types: vec!["text/plain".to_owned()],
+        files: Vec::new(),
+    });
+    assert!(fx.windows.lines().is_empty());
+    assert!(matches!(
+        fx.engines[1].try_recv(),
+        Ok(EngineIn::Command(Command::SawServerOffer(9)))
+    ));
+    assert_eq!(drained(&mut fx), [Vec::<&str>::new(), vec![], vec![]]);
+}
+
+#[test]
+fn remote_offer_before_windows_is_attached_still_updates_seen_server() {
+    let (hub, _input) = ClipHub::new().expect("thread");
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let host = hub.register(SessionId::from_raw(1), tx);
+    host.event(HostEvent::RemoteOffer {
+        serial: 5,
+        mime_types: vec!["text/plain".to_owned()],
+        files: Vec::new(),
+    });
+    assert!(matches!(
+        rx.try_recv(),
+        Ok(EngineIn::Command(Command::SawServerOffer(5)))
+    ));
+    host.event(HostEvent::RemoteOffer {
+        serial: 0,
+        mime_types: Vec::new(),
+        files: Vec::new(),
+    });
+    assert!(rx.try_recv().is_err());
 }

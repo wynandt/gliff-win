@@ -1,7 +1,6 @@
 //! The clipboard bridge: joins upstream's transfer engine to the Windows
-//! clipboard thread. It mirrors upstream's client bridge, leaves `seen_server`
-//! unset on the offers it sends, and replaces the GTK thread with [`Command`]s
-//! in and [`HostEvent`]s out.
+//! clipboard thread. It mirrors upstream's client bridge and replaces the GTK
+//! thread with [`Command`]s in and [`HostEvent`]s out.
 //!
 //! Remote to local: the remote offer becomes a [`HostEvent::RemoteOffer`],
 //! which the Windows thread puts on the clipboard as promised formats. When an
@@ -96,6 +95,9 @@ pub enum Command {
     },
     /// The user cancelled the transfer reported as `id`.
     CancelTransfer(u32),
+    /// The Windows clipboard thread received server offer `serial`; orders
+    /// remote offers against local copies.
+    SawServerOffer(u32),
 }
 
 /// What the engine tells the Windows thread.
@@ -142,6 +144,7 @@ pub struct Engine {
     /// The last serial offered, kept across revocations so a new offer does
     /// not restart at 1 and match a serial the peer still holds.
     last_serial: Cell<u32>,
+    seen_server: Cell<u32>,
     local_mimes: RefCell<Vec<String>>,
     local_files: RefCell<LocalFiles>,
     local_generation: Cell<u64>,
@@ -164,6 +167,7 @@ impl Engine {
             spool_base,
             local_serial: Rc::new(Cell::new(None)),
             last_serial: Cell::new(0),
+            seen_server: Cell::new(0),
             local_mimes: RefCell::default(),
             local_files: RefCell::default(),
             local_generation: Cell::new(0),
@@ -330,6 +334,7 @@ impl Engine {
                 }
                 self.jobs.cancel(id);
             }
+            Command::SawServerOffer(serial) => self.seen_server.set(serial),
         }
     }
 
@@ -363,12 +368,13 @@ impl Engine {
             files: Files::of(&entries),
         });
         *self.local_files.borrow_mut() = files;
+        let seen_server = Some(self.seen_server.get());
         let transfers = self.transfers.clone();
         tokio::task::spawn_local(async move {
             let _ = transfers
                 .send(ClipboardMsg::Offer {
                     serial,
-                    seen_server: None,
+                    seen_server,
                     mime_types,
                     files: entries,
                 })

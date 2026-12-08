@@ -641,7 +641,8 @@ fn read_local(hwnd: HWND, mime: &str, generation: u64) -> Result<Vec<u8>, Cause>
 }
 
 fn on_host_events(hwnd: HWND) {
-    let Some(host) = with_state(|state| Arc::clone(&state.host)) else {
+    let Some((host, input)) = with_state(|state| (Arc::clone(&state.host), state.input.clone()))
+    else {
         return;
     };
     for event in host.take() {
@@ -650,7 +651,12 @@ fn on_host_events(hwnd: HWND) {
                 serial,
                 mime_types,
                 files,
-            } => remote_offered(hwnd, serial, &mime_types, &files),
+            } => {
+                if serial != 0 {
+                    let _ = input.send(EngineIn::Command(Command::SawServerOffer(serial)));
+                }
+                remote_offered(hwnd, serial, &mime_types, &files);
+            }
             HostEvent::ReadLocal {
                 mime_type,
                 generation,

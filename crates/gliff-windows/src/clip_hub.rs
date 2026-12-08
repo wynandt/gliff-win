@@ -8,7 +8,7 @@
 //! - Commands from the Windows thread are sent on to the right engines
 //!   (`RevokeLocal` to all, `LocalOffer` to the shown one, a paste to the
 //!   owner of the offer on the clipboard, a cancel to the engine that numbered
-//!   the transfer).
+//!   the transfer, `SawServerOffer` to the engine whose offer was seen).
 //! - Events from an engine pass through a per-session [`Host`] that drops a
 //!   background session's remote offer, refuses its read of the local
 //!   clipboard, and gives its transfers ids that do not clash.
@@ -18,6 +18,7 @@
 //! not offered to another on a switch.
 
 use std::collections::HashMap;
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -41,6 +42,15 @@ use crate::tabs::SessionId;
 struct State {
     router: ClipRouter,
     engines: HashMap<SessionId, UnboundedSender<EngineIn>>,
+    pending_seen: VecDeque<(SessionId, u32)>,
+}
+
+impl State {
+    fn send(&self, session: SessionId, command: Command) {
+        if let Some(engine) = self.engines.get(&session) {
+            let _ = engine.send(EngineIn::Command(command));
+        }
+    }
 }
 
 struct Shared {
@@ -71,6 +81,7 @@ impl ClipHub {
                 state: Mutex::new(State {
                     router: ClipRouter::new(),
                     engines: HashMap::new(),
+                    pending_seen: VecDeque::new(),
                 }),
                 windows: OnceLock::new(),
             }),
@@ -125,9 +136,7 @@ impl ClipHub {
     }
 
     fn send(&self, session: SessionId, command: Command) {
-        if let Some(engine) = self.shared.state().engines.get(&session) {
-            let _ = engine.send(EngineIn::Command(command));
-        }
+        self.shared.state().send(session, command);
     }
 
     /// A session is leaving: its engine is told to stop (which fails a paste
@@ -178,31 +187,33 @@ fn dispatch(shared: &Shared, mut output: UnboundedReceiver<EngineIn>) {
         let EngineIn::Command(command) = message else {
             continue;
         };
-        let state = shared.state();
-        let send = |session: SessionId, command: Command| {
-            if let Some(engine) = state.engines.get(&session) {
-                let _ = engine.send(EngineIn::Command(command));
-            }
-        };
+        let mut state = shared.state();
         match command {
             Command::RevokeLocal(why) => {
                 for session in state.router.revoke_targets() {
-                    send(session, Command::RevokeLocal(why));
+                    state.send(session, Command::RevokeLocal(why));
                 }
             }
             offer @ Command::LocalOffer { .. } => {
                 if let Some(session) = state.router.offer_target() {
-                    send(session, offer);
+                    state.send(session, offer);
                 }
             }
             fetch @ (Command::FetchMime { .. } | Command::FetchFiles { .. }) => {
                 if let Some(session) = state.router.fetch_target() {
-                    send(session, fetch);
+                    state.send(session, fetch);
                 }
             }
             Command::CancelTransfer(global) => {
                 if let Some((session, local)) = state.router.cancel_target(global) {
-                    send(session, Command::CancelTransfer(local));
+                    state.send(session, Command::CancelTransfer(local));
+                }
+            }
+            Command::SawServerOffer(serial) => {
+                if let Some(index) = state.pending_seen.iter().position(|&(_, s)| s == serial)
+                    && let Some((session, _)) = state.pending_seen.remove(index)
+                {
+                    state.send(session, Command::SawServerOffer(serial));
                 }
             }
         }
@@ -218,8 +229,16 @@ struct SessionHost {
 impl Host for SessionHost {
     fn event(&self, event: HostEvent) {
         let Some(windows) = self.shared.windows.get() else {
-            if let HostEvent::ReadLocal { reply, .. } = event {
-                let _ = reply.send(Err(Cause::NotReady));
+            match event {
+                HostEvent::ReadLocal { reply, .. } => {
+                    let _ = reply.send(Err(Cause::NotReady));
+                }
+                HostEvent::RemoteOffer { serial, .. } if serial != 0 => {
+                    self.shared
+                        .state()
+                        .send(self.session, Command::SawServerOffer(serial));
+                }
+                HostEvent::RemoteOffer { .. } | HostEvent::Transfer { .. } => {}
             }
             return;
         };
@@ -230,7 +249,18 @@ impl Host for SessionHost {
                 files,
             } => {
                 let empty = mime_types.is_empty() && files.is_empty();
-                let passed = self.shared.state().router.remote_offer(self.session, empty);
+                let passed = {
+                    let mut state = self.shared.state();
+                    let passed = state.router.remote_offer(self.session, empty);
+                    if serial != 0 {
+                        if passed {
+                            state.pending_seen.push_back((self.session, serial));
+                        } else {
+                            state.send(self.session, Command::SawServerOffer(serial));
+                        }
+                    }
+                    passed
+                };
                 if passed {
                     windows.event(HostEvent::RemoteOffer {
                         serial,
