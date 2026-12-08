@@ -46,7 +46,9 @@ privately through the Security tab, see [SECURITY.md](SECURITY.md).
   colour (4:4:4), so coloured text stays crisp. *GPU decode*, another choice
   per machine, is on by default and falls back to the CPU (OpenH264) on its
   own; untick it to decode on the CPU ([details](docs/settings.md#gpu-decode)). The strip's fullscreen button, the window menu or `F11` (while Windows has
-  the keyboard) toggles borderless fullscreen.
+  the keyboard) toggles borderless fullscreen. The window leaves fullscreen when
+  the shown tab stops reconnecting or is ended by the host, while a brief
+  reconnect stays fullscreen.
 - **Connection statistics.** Click the graph button beside fullscreen to show
   or hide a live readout over the active tab's picture. It is off at startup
   and never takes the keyboard or pointer.
@@ -198,7 +200,9 @@ Each tab shows the machine's full name and a dot:
 - **Too many tabs** for the width? A chevron opens a menu of them.
 - **Fullscreen** hides the strip. Move the pointer to the top edge and it
   slides in; move away and it slides out. The edge and the margin use the
-  same scale as the strip.
+  same scale as the strip. The window leaves fullscreen when the shown tab stops
+  reconnecting or is ended by the host; a brief reconnect or a hidden tab
+  stopping stays fullscreen.
 
 When resizing the remote desktop, returning to an earlier window size still
 requests that final size, even if the remote has not applied the first resize.

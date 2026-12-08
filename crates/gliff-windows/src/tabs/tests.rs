@@ -457,6 +457,103 @@ fn an_ended_background_tab_only_cleans_up() {
 }
 
 #[test]
+fn shown_tab_giving_up_emits_leave_fullscreen() {
+    for why in [
+        End::EndedByHost,
+        End::Incompatible,
+        End::Ssh(SshFailure::KeyRefused),
+    ] {
+        let mut tabs = three();
+        let a = session_of(&tabs, "a@x");
+        let effects = tabs.ended(a, why.clone(), at(0));
+        assert_eq!(
+            effects,
+            vec![
+                Effect::InputTo(None),
+                Effect::PresentNothing,
+                Effect::LeaveFullscreen,
+                Effect::ClipGone(a),
+                Effect::Stop(a),
+            ],
+            "{why:?} should leave fullscreen for the shown tab"
+        );
+        assert!(matches!(status_of(&tabs, "a@x"), Status::GaveUp(_)));
+    }
+
+    let policy = crate::reconnect::Policy {
+        first_delay: Duration::from_millis(10),
+        max_delay: Duration::from_millis(20),
+        max_retries: 2,
+        stable_after: Duration::from_secs(1),
+    };
+    let mut tabs = Tabs::new().with_policy(policy);
+    let mut session = started(&tabs.open(&host("a@x")));
+    tabs.connected(session, at(0));
+    let mut now = 0;
+    for wait in [10, 20] {
+        let effects = tabs.ended(session, End::Error("lost".into()), at(now));
+        assert!(
+            !effects.contains(&Effect::LeaveFullscreen),
+            "retryable drop stays fullscreen: {effects:?}"
+        );
+        now += wait;
+        session = retry_started(&tabs.due(at(now))).expect("a retry");
+    }
+    let final_effects = tabs.ended(session, End::Error("lost".into()), at(now));
+    assert_eq!(
+        final_effects,
+        vec![
+            Effect::InputTo(None),
+            Effect::PresentNothing,
+            Effect::LeaveFullscreen,
+            Effect::ClipGone(session),
+            Effect::Stop(session),
+        ],
+        "exhausted retries leave fullscreen for the shown tab"
+    );
+    assert!(matches!(status_of(&tabs, "a@x"), Status::GaveUp(_)));
+}
+
+#[test]
+fn hidden_tab_giving_up_does_not_emit_leave_fullscreen() {
+    for why in [
+        End::EndedByHost,
+        End::Incompatible,
+        End::Ssh(SshFailure::KeyRefused),
+    ] {
+        let mut tabs = three();
+        let c = session_of(&tabs, "c@x");
+        let effects = tabs.ended(c, why.clone(), at(0));
+        assert_eq!(
+            effects,
+            vec![Effect::ClipGone(c), Effect::Stop(c)],
+            "{why:?} on a hidden tab must not leave fullscreen"
+        );
+        assert!(matches!(status_of(&tabs, "c@x"), Status::GaveUp(_)));
+    }
+
+    let policy = crate::reconnect::Policy {
+        first_delay: Duration::from_millis(10),
+        max_delay: Duration::from_millis(20),
+        max_retries: 1,
+        stable_after: Duration::from_secs(1),
+    };
+    let mut tabs = Tabs::new().with_policy(policy);
+    let a = started(&tabs.open(&host("a@x")));
+    tabs.connected(a, at(0));
+    let mut c = started(&tabs.open(&host("c@x")));
+    tabs.connected(c, at(0));
+    tabs.click(tab_of(&tabs, "a@x"));
+
+    let first = tabs.ended(c, End::Error("lost".into()), at(0));
+    assert!(!first.contains(&Effect::LeaveFullscreen));
+    c = retry_started(&tabs.due(at(10))).expect("a retry");
+    let final_effects = tabs.ended(c, End::Error("lost".into()), at(10));
+    assert_eq!(final_effects, vec![Effect::ClipGone(c), Effect::Stop(c)]);
+    assert!(matches!(status_of(&tabs, "c@x"), Status::GaveUp(_)));
+}
+
+#[test]
 fn the_host_ending_the_session_stops_the_tab_until_the_user_asks() {
     use super::DISCONNECTED_BY_HOST;
     use super::window_title;

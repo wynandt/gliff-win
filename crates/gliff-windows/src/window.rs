@@ -485,9 +485,6 @@ impl App {
         }
     }
 
-    /// What the window does with what the runner returned: make the views of
-    /// new sessions, hand each event to its view, keep the files, show the
-    /// session the model chose, and note the sessions that are over.
     fn after(&mut self, applied: Applied) {
         self.adopt_launched();
         self.start_failures += u32::try_from(applied.failed.len()).unwrap_or(u32::MAX);
@@ -512,6 +509,9 @@ impl App {
         }
         for (session, end) in applied.ended {
             self.on_session_over(session, end);
+        }
+        if applied.leave_fullscreen {
+            self.leave_fullscreen();
         }
         self.refresh_title();
         self.arm_retry_timer();
@@ -1077,6 +1077,19 @@ impl App {
                 self.update_stage(Instant::now());
             }
             Err(e) => crate::logging::line(&format!("fullscreen toggle failed: {e}")),
+        }
+    }
+
+    fn leave_fullscreen(&mut self) {
+        // Platform: SetWindowPos sends WM_SIZE before it returns.
+        match self.fullscreen.leave(self.hwnd) {
+            Ok(true) => {
+                crate::logging::line("fullscreen: Windowed (session ended)");
+                self.stages.on_screen(Screen::Windowed);
+                self.update_stage(Instant::now());
+            }
+            Ok(false) => {}
+            Err(e) => crate::logging::line(&format!("fullscreen leave failed: {e}")),
         }
     }
 

@@ -120,7 +120,10 @@ shown. Forgetting also removes the tab and cancels any pending restart.
 
 Invariant: stale events cannot mutate a replacement session, and a closing or closed tab
 cannot spawn a duplicate session. Selection can remain on a disconnected or restarting
-tab while input and picture routing become empty. Existing tab tests exercise effect
+tab while input and picture routing become empty. When the shown tab enters `GaveUp`,
+`Tabs::ended` also emits `Effect::LeaveFullscreen` so the stopped tab, window title, and
+failure panel become visible; transient `Reconnecting` drops and hidden-tab `GaveUp`
+transitions do not. Existing tab tests exercise effect
 ordering and lifecycle cases. [Representation][tabs-life]; [connection,
 ending, retry, stop][tabs-life]; [selection and retirement][tabs-life].
 
@@ -726,7 +729,9 @@ handling][panel]; [close/final join][panel]; [deferred replay][panel].
 
 Implicit. `Fullscreen.saved: Option<(isize, WINDOWPLACEMENT)>` means windowed or
 fullscreen-with-restore-data. Enter snapshots style/placement before changing style and
-positioning to the monitor. Exit consumes the snapshot and restores style/placement.
+positioning to the monitor. Exit (`toggle` or idempotent `leave`, triggered by user
+input or `Effect::LeaveFullscreen` via `Applied.leave_fullscreen` when the shown tab
+gives up) consumes the snapshot and restores style/placement.
 SetWindowPos can synchronously cause resize messages, coupling this to deferred
 handling.
 

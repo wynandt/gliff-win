@@ -78,27 +78,60 @@ impl Fullscreen {
                 Ok(Screen::Fullscreen)
             }
             Some((style, placement)) => {
-                // SAFETY: as above; the saved style and placement are this
-                // window's own.
-                unsafe {
-                    SetWindowLongPtrW(hwnd, GWL_STYLE, style);
-                    SetWindowPlacement(hwnd, &placement)?;
-                    SetWindowPos(
-                        hwnd,
-                        None,
-                        0,
-                        0,
-                        0,
-                        0,
-                        SWP_NOMOVE
-                            | SWP_NOSIZE
-                            | SWP_NOZORDER
-                            | SWP_NOOWNERZORDER
-                            | SWP_FRAMECHANGED,
-                    )?;
-                }
+                restore(hwnd, style, &placement)?;
                 Ok(Screen::Windowed)
             }
         }
+    }
+
+    /// Leave fullscreen if active; returns `Ok(false)` when already windowed.
+    /// `SetWindowPos` sends `WM_SIZE` before this returns.
+    pub fn leave(&mut self, hwnd: HWND) -> windows::core::Result<bool> {
+        let Some((style, placement)) = self.saved.take() else {
+            return Ok(false);
+        };
+        restore(hwnd, style, &placement)?;
+        Ok(true)
+    }
+}
+
+fn restore(hwnd: HWND, style: isize, placement: &WINDOWPLACEMENT) -> windows::core::Result<()> {
+    // SAFETY: `hwnd` is our live window; the saved style and placement are
+    // this window's own.
+    unsafe {
+        SetWindowLongPtrW(hwnd, GWL_STYLE, style);
+        SetWindowPlacement(hwnd, placement)?;
+        SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED,
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn leave_when_windowed_is_a_no_op() {
+        let mut fullscreen = Fullscreen::default();
+        assert_eq!(fullscreen.screen(), Screen::Windowed);
+        assert!(
+            !fullscreen
+                .leave(HWND::default())
+                .expect("leave when windowed")
+        );
+        assert!(
+            !fullscreen
+                .leave(HWND::default())
+                .expect("second leave when windowed")
+        );
+        assert_eq!(fullscreen.screen(), Screen::Windowed);
     }
 }
