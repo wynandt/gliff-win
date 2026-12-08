@@ -1,0 +1,57 @@
+# Settings
+
+Precedence: command-line flags override per-machine `[overrides."target"]`,
+which overrides `[settings]` in `%APPDATA%\gliff-windows\config.toml`, which
+overrides defaults. Run `gliff-windows --print-settings` (redirected to a file
+or pipe on Windows, since the GUI subsystem has no console) for the exact live
+schema, keys, defaults, and sources. Settings and history never touch the
+Windows registry.
+
+## Which remote screen the window shows
+
+- **Mirror (default)** shows the remote machine's focused output (or `--output`
+  name). If an earlier crashed session left an orphan `gliff-*` headless output
+  behind on Hyprland, upstream `--output auto` may pick it until cleaned.
+- **Own screen (`--headless`)** creates a private remote output sized to the
+  window. **Security warning**: unlocking a private screen unlocks the same
+  Hyprland session on any physical monitors attached to the remote machine.
+
+## Connection choices for one machine
+
+Each tab's *Connection settings* submenu edits `[overrides."target"]` for that
+machine. When a CLI flag locks a choice globally, the row is disabled and shows
+the reason. Most choices require *Reconnect now to apply*; **Scale** applies
+live on a shown Own screen session.
+
+## Scale
+
+Own screen (`--headless`) supports `auto` (window DPI / 96), `125%`, `160%`,
+and `200%`. Hyprland rounds fractional scales to its own supported grid (see
+[docs/windows-quirks.md#pointer-and-dpi](windows-quirks.md#pointer-and-dpi)).
+
+## Send Win+L to this machine
+
+Opt-in per machine (default: `Ctrl+Alt+L` stand-in chord, zero Windows changes).
+Enabling it temporarily sets `DisableLockWorkstation` while the window holds the
+keyboard, which also disables Start-menu and Ctrl+Alt+Del locking while grabbed.
+Read [docs/windows-quirks.md#winl-and-the-lock-setting](windows-quirks.md#winl-and-the-lock-setting)
+before enabling.
+
+## Sharp colour
+
+Requests Dual420 full-resolution chroma with 4:2:0 fallback. Roughly doubles
+decode cost. Servers built without `--full-chroma` enabled ignore the request
+and fall back cleanly.
+
+## GPU decode
+
+Uses Media Foundation D3D11 video decode by default, with automatic
+session-sticky fallback to OpenH264 CPU decode (logged as
+`decoder: gpu (Media Foundation, D3D11 video on <adapter>)` or CPU fallback).
+Windows N editions without the Media Feature Pack fall back to CPU decode.
+
+## Recent hosts
+
+`recent-hosts.toml` stores validated targets (`user@host`, bare host/alias, or
+IPv6). `ssh://` URLs and `host:port` forms are intentionally rejected: configure
+ports in `~/.ssh/config`.

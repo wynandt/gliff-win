@@ -6,7 +6,7 @@ This page has the few commands that get you there. Run them yourself, in PowerSh
 
 ## Before you start
 
-You need an OpenSSH client. The one that comes with Windows is enough to sign in. To use a post-quantum key exchange, see Use a post-quantum SSH key exchange.
+You need an OpenSSH client. The one that comes with Windows is enough to sign in. To use a post-quantum key exchange, see [Use a post-quantum SSH key exchange](post-quantum-ssh.md).
 
 1. Run `ssh -V`. It prints a version when the client is present.
 2. If PowerShell says the command is not found, turn the client on: Settings, System, Optional features, add "OpenSSH Client".
