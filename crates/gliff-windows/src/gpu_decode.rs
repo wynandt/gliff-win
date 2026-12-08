@@ -53,6 +53,7 @@ use windows::Win32::Graphics::Direct3D11::ID3D11Fence;
 use windows::Win32::Graphics::Direct3D11::ID3D11Multithread;
 use windows::Win32::Graphics::Direct3D11::ID3D11ShaderResourceView;
 use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_NV12;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8_UNORM;
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_R8G8_UNORM;
@@ -103,8 +104,6 @@ use crate::yuv::Sampling;
 use crate::yuv::YuvFrame;
 use crate::yuv::YuvPool;
 
-/// Shared D3D11 device created by `Presenter` with video support and
-/// multithread protection enabled.
 pub(crate) struct SharedD3d11 {
     pub(crate) device: ID3D11Device,
     pub(crate) context: ID3D11DeviceContext,
@@ -146,8 +145,6 @@ pub fn shared_device() -> Result<Arc<dyn GpuDevice>, GpuError> {
     }))
 }
 
-/// One VRAM-resident NV12 texture with pre-built luma (`R8_UNORM`) and chroma
-/// (`R8G8_UNORM`) shader resource views.
 pub(crate) struct Nv12Texture {
     texture: ID3D11Texture2D,
     pub(crate) y_srv: ID3D11ShaderResourceView,
@@ -196,7 +193,7 @@ impl Nv12Texture {
 fn nv12_srv(
     device: &ID3D11Device,
     texture: &ID3D11Texture2D,
-    format: windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT,
+    format: DXGI_FORMAT,
 ) -> Result<ID3D11ShaderResourceView, GpuError> {
     let desc = D3D11_SHADER_RESOURCE_VIEW_DESC {
         Format: format,
@@ -215,9 +212,6 @@ fn nv12_srv(
     srv.ok_or_else(|| GpuError::new("NV12 shader view", "none"))
 }
 
-/// Idle pool of VRAM NV12 textures; returning a texture on drop keeps per-frame
-/// allocations at zero and guarantees a texture is never overwritten while held
-/// by `FrameSlot` or `Presenter`.
 struct Nv12Pool {
     idle: Mutex<Vec<Nv12Texture>>,
     keep: usize,
@@ -253,7 +247,6 @@ impl Nv12Pool {
     }
 }
 
-/// An NV12 GPU texture that returns to its [`Nv12Pool`] when dropped.
 pub(crate) struct PooledNv12 {
     tex: Option<Nv12Texture>,
     home: Weak<Nv12Pool>,
@@ -283,7 +276,6 @@ impl Drop for PooledNv12 {
     }
 }
 
-/// Zero-copy GPU picture handed directly from `GpuDecoder` to `Presenter`.
 pub(crate) struct Nv12Picture {
     pub(crate) generation: u64,
     pub(crate) main: PooledNv12,
@@ -333,11 +325,10 @@ impl<T> Context<T> for windows::core::Result<T> {
     }
 }
 
-/// Idle CPU plane buffers kept for the standalone readback path.
 const POOL_KEEP: usize = 9;
-/// Idle VRAM NV12 textures kept for the zero-copy path (main + aux across
-/// in-flight slot, last shown picture, and current decode).
-const NV12_POOL_KEEP: usize = 8;
+const DUAL_STREAMS: usize = 2;
+const PIPELINE_PICTURES: usize = 4;
+const NV12_POOL_KEEP: usize = DUAL_STREAMS * PIPELINE_PICTURES;
 
 /// One D3D11 device and its Media Foundation device manager, shared by
 /// the main and aux decoders.
@@ -346,11 +337,12 @@ struct Gpu {
     context: ID3D11DeviceContext,
     manager: IMFDXGIDeviceManager,
     adapter: String,
-    /// Waits for standalone CPU copy-back without spinning; unused in
-    /// zero-copy mode.
-    fence: Option<Fence>,
-    /// `Some` when sharing `Presenter`'s device for zero-copy presentation.
-    zero_copy: Option<ZeroCopy>,
+    mode: GpuMode,
+}
+
+enum GpuMode {
+    Readback(Option<Fence>),
+    ZeroCopy(ZeroCopy),
 }
 
 struct ZeroCopy {
@@ -481,7 +473,7 @@ impl GpuDecoder {
 
     /// Whether this decoder outputs zero-copy GPU surfaces.
     pub fn is_zero_copy(&self) -> bool {
-        self.gpu.zero_copy.is_some()
+        matches!(self.gpu.mode, GpuMode::ZeroCopy(_))
     }
 
     /// The adapter's name, for the log.
@@ -529,7 +521,7 @@ impl GpuDecoder {
 
     fn finish_single(&mut self, sample: &IMFSample) -> Result<YuvFrame, GpuError> {
         let nv12 = extract_nv12(sample, self.main.display)?;
-        if let Some(zc) = &self.gpu.zero_copy {
+        if let GpuMode::ZeroCopy(zc) = &self.gpu.mode {
             let dst = zc.pool.get(&self.gpu.device, nv12.coded.0, nv12.coded.1)?;
             // SAFETY: both textures belong to this device; dimensions match.
             unsafe {
@@ -571,7 +563,7 @@ impl GpuDecoder {
                 nv12.subresource,
                 None,
             );
-            if let Some(fence) = &self.gpu.fence {
+            if let GpuMode::Readback(Some(fence)) = &self.gpu.mode {
                 fence.wait()?;
             }
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
@@ -615,7 +607,7 @@ impl GpuDecoder {
             ));
         }
         let (w, h) = main_nv12.display;
-        if let Some(zc) = &self.gpu.zero_copy {
+        if let GpuMode::ZeroCopy(zc) = &self.gpu.mode {
             let main_dst = zc
                 .pool
                 .get(&self.gpu.device, main_nv12.coded.0, main_nv12.coded.1)?;
@@ -690,7 +682,7 @@ impl GpuDecoder {
                 aux_nv12.subresource,
                 None,
             );
-            if let Some(fence) = &self.gpu.fence {
+            if let GpuMode::Readback(Some(fence)) = &self.gpu.mode {
                 fence.wait()?;
             }
             let mut m_map = D3D11_MAPPED_SUBRESOURCE::default();
@@ -711,20 +703,22 @@ impl GpuDecoder {
             let m_pitch = m_map.RowPitch as usize;
             let m_rows = main_nv12.coded.1 as usize;
             let m_base = m_map.pData as *const u8;
-            let main_y = std::slice::from_raw_parts(m_base, m_pitch * m_rows);
-            let main_uv =
-                std::slice::from_raw_parts(m_base.add(m_pitch * m_rows), m_pitch * m_rows / 2);
+            let main_mapped = MappedNv12 {
+                y: std::slice::from_raw_parts(m_base, m_pitch * m_rows),
+                uv: std::slice::from_raw_parts(m_base.add(m_pitch * m_rows), m_pitch * m_rows / 2),
+                pitch: m_pitch,
+            };
 
             let a_pitch = a_map.RowPitch as usize;
             let a_rows = aux_nv12.coded.1 as usize;
             let a_base = a_map.pData as *const u8;
-            let aux_y = std::slice::from_raw_parts(a_base, a_pitch * a_rows);
-            let aux_uv =
-                std::slice::from_raw_parts(a_base.add(a_pitch * a_rows), a_pitch * a_rows / 2);
+            let aux_mapped = MappedNv12 {
+                y: std::slice::from_raw_parts(a_base, a_pitch * a_rows),
+                uv: std::slice::from_raw_parts(a_base.add(a_pitch * a_rows), a_pitch * a_rows / 2),
+                pitch: a_pitch,
+            };
 
-            let frame = nv12_pair_to_yuv444(
-                &self.pool, main_y, main_uv, m_pitch, aux_y, aux_uv, a_pitch, w, h,
-            );
+            let frame = nv12_pair_to_yuv444(&self.pool, main_mapped, aux_mapped, (w, h));
             self.gpu.context.Unmap(&aux_staging, 0);
             self.gpu.context.Unmap(&main_staging, 0);
             frame
@@ -849,8 +843,7 @@ impl Gpu {
         let manager = make_dxgi_manager(&device)?;
         Ok(Self {
             adapter: adapter_name(&device),
-            fence: Fence::new(&device, &context).ok(),
-            zero_copy: None,
+            mode: GpuMode::Readback(Fence::new(&device, &context).ok()),
             device,
             context,
             manager,
@@ -865,8 +858,7 @@ impl Gpu {
             context: shared.context.clone(),
             manager,
             adapter: shared.adapter.clone(),
-            fence: None,
-            zero_copy: Some(ZeroCopy {
+            mode: GpuMode::ZeroCopy(ZeroCopy {
                 generation: shared.generation,
                 pool: Nv12Pool::new(NV12_POOL_KEEP),
             }),
@@ -990,8 +982,6 @@ impl Stream {
         unreachable!("the loop returns")
     }
 
-    /// Feeds one access unit into the MFT, draining only if the MFT reports
-    /// `MF_E_NOTACCEPTING`.
     fn feed(&mut self, unit: &[u8]) -> Result<Option<IMFSample>, GpuError> {
         let has_sps = h264::has_sps(unit);
         if has_sps && let Some(Ok(sps)) = h264::find_sps(unit) {
@@ -1049,7 +1039,6 @@ impl Stream {
         }
     }
 
-    /// Drains every sample the decoder has ready and keeps the newest.
     fn drain_sample(&mut self) -> Result<Option<IMFSample>, GpuError> {
         let mut newest = None;
         loop {
@@ -1153,22 +1142,17 @@ fn nv12_to_i420(
     YuvFrame::new(size, y, u, v, Instant::now()).map_err(|e| GpuError::new("decoded picture", e))
 }
 
-/// Fused Dual420 NV12 -> tight 4:4:4 conversion: skips both intermediate
-/// `YuvFrame` allocations and avoids copying `main_y` twice.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "mapped main and aux NV12 luma/chroma slices and pitches"
-)]
+struct MappedNv12<'a> {
+    y: &'a [u8],
+    uv: &'a [u8],
+    pitch: usize,
+}
+
 fn nv12_pair_to_yuv444(
     pool: &YuvPool,
-    main_y: &[u8],
-    main_uv: &[u8],
-    main_pitch: usize,
-    aux_y: &[u8],
-    aux_uv: &[u8],
-    aux_pitch: usize,
-    w: usize,
-    h: usize,
+    main: MappedNv12<'_>,
+    aux: MappedNv12<'_>,
+    (w, h): (usize, usize),
 ) -> Result<YuvFrame, GpuError> {
     let half = h / 2;
     let cw = w / 2;
@@ -1181,7 +1165,7 @@ fn nv12_pair_to_yuv444(
         .take(h)
         .enumerate()
     {
-        out.copy_from_slice(&main_y[row * main_pitch..row * main_pitch + w]);
+        out.copy_from_slice(&main.y[row * main.pitch..row * main.pitch + w]);
     }
     let rows = u
         .as_mut_slice()
@@ -1191,8 +1175,8 @@ fn nv12_pair_to_yuv444(
     for (row, (u_row, v_row)) in rows.enumerate() {
         let by = row / 2;
         if row.is_multiple_of(2) {
-            let m_src = &main_uv[by * main_pitch..by * main_pitch + 2 * cw];
-            let a_src = &aux_uv[by * aux_pitch..by * aux_pitch + 2 * cw];
+            let m_src = &main.uv[by * main.pitch..by * main.pitch + 2 * cw];
+            let a_src = &aux.uv[by * aux.pitch..by * aux.pitch + 2 * cw];
             for (((u_pair, v_pair), m_pair), a_pair) in u_row
                 .as_chunks_mut::<2>()
                 .0
@@ -1207,8 +1191,8 @@ fn nv12_pair_to_yuv444(
                 v_pair[1] = a_pair[1];
             }
         } else {
-            u_row.copy_from_slice(&aux_y[by * aux_pitch..by * aux_pitch + w]);
-            v_row.copy_from_slice(&aux_y[(half + by) * aux_pitch..(half + by) * aux_pitch + w]);
+            u_row.copy_from_slice(&aux.y[by * aux.pitch..by * aux.pitch + w]);
+            v_row.copy_from_slice(&aux.y[(half + by) * aux.pitch..(half + by) * aux.pitch + w]);
         }
     }
     YuvFrame::sampled(

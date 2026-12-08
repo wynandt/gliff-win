@@ -2,8 +2,10 @@
 //! passes of `present.hlsl` (4:2:0 or 4:4:4 planes on the GPU, BT.709 in the
 //! shader).
 //!
-//! One picture: three `R8_UNORM` planes are uploaded, `ps_yuv` converts
-//! them into a stream-sized RGB texture, and `ps_blit` draws that into the
+//! One picture: zero-copy GPU frames (`Nv12Picture`) bind their VRAM NV12
+//! shader resource views directly (`ps_nv12` or `ps_dual_nv12`), while
+//! CPU/readback frames upload three `R8_UNORM` planes (`ps_yuv`). Pass 1
+//! converts into a stream-sized RGB texture, and `ps_blit` draws that into the
 //! layout rect of the back buffer, which is cleared to black first.
 //! `Present(1, 0)` shows it at the next vsync. A device
 //! loss is reported, not handled here: the app drops the presenter and
@@ -124,8 +126,6 @@ const BACK_FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
 /// `ALLOW_TEARING`.
 const SWAP_FLAGS: DXGI_SWAP_CHAIN_FLAG = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
 
-/// The stream-sized textures: RGB output plus optional CPU-upload plane
-/// textures when presenting software/readback frames.
 struct Planes {
     size: (u32, u32),
     cpu: Option<CpuPlanes>,

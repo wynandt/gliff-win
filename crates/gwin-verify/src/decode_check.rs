@@ -53,7 +53,6 @@ pub struct Measured {
     pub wall_ms: f64,
     /// The decoder that ran to the end ("cpu" or "gpu").
     pub decoder: &'static str,
-    /// Whether the decoder stayed in zero-copy VRAM mode to the end.
     pub zero_copy: bool,
     /// Process CPU time over the run, ms; `None` where it is not read.
     pub cpu_ms: Option<f64>,
@@ -76,8 +75,6 @@ pub struct Run<'a> {
     /// After every unit, drain a held picture as the session does when no
     /// unit follows for `IDLE_DRAIN`: a desktop that changes now and then.
     pub idle_drain: bool,
-    /// When using GPU decode, keep decoded NV12 surfaces on VRAM (zero-copy)
-    /// instead of copying back to CPU planes.
     pub zero_copy: bool,
 }
 

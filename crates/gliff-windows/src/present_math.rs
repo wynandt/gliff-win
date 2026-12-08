@@ -51,33 +51,33 @@ pub fn ps_yuv(y: u8, u: u8, v: u8) -> [u8; 3] {
     ]
 }
 
-/// `ps_dual_nv12` sample lookup at pixel `(x, y)` for display height `height`
-/// from main and aux NV12 buffers of stride `pitch`, returning `(y, u, v)` codes.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "four NV12 planes, stride, display height and pixel coordinates"
-)]
-pub fn dual_nv12_sample(
-    main_y: &[u8],
-    main_uv: &[u8],
-    aux_y: &[u8],
-    aux_uv: &[u8],
-    pitch: usize,
-    height: usize,
-    x: usize,
-    y: usize,
-) -> (u8, u8, u8) {
-    let luma = main_y[y * pitch + x];
+/// Main and aux NV12 planes sharing a row `pitch` and display `height`, for
+/// [`dual_nv12_sample`].
+pub struct DualNv12<'a> {
+    pub main_y: &'a [u8],
+    pub main_uv: &'a [u8],
+    pub aux_y: &'a [u8],
+    pub aux_uv: &'a [u8],
+    pub pitch: usize,
+    pub height: usize,
+}
+
+/// `ps_dual_nv12` sample lookup at pixel `(x, y)`, returning `(y, u, v)` codes.
+pub fn dual_nv12_sample(frame: &DualNv12<'_>, x: usize, y: usize) -> (u8, u8, u8) {
+    let luma = frame.main_y[y * frame.pitch + x];
     let by = y / 2;
     let (u, v) = if y.is_multiple_of(2) {
-        let off = by * pitch + (x / 2) * 2;
+        let off = by * frame.pitch + (x / 2) * 2;
         if x.is_multiple_of(2) {
-            (main_uv[off], main_uv[off + 1])
+            (frame.main_uv[off], frame.main_uv[off + 1])
         } else {
-            (aux_uv[off], aux_uv[off + 1])
+            (frame.aux_uv[off], frame.aux_uv[off + 1])
         }
     } else {
-        (aux_y[by * pitch + x], aux_y[(height / 2 + by) * pitch + x])
+        (
+            frame.aux_y[by * frame.pitch + x],
+            frame.aux_y[(frame.height / 2 + by) * frame.pitch + x],
+        )
     };
     (luma, u, v)
 }
