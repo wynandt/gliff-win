@@ -214,18 +214,19 @@ test][framing-test].
 ### Desired grab eligibility
 
 Hybrid. `GrabState` stores `follow: Follow`, `focused`, `hovered`, `armed`, `secure`,
-`locked`, `typing`, `mode: HookMode`, `timeout_ms: Option<u32>`, `now_ms`, and
-`grabbed_since: Option<u32>`.
+`locked`, `typing`, `connected`, `mode: HookMode`, `timeout_ms: Option<u32>`, `now_ms`,
+and `grabbed_since: Option<u32>`.
 
-Secure desktop, locked session, or typing forces Off. Otherwise armed focus/hover
-according to Follow gives Grab; eligible hover without Grab gives SuperLOnly; otherwise
-Off. Release chord or expiry disarms. Click or a leave/re-enter sequence rearms
-according to mode. Leaving Grab emits ReleaseAll. Repeated observations do not release
-twice.
+Secure desktop, locked session, typing, or a disconnected shown tab (`Connection::Disconnected`,
+the initial state) forces Off. Otherwise armed focus/hover according to Follow gives Grab;
+eligible hover without Grab gives SuperLOnly; otherwise Off. Release chord or expiry disarms.
+Click or a leave/re-enter sequence rearms according to mode. Leaving Grab emits ReleaseAll.
+Repeated observations do not release twice.
 
-Invariant: unsafe desktop/session or local typing overrides capture intent. `HookMode`
-names the derived mode but does not encode why it is off. Tests include focus, hover,
-typing, secure desktop, lock, timeout, and sequences of observations. [State and
+Invariant: unsafe desktop/session, local typing, or a disconnected tab overrides capture
+intent (both `HookMode::Grab` and `HookMode::SuperLOnly`). `HookMode` names the derived mode
+but does not encode why it is off. Tests include focus, hover, typing, connection state,
+secure desktop, lock, timeout, and sequences of observations. [State and
 transitions][grab-state].
 
 ### Missing pointer and foreground-event reconciliation

@@ -43,6 +43,7 @@ use crate::foreground_watch::ForegroundWatch;
 use crate::foreground_watch::Relation;
 use crate::foreground_watch::classify;
 use crate::foreground_watch::grabbing_by_focus;
+use crate::grab_state::Connection;
 use crate::grab_state::Desktop;
 use crate::grab_state::Event;
 use crate::grab_state::Focus;
@@ -294,6 +295,16 @@ impl Grab {
             Typing::Started
         } else {
             Typing::Ended
+        }));
+    }
+
+    /// Whether the shown tab's session is connected: while it is not, the
+    /// keyboard hook stays off and the Windows lock setting is not requested.
+    pub fn set_connected(&mut self, connected: bool) {
+        self.dispatch(Event::Connection(if connected {
+            Connection::Connected
+        } else {
+            Connection::Disconnected
         }));
     }
 

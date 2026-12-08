@@ -1,3 +1,4 @@
+use super::Connection;
 use super::Desktop;
 use super::Event;
 use super::Focus;
@@ -24,12 +25,20 @@ const GAIN: Event = Event::Focus(Focus::Gained);
 const LOSE: Event = Event::Focus(Focus::Lost);
 const ENTER: Event = Event::Pointer(Pointer::Entered);
 const LEAVE: Event = Event::Pointer(Pointer::Left);
+const CONNECT: Event = Event::Connection(Connection::Connected);
+const DISCONNECT: Event = Event::Connection(Connection::Disconnected);
+
+fn connected(follow: Follow) -> GrabState {
+    let mut state = GrabState::new(follow);
+    state.handle(CONNECT);
+    state
+}
 
 mod focus {
     use super::*;
 
     fn state() -> GrabState {
-        GrabState::new(Follow::Focus)
+        connected(Follow::Focus)
     }
 
     #[test]
@@ -129,7 +138,7 @@ mod hover {
     use super::*;
 
     fn state() -> GrabState {
-        GrabState::new(Follow::Hover)
+        connected(Follow::Hover)
     }
 
     #[test]
@@ -173,7 +182,7 @@ mod secure_desktop_and_lock {
     #[test]
     fn the_secure_desktop_releases_and_turns_everything_off_in_both_modes() {
         for follow in [Follow::Focus, Follow::Hover] {
-            let mut s = GrabState::new(follow);
+            let mut s = connected(follow);
             run(&mut s, &[GAIN, ENTER]);
             let o = run(&mut s, &[Event::Desktop(Desktop::Secure)]);
             assert_eq!(
@@ -192,7 +201,7 @@ mod secure_desktop_and_lock {
 
     #[test]
     fn a_locked_session_releases_and_stays_off_until_unlocked() {
-        let mut s = GrabState::new(Follow::Focus);
+        let mut s = connected(Follow::Focus);
         run(&mut s, &[GAIN]);
         let o = run(&mut s, &[Event::Session(Session::Locked)]);
         assert_eq!((o.mode, o.release), (HookMode::Off, Release::All));
@@ -209,7 +218,7 @@ mod secure_desktop_and_lock {
 
     #[test]
     fn a_repeated_event_does_not_release_twice() {
-        let mut s = GrabState::new(Follow::Focus);
+        let mut s = connected(Follow::Focus);
         run(&mut s, &[GAIN]);
         assert_eq!(run(&mut s, &[LOSE]).release, Release::All);
         assert_eq!(run(&mut s, &[LOSE]).release, Release::Nothing);
@@ -231,20 +240,31 @@ fn enter_leave_focus_sequences_never_leave_the_setting_on_without_the_keyboard()
         Event::Session(Session::Unlocked),
         Event::Typing(Typing::Started),
         Event::Typing(Typing::Ended),
+        CONNECT,
+        DISCONNECT,
     ];
     for follow in [Follow::Focus, Follow::Hover] {
-        for a in events {
-            for b in events {
-                for c in events {
-                    let mut s = GrabState::new(follow);
-                    for e in [a, b, c] {
-                        let o = s.handle(e);
-                        let want = if o.mode == HookMode::Grab {
-                            Want::On
+        for start_connected in [false, true] {
+            for a in events {
+                for b in events {
+                    for c in events {
+                        let mut s = if start_connected {
+                            connected(follow)
                         } else {
-                            Want::Off
+                            GrabState::new(follow)
                         };
-                        assert_eq!(o.lock, want, "{follow:?} after {a:?} {b:?} {c:?}");
+                        for e in [a, b, c] {
+                            let o = s.handle(e);
+                            let want = if o.mode == HookMode::Grab {
+                                Want::On
+                            } else {
+                                Want::Off
+                            };
+                            assert_eq!(
+                                o.lock, want,
+                                "{follow:?} connected={start_connected} after {a:?} {b:?} {c:?}"
+                            );
+                        }
                     }
                 }
             }
@@ -260,7 +280,7 @@ mod typing {
 
     #[test]
     fn typing_in_focus_mode_releases_the_grab_and_ending_it_grabs_again() {
-        let mut s = GrabState::new(Follow::Focus);
+        let mut s = connected(Follow::Focus);
         run(&mut s, &[GAIN]);
         let o = run(&mut s, &[START]);
         assert_eq!(
@@ -273,7 +293,7 @@ mod typing {
 
     #[test]
     fn typing_in_hover_mode_releases_the_grab_with_the_pointer_over_the_window() {
-        let mut s = GrabState::new(Follow::Hover);
+        let mut s = connected(Follow::Hover);
         run(&mut s, &[ENTER]);
         let o = run(&mut s, &[START]);
         assert_eq!(
@@ -286,7 +306,7 @@ mod typing {
 
     #[test]
     fn typing_that_began_before_the_pointer_arrived_holds_off_the_grab() {
-        let mut s = GrabState::new(Follow::Hover);
+        let mut s = connected(Follow::Hover);
         run(&mut s, &[START]);
         assert_eq!(run(&mut s, &[ENTER]).mode, HookMode::Off);
         assert_eq!(run(&mut s, &[END]).mode, HookMode::Grab);
@@ -294,30 +314,120 @@ mod typing {
 
     #[test]
     fn ending_while_the_pointer_is_away_leaves_the_hook_off() {
-        let mut s = GrabState::new(Follow::Hover);
+        let mut s = connected(Follow::Hover);
         run(&mut s, &[ENTER, START, LEAVE]);
         assert_eq!(run(&mut s, &[END]).mode, HookMode::Off);
     }
 
     #[test]
     fn the_release_chord_before_typing_stays_in_force_after_it() {
-        let mut s = GrabState::new(Follow::Focus);
+        let mut s = connected(Follow::Focus);
         run(&mut s, &[GAIN, Event::ReleaseChord, START]);
         assert_eq!(run(&mut s, &[END]).mode, HookMode::Off);
     }
 
     #[test]
     fn a_repeated_start_does_not_release_twice() {
-        let mut s = GrabState::new(Follow::Focus);
+        let mut s = connected(Follow::Focus);
         run(&mut s, &[GAIN, START]);
         assert_eq!(run(&mut s, &[START]).release, Release::Nothing);
     }
 
     #[test]
     fn the_secure_desktop_still_wins_when_typing_ends() {
-        let mut s = GrabState::new(Follow::Focus);
+        let mut s = connected(Follow::Focus);
         run(&mut s, &[GAIN, START, Event::Desktop(Desktop::Secure)]);
         assert_eq!(run(&mut s, &[END]).mode, HookMode::Off);
+    }
+}
+
+mod connection {
+    use super::*;
+
+    #[test]
+    fn fresh_disconnected_state_stays_off_when_focused_hovered_and_clicked() {
+        for follow in [Follow::Focus, Follow::Hover] {
+            let mut s = GrabState::new(follow);
+            for event in [GAIN, ENTER, Event::Click] {
+                let o = s.handle(event);
+                assert_eq!(
+                    (o.mode, o.release, o.lock),
+                    (HookMode::Off, Release::Nothing, Want::Off),
+                    "{follow:?} after {event:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn connecting_while_focused_and_armed_grabs_at_once() {
+        let mut s = GrabState::new(Follow::Focus);
+        run(&mut s, &[GAIN]);
+        let o = run(&mut s, &[CONNECT]);
+        assert_eq!(
+            (o.mode, o.release, o.lock),
+            (HookMode::Grab, Release::Nothing, Want::On)
+        );
+    }
+
+    #[test]
+    fn disconnecting_while_grabbing_turns_off_releases_all_and_clears_lock() {
+        let mut s = connected(Follow::Focus);
+        run(&mut s, &[GAIN]);
+        let o = run(&mut s, &[DISCONNECT]);
+        assert_eq!(
+            (o.mode, o.release, o.lock),
+            (HookMode::Off, Release::All, Want::Off)
+        );
+        assert_eq!(run(&mut s, &[DISCONNECT]).release, Release::Nothing);
+    }
+
+    #[test]
+    fn disconnecting_in_hover_mode_drops_super_l_only_and_grab_to_off() {
+        let mut s = connected(Follow::Hover);
+        run(&mut s, &[ENTER, Event::ReleaseChord]);
+        assert_eq!(s.mode(), HookMode::SuperLOnly);
+        let o = run(&mut s, &[DISCONNECT]);
+        assert_eq!(
+            (o.mode, o.release, o.lock),
+            (HookMode::Off, Release::Nothing, Want::Off)
+        );
+
+        let mut s = connected(Follow::Hover);
+        run(&mut s, &[ENTER]);
+        assert_eq!(s.mode(), HookMode::Grab);
+        let o = run(&mut s, &[DISCONNECT]);
+        assert_eq!(
+            (o.mode, o.release, o.lock),
+            (HookMode::Off, Release::All, Want::Off)
+        );
+    }
+
+    #[test]
+    fn reconnecting_while_focused_re_enters_grab_unless_disarmed_or_gated() {
+        let mut s = connected(Follow::Focus);
+        run(&mut s, &[GAIN, DISCONNECT]);
+        let o = run(&mut s, &[CONNECT]);
+        assert_eq!((o.mode, o.lock), (HookMode::Grab, Want::On));
+
+        let mut disarmed = connected(Follow::Focus);
+        run(&mut disarmed, &[GAIN, Event::ReleaseChord, DISCONNECT]);
+        assert_eq!(run(&mut disarmed, &[CONNECT]).mode, HookMode::Off);
+
+        for gate in [
+            Event::Typing(Typing::Started),
+            Event::Session(Session::Locked),
+            Event::Desktop(Desktop::Secure),
+        ] {
+            let mut gated = connected(Follow::Focus);
+            run(&mut gated, &[GAIN, gate, DISCONNECT]);
+            let o = run(&mut gated, &[CONNECT]);
+            assert_eq!(
+                (o.mode, o.lock),
+                (HookMode::Off, Want::Off),
+                "still gated by {gate:?}"
+            );
+        }
     }
 }
 
@@ -327,7 +437,9 @@ mod timeout {
     const SECS: u32 = 30;
 
     fn state(follow: Follow) -> GrabState {
-        GrabState::with_timeout(follow, Some(SECS))
+        let mut state = GrabState::with_timeout(follow, Some(SECS));
+        state.handle(CONNECT);
+        state
     }
 
     fn tick(s: &mut GrabState, ms: u32) -> Output {
@@ -407,7 +519,7 @@ mod timeout {
 
     #[test]
     fn without_the_option_a_grab_has_no_limit() {
-        let mut s = GrabState::new(Follow::Focus);
+        let mut s = connected(Follow::Focus);
         s.handle(GAIN);
         let o = tick(&mut s, u32::MAX / 2);
         assert_eq!((o.mode, o.timed_out), (HookMode::Grab, false));
@@ -449,7 +561,7 @@ fn a_disagreement_that_goes_away_starts_the_count_again() {
 
 #[test]
 fn the_made_up_leave_releases_a_hover_grab_like_the_real_one() {
-    let mut s = GrabState::new(Follow::Hover);
+    let mut s = connected(Follow::Hover);
     let o = run(&mut s, &[ENTER]);
     assert_eq!(o.mode, HookMode::Grab);
     let mut w = PointerWatch::default();
@@ -471,9 +583,16 @@ fn describe_names_every_flag_the_mode_is_made_of() {
         "focused=false",
         "hovered=true",
         "armed=true",
+        "connected=false",
     ] {
         assert!(text.contains(want), "{want} in {text}");
     }
+    state.handle(CONNECT);
+    assert!(
+        state.describe().contains("connected=true"),
+        "{}",
+        state.describe()
+    );
     assert!(state.hovered());
     state.handle(Event::Pointer(Pointer::Left));
     assert!(!state.hovered());

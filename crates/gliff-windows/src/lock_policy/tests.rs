@@ -984,6 +984,7 @@ fn a_wish_for_on_after_a_failed_clear_turns_the_setting_on_again() {
 
 #[test]
 fn the_setting_is_on_only_while_the_window_has_the_keyboard_and_the_switch_is_on() {
+    use crate::grab_state::Connection;
     use crate::grab_state::Event;
     use crate::grab_state::Focus;
     use crate::grab_state::Follow;
@@ -991,6 +992,7 @@ fn the_setting_is_on_only_while_the_window_has_the_keyboard_and_the_switch_is_on
     use crate::grab_state::Pointer;
 
     let mut state = GrabState::new(Follow::Focus);
+    state.handle(Event::Connection(Connection::Connected));
     let mut gate = LockGate::new(policy(None));
     let event = |state: &mut GrabState, gate: &mut LockGate<Fake>, open, e| {
         let wish = state.handle(e).lock;
@@ -1015,6 +1017,7 @@ fn the_setting_is_on_only_while_the_window_has_the_keyboard_and_the_switch_is_on
     assert_eq!(gate.policy().registry().value, None, "Win+L locks again");
 
     let mut state = GrabState::new(Follow::Focus);
+    state.handle(Event::Connection(Connection::Connected));
     let mut gate = LockGate::new(policy(None));
     event(
         &mut state,

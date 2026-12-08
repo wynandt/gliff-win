@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use gliff_windows::grab_state::Connection;
 use gliff_windows::grab_state::Event;
 use gliff_windows::grab_state::Focus;
 use gliff_windows::grab_state::Follow;
@@ -410,6 +411,7 @@ fn a_release_case_sends_its_chord_to_a_client_that_is_grabbed() {
         if running.as_ref() != Some(&case.flags) {
             let hover = case.flags.iter().any(|f| f == "hover");
             state = GrabState::new(if hover { Follow::Hover } else { Follow::Focus });
+            state.handle(Event::Connection(Connection::Connected));
             state.handle(Event::Focus(Focus::Gained));
             state.handle(Event::Pointer(Pointer::Entered));
             running = Some(case.flags.clone());

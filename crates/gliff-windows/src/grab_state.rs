@@ -49,6 +49,12 @@ pub enum Typing {
     Ended,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Connection {
+    Disconnected,
+    Connected,
+}
+
 /// Which desktop receives input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Desktop {
@@ -77,6 +83,8 @@ pub enum Event {
     Session(Session),
     /// The address bar's field took or gave up the keyboard.
     Typing(Typing),
+    /// The shown tab's session connected or stopped streaming.
+    Connection(Connection),
     /// The grab timer's clock, in ms since the client started; called every
     /// tick, and the only thing that can end a grab by time.
     Tick(u32),
@@ -114,6 +122,7 @@ pub struct GrabState {
     locked: bool,
     /// The address bar's field has the keyboard: keys are its own.
     typing: bool,
+    connected: bool,
     mode: HookMode,
     /// `--grab-timeout-secs` in ms: how long a grab may last from the moment
     /// it starts or is armed again. `None`: no limit.
@@ -141,6 +150,7 @@ impl GrabState {
             secure: false,
             locked: false,
             typing: false,
+            connected: false,
             mode: HookMode::Off,
             timeout_ms: timeout_secs.map(|s| s.saturating_mul(1000)),
             now_ms: 0,
@@ -155,14 +165,15 @@ impl GrabState {
     /// The flags the mode is made of, for the log.
     pub fn describe(&self) -> String {
         format!(
-            "follow={:?} focused={} hovered={} armed={} secure={} locked={} typing={}",
+            "follow={:?} focused={} hovered={} armed={} secure={} locked={} typing={} connected={}",
             self.follow,
             self.focused,
             self.hovered,
             self.armed,
             self.secure,
             self.locked,
-            self.typing
+            self.typing,
+            self.connected
         )
     }
 
@@ -201,6 +212,7 @@ impl GrabState {
             Event::Desktop(d) => self.secure = d == Desktop::Secure,
             Event::Session(s) => self.locked = s == Session::Locked,
             Event::Typing(t) => self.typing = t == Typing::Started,
+            Event::Connection(c) => self.connected = c == Connection::Connected,
         }
         let before = self.mode;
         self.mode = self.compute();
@@ -228,7 +240,7 @@ impl GrabState {
     }
 
     fn compute(&self) -> HookMode {
-        if self.secure || self.locked || self.typing {
+        if self.secure || self.locked || self.typing || !self.connected {
             return HookMode::Off;
         }
         let grab = match self.follow {
