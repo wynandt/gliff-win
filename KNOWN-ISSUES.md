@@ -17,19 +17,19 @@ settings*. All are off by default except *GPU decode*, which is on, and
   live Own screen tab a change applies at once with a Resize on the running
   session; a hidden tab takes it when next shown. *Show as*, *Sharp colour*
   and *GPU decode* still need a reconnect. See
-  [docs/settings.md](docs/settings.md#scale).
+  docs/settings.md.
 - **Sharp colour.** Without it the client asks for a 4:2:0 stream, so coloured
   text is a little soft. A server that encodes on the CPU still sends 4:2:0
   unless it runs with `--full-chroma`; see
-  [docs/settings.md](docs/settings.md#sharp-colour).
+  docs/settings.md.
 - **GPU decode** is on by default. Unticked, the client decodes H.264 on the
   CPU, and with *Sharp colour* it decodes two streams, so the decode work at
   least doubles. With it on, each picture is still copied back from the GPU and uploaded
-  again to draw; see [docs/settings.md](docs/settings.md#gpu-decode).
+  again to draw; see docs/settings.md.
 - **Send Win+L to this machine.** Without it Win+L locks Windows and
   `Ctrl+Alt+L` sends Super+L. With it on, Windows lock shortcuts are off while
   the window shows that tab and has the keyboard; see
-  [docs/settings.md](docs/settings.md#send-winl-to-this-machine).
+  docs/settings.md.
 
 ## Not built yet
 
@@ -38,13 +38,13 @@ settings*. All are off by default except *GPU decode*, which is on, and
 - **A settings window.** The six choices for one machine (Show as, Scale,
   Share clipboard, Sharp colour, GPU decode and Send Win+L) are in a tab's
   right-click menu. Everything else is a flag or a key in `config.toml`; see
-  [docs/settings.md](docs/settings.md).
+  docs/settings.md.
 - **A light theme.** The tab strip and the failure panel are always dark.
 - **Progress and Cancel for big pastes.** Progress is written to the log only.
 - **Virtual files on the clipboard** (zip contents from Explorer, mail
   attachments), and streaming a big file without a spool folder. HTML and rich
   text are built but not proven on real machines. See
-  [docs/clipboard.md](docs/clipboard.md#known-gaps).
+  docs/clipboard.md.
 - **Touch and pen input.**
 - **An installer.** Releases are a zip of the programs, with no installer.
   Releases from 0.2.1 on are code-signed.
@@ -59,7 +59,7 @@ settings*. All are off by default except *GPU decode*, which is on, and
 ## Not tested
 
 The client has run on one Windows machine. Not tried yet
-([details](docs/windows-quirks.md#not-tested-anywhere)):
+(details):
 
 - Windows 10, ARM, a Remote Desktop session.
 - Sleep and resume. With *Send Win+L to this machine* on, this includes
@@ -125,23 +125,23 @@ The client has run on one Windows machine. Not tried yet
   an error. If the picture looks wrong, untick *GPU decode* and reconnect.
 - **A fake right Shift with Num Lock on** has not been probed. Until it is, such
   a Shift is forwarded rather than dropped, so a real Shift is never lost; see
-  [docs/windows-quirks.md](docs/windows-quirks.md#keyboard).
+  docs/windows-quirks.md.
 - **A touchpad scroll reaches the remote as a wheel scroll on gliff-server
   before v0.5.0.** It scrolls smoothly, but Hyprland's wheel binds can fire
   during it and applications add no kinetic scrolling. gliff-server v0.5.0
   sends the axis source after the axis (upstream pull request #141), so the
   same client scroll is a finger scroll there. See
-  [docs/windows-quirks.md](docs/windows-quirks.md#pointer-and-dpi).
+  docs/windows-quirks.md.
 - **A click between the two halves of an AltGr press** carries a Ctrl; see
-  [docs/windows-quirks.md](docs/windows-quirks.md#known-limitations).
+  docs/windows-quirks.md.
 - **`--output auto` can pick a leftover private screen** left by a server that
   was killed. Name the display with `--output NAME`; see
-  [docs/settings.md](docs/settings.md#which-remote-screen-the-window-shows).
+  docs/settings.md.
 - **After the remote compositor reloads**, a private (headless) screen can
   stop updating until the client re-syncs it; see
-  [docs/windows-quirks.md](docs/windows-quirks.md#the-remote-compositor-reloads).
+  docs/windows-quirks.md.
 - **A spool folder of a client that crashed** stays until the next client
-  starts; see [docs/clipboard.md](docs/clipboard.md#known-gaps).
+  starts; see docs/clipboard.md.
 - **The release chord cannot be turned off.** `--release-chord none` is refused
   at start.
 

@@ -72,7 +72,7 @@ release, see [CONTRIBUTING.md](CONTRIBUTING.md#releasing).
   interval, and the 500 ms pause after the client window appeared is gone.
   ([#67](https://github.com/wynandt/gliff-win/issues/67))
 - Docs: added a guide for using an `ssh.exe` with post-quantum key exchange
-  ([docs/post-quantum-ssh.md](docs/post-quantum-ssh.md)), and warned in
+  (docs/post-quantum-ssh.md), and warned in
   `README.md` and `docs/settings.md` that unlocking a private (`--headless`
   or *Own screen*) screen also unlocks and can wake the remote machine's
   physical monitors (upstream pull request #146).

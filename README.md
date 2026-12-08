@@ -45,7 +45,7 @@ privately through the Security tab, see [SECURITY.md](SECURITY.md).
   vsync. *Sharp colour*, a choice per machine, asks for full-resolution
   colour (4:4:4), so coloured text stays crisp. *GPU decode*, another choice
   per machine, is on by default and falls back to the CPU (OpenH264) on its
-  own; untick it to decode on the CPU ([details](docs/settings.md#gpu-decode)). The strip's fullscreen button, the window menu or `F11` (while Windows has
+  own; untick it to decode on the CPU (details). The strip's fullscreen button, the window menu or `F11` (while Windows has
   the keyboard) toggles borderless fullscreen. The window leaves fullscreen when
   the shown tab stops reconnecting or is ended by the host, while a brief
   reconnect stays fullscreen.
@@ -75,7 +75,7 @@ privately through the Security tab, see [SECURITY.md](SECURITY.md).
   prompt. [docs/ssh-keys.md](docs/ssh-keys.md) has the commands. Windows 10
   has not been tried. The OpenSSH client that ships with Windows 11 does not
   offer a post-quantum key exchange. To use a newer `ssh.exe`, see
-  [docs/post-quantum-ssh.md](docs/post-quantum-ssh.md).
+  docs/post-quantum-ssh.md.
 - **Remote machine:** Hyprland with a running session, `sshd`, and
   `gliff-server` from [omacom/gliff](https://github.com/omacom/gliff),
   **v0.4.1 or later**. Earlier versions lack the Vulkan Video encoding fix
@@ -91,7 +91,7 @@ Download `gliff-win-vX.Y.Z-x86_64-pc-windows-msvc.zip` from the
 [Releases page](https://github.com/wynandt/gliff-win/releases), unzip it
 anywhere and run `gliff-windows.exe`. It needs no installer and no other
 files. The zip also holds `gwin-verify.exe` (the check program, see
-[docs/gwin-verify.md](docs/gwin-verify.md)), `LICENSE`, `NOTICE`, `README.md`
+docs/gwin-verify.md), `LICENSE`, `NOTICE`, `README.md`
 and `CHANGELOG.md`.
 
 To check the download, compare its hash with the line for it in the release's
@@ -157,7 +157,7 @@ gliff-windows.exe user@203.0.113.7 user@203.0.113.8
 A target is `user@host` or a name from your ssh config. It goes to `ssh.exe`
 unchanged after a check, so ssh config aliases work. A `host:port` and a
 `ssh://` URL are refused; ssh takes a port from its own configuration (see
-[settings](docs/settings.md#recent-hosts)). The first target is shown, the
+settings). The first target is shown, the
 others connect in the background. With no target, the client reopens the
 machines the last run left open.
 
@@ -317,7 +317,7 @@ Windows, the keypad can then arrive as arrow and navigation keys.
 
 All of these can be changed in `config.toml`, and all but the release chord can
 also be turned off; see
-[docs/settings.md](docs/settings.md). On a compact keyboard, `Home` is
+docs/settings.md. On a compact keyboard, `Home` is
 `Fn+Left`.
 
 **The client logs no keystrokes.** Its log and its statistics file never say
@@ -344,7 +344,7 @@ Windows clipboard stops at twice that plus 4096 bytes; PNG, JPEG, GIF, HTML
 and rich text stop at 32 MiB plus 4096 bytes. The server trusts the machine
 it is connected to and withholds nothing from the clipboard. Use
 `--no-clipboard` on a host you do not trust. Limits, formats and the file
-rules are in [docs/clipboard.md](docs/clipboard.md).
+rules are in docs/clipboard.md.
 
 ### Options
 
@@ -362,7 +362,7 @@ rules are in [docs/clipboard.md](docs/clipboard.md).
 | `--grab-timeout-secs <N>` | Let go of the keyboard after N seconds. Off by default. |
 | `--injected-keys <forward\|local>` | Keys that other programs inject (auto-type): send them (default) or keep them on Windows. |
 | `--forward-media-keys` | Send volume and media keys to the remote machine instead of keeping them on Windows. |
-| `--super-l <chord\|registry\|off>` | How Super+L gets through. Default `chord`: the client changes no Windows setting, Win+L locks Windows and `Ctrl+Alt+L` sends Super+L. `registry` turns *Send Win+L to this machine* on for every machine; `chord` and `off` turn it off for every machine. Without the flag, each tab's menu decides; read [Win+L and the lock setting](docs/windows-quirks.md#winl-and-the-lock-setting) first. |
+| `--super-l <chord\|registry\|off>` | How Super+L gets through. Default `chord`: the client changes no Windows setting, Win+L locks Windows and `Ctrl+Alt+L` sends Super+L. `registry` turns *Send Win+L to this machine* on for every machine; `chord` and `off` turn it off for every machine. Without the flag, each tab's menu decides; read Win+L and the lock setting first. |
 | `--super-l-chord <CHORD>` | The chord that sends Super+L. Default `ctrl+alt+l`. |
 | `--local-chords <LIST>` | Chords that stay on Windows while the keyboard is captured. Default `win+shift+s`; `none` keeps nothing. |
 | `--side-buttons <upstream\|linux-mouse>` | Which codes the two thumb buttons send. Default `upstream`. |
@@ -376,7 +376,7 @@ Most options can also be set in `config.toml` in the config folder
 `GLIFF_WINDOWS_CONFIG_DIR`). A flag beats the file, and the file beats the
 default. `--print-settings` shows the result and where each value came from.
 The keys, the defaults and the chord rules are in
-[docs/settings.md](docs/settings.md).
+docs/settings.md.
 
 **Connection choices for one machine.** Right-click a tab and open
 *Connection settings* to choose, for that machine only, *Show as* (mirror the
@@ -394,7 +394,7 @@ offered when Show as, Sharp colour or GPU decode differs from the live
 session, and it reconnects that tab in one click. A flag (`--headless`,
 `--output`, `--no-clipboard`, `--super-l`) applies to every machine and beats the menu: the
 menu then shows the choice greyed, with the reason. There is no settings window
-yet. See [docs/settings.md](docs/settings.md#connection-choices-for-one-machine).
+yet. See docs/settings.md.
 
 With *Own screen*, the remote screen is sized to the window in physical pixels
 and uses the machine's *Scale* choice (`Auto` follows the Windows display
@@ -403,14 +403,14 @@ tab sends that scale on the running session at once. Hyprland may round the
 scale, and the output size so the scale divides it. Changing the scale in the
 remote desktop's own display settings is not supported and blanks the picture
 for 10 seconds or more
-([details](docs/settings.md#scale)).
+(details).
 
 ## Not in 0.6
 
 - **System tray.** The window is the only place the client lives. A tray
   needs its own design for what closing the window means.
 - **Settings window.** Settings live in `config.toml` and flags. A window that
-  edits them is designed ([docs/settings.md](docs/settings.md)), not built.
+  edits them is designed (docs/settings.md), not built.
 - **A theme choice.** The strip and panel use one fixed dark palette. There
   is no light theme and no following the Windows setting yet. Dark mode
   that follows Windows is planned. See [What's missing](#whats-missing).
@@ -435,13 +435,13 @@ means no document in this repository plans it.
    machine whose *Sharp colour* choice is on; otherwise it asks for 4:2:0,
    which smears coloured text a little. A server that encodes on the CPU sends
    4:2:0 unless it runs with `--full-chroma`
-   ([details](docs/settings.md#sharp-colour)).
+   (details).
 3. **GPU decoded pictures are copied back before drawing.** The Linux client
    chooses with `--video cpu|gpu`. gliff-win decodes on the GPU by default,
    per machine, and falls back to the CPU (OpenH264) on its own; each decoded
    picture is copied back from the GPU before it is drawn. If the picture
    glitches, untick *GPU decode* for that machine and reconnect
-   ([details](docs/settings.md#gpu-decode)).
+   (details).
 4. **System tray and start with Windows.** Not in the Linux client 0.5.0
    either. Here the tray is designed, not built. Planned for a
    later release.
@@ -509,7 +509,7 @@ than 4096 pixels (upstream lists the last two as not built).
   `keyboard hook silent` says when the keyboard hook was lost and put back,
   and whether the key that showed it was a Win, Ctrl, Alt or Shift key (any
   other key is just "another key"); see
-  [docs/windows-quirks.md](docs/windows-quirks.md). Each time the hook is put
+  docs/windows-quirks.md. Each time the hook is put
   back, the client tells the remote machine that every Win, Ctrl, Alt and
   Shift key you are not holding is up, including one it still counted as
   down, so the remote machine does not keep a modifier down either.
@@ -525,13 +525,13 @@ than 4096 pixels (upstream lists the last two as not built).
   so each time the client keeps a Win key's Up for the remote machine it also
   gives Windows an Up for that key; otherwise a plain key could act as a Win
   shortcut after the keyboard comes back. See
-  [docs/windows-quirks.md](docs/windows-quirks.md#winl-and-the-lock-setting).
+  docs/windows-quirks.md.
 - **A paste does not arrive.** The log records each offer, request and
-  transfer with its serial; see [docs/clipboard.md](docs/clipboard.md).
+  transfer with its serial; see docs/clipboard.md.
 - **The screen stops answering after the remote compositor reloads.** The
   client asks the server for its output again after 3 s, and the title reads
   "re-syncing the display"
-  ([docs/windows-quirks.md](docs/windows-quirks.md#the-remote-compositor-reloads)).
+  (docs/windows-quirks.md).
 
 ## Verification
 
@@ -546,28 +546,28 @@ What is proven, and where. Numbers are from this repository's records.
 - **Held keys:** `formal/held-keys/run` model-checks that keys the client
   sends to the remote machine are released again, and that Windows is not
   left holding a key the user has let go of. It is part of `scripts/check`
-  and of CI. See [formal/held-keys](formal/held-keys/README.md).
+  and of CI. See formal/held-keys.
 - **Pictures of the UI:** `gwin-verify strip-shot` draws the tab strip's scenes
   at 100, 125, 150 and 200%, 104 pictures, and judges each (no overlap, dot size, the
   Failed dot's red, names whole). `gwin-verify panel-shot` draws the failure
   panel for each of the thirteen failures at the same four scales, 52 pictures,
   and judges them. Neither opens a window or touches input. See
-  [docs/gwin-verify.md](docs/gwin-verify.md).
+  docs/gwin-verify.md.
 - **Hardware gates** on a real Windows 11 machine against a real
   `gliff-server`:
   - Keys and pointer (an earlier build): 40 of 40 key checks, 20 of 20 pointer clicks at 200%,
     9 of 9 Super+L lock steps, 8 of 8 manual chords. See
-    [docs/windows-quirks.md](docs/windows-quirks.md#tested-where).
+    docs/windows-quirks.md.
   - Clipboard: `gwin-verify clipboard` passed for text, images and files.
     HTML and rich text have no case yet. See
-    [docs/clipboard.md](docs/clipboard.md#hardware-gate).
+    docs/clipboard.md.
 - **Not yet shown on real machines:** the tab strip, address bar and failure
   panel are verified by tests and the pictures above, and by daily use, but
   have no recorded hardware gate of their own. The lists of what is not
   tested are in
-  [docs/windows-quirks.md](docs/windows-quirks.md#not-tested-anywhere).
+  docs/windows-quirks.md.
 - **Feature map:**
-  [.cursor/skills/verify-gliff-win/features](.cursor/skills/verify-gliff-win/features/README.md)
+  .cursor/skills/verify-gliff-win/features
   lists each user-facing feature and the check that exercises it. Native
   journeys that have not been run are marked unexecuted there.
 
@@ -580,22 +580,22 @@ scripts/check --host-only  # the same without the Windows steps
 
 ## More
 
-- [docs/architecture.md](docs/architecture.md): crates, threads, data flow, and
+- docs/architecture.md: crates, threads, data flow, and
   how it differs from upstream Gliff.
-- [docs/state-machines.md](docs/state-machines.md): lifecycle states, transitions,
+- docs/state-machines.md: lifecycle states, transitions,
   ownership, and coupling in the client and verification tools.
-- [docs/windows-quirks.md](docs/windows-quirks.md): what Windows does that the
+- docs/windows-quirks.md: what Windows does that the
   client works around, and where each thing was tested.
-- [docs/clipboard.md](docs/clipboard.md): what copies, how, and the limits.
+- docs/clipboard.md: what copies, how, and the limits.
 - [docs/ssh-keys.md](docs/ssh-keys.md): the commands to set up ssh keys, and
   what each connect error means.
-- [docs/post-quantum-ssh.md](docs/post-quantum-ssh.md): how to use an `ssh.exe`
+- docs/post-quantum-ssh.md: how to use an `ssh.exe`
   that offers a post-quantum key exchange.
-- [docs/settings.md](docs/settings.md): the settings file, its keys, and the
+- docs/settings.md: the settings file, its keys, and the
   recent hosts list.
-- [docs/development.md](docs/development.md): the test suite and `gwin-verify`.
-- [docs/gwin-verify.md](docs/gwin-verify.md): what each check proves.
-- [The verification map](.cursor/skills/verify-gliff-win/features/README.md):
+- docs/development.md: the test suite and `gwin-verify`.
+- docs/gwin-verify.md: what each check proves.
+- The verification map:
   user-facing features and the checks that exercise them.
 - [KNOWN-ISSUES.md](KNOWN-ISSUES.md): what is off by default, not built, not
   tested, or still open.
