@@ -7,14 +7,25 @@ release, see [CONTRIBUTING.md](CONTRIBUTING.md#releasing).
 
 ## [Unreleased]
 
+## [0.6.0]
+
+- The upstream Gliff crates (`gliff-proto`, `gliff-transport`, `gliff-sw`)
+  are pinned to tag v0.5.0
+  (`64fd0fec49f22a6effcedcc799ad7420045c8506`). The client still speaks
+  protocol version 1. On gliff-server v0.5.0 a touchpad scroll is a finger
+  scroll (upstream pull request #141), and a refused clipboard read before any
+  bytes ends as cancelled instead of a failed paste (upstream pull request
+  #118). On a server before v0.5.0, both keep their earlier behaviour.
 - On a server that lists `lock-state` (gliff-server 0.5.0 and later), Caps
   Lock and Num Lock follow the Windows keys. The client sends that state
   when the session starts, when the window gains the keyboard, when the tab
   is shown, and when either lock changes, including a change made while the
   window was in the background. The lock keys stay on Windows, so the remote
   is set to the Windows state and is not toggled a second time by the key.
-  On an older server the client still forwards those keys and does not send
-  the state. (Addresses [#53](https://github.com/wynandt/gliff-win/issues/53))
+  Windows' extended Num Lock key (`VK_NUMLOCK`, `E0 45`) is now recognized as
+  `Evdev::NUM_LOCK` rather than `KEY_SHOP`, and each `ClientMsg::Locks` send
+  is logged. On an older server the client still forwards those keys and does
+  not send the state. (Addresses [#53](https://github.com/wynandt/gliff-win/issues/53))
 - When the host ends the session on purpose, gliff-server v0.5.0 sends
   error 257 (`ERROR_ENDED_BY_HOST`). The tab stops. The window title says
   "Disconnected by the host. Click the tab to reconnect." The client does
@@ -22,16 +33,18 @@ release, see [CONTRIBUTING.md](CONTRIBUTING.md#releasing).
   and choose Reconnect, to start it again. Any other server error is still
   tried again, as before. The session line in the client log names this
   end as the host ending the session. (Addresses [#19](https://github.com/wynandt/gliff-win/issues/19))
-- The upstream Gliff crates (`gliff-proto`, `gliff-transport`, `gliff-sw`)
-  are pinned to tag v0.5.0
-  (`64fd0fec49f22a6effcedcc799ad7420045c8506`). The client still speaks
-  protocol version 1. It advertises `lock-state` and sends the Windows Caps
-  Lock and Num Lock state to a server that lists that feature. A session
-  the host ends on purpose is final. Outgoing clipboard offers carry
-  `seen_server`, so gliff-server v0.5.0 keeps the remote machine's selection
-  when copies cross (upstream pull request #161). On gliff-server v0.5.0 a
-  touchpad scroll is a finger scroll (upstream pull request #141). On a
-  server before that, the same scroll still arrives as a wheel.
+- The window leaves borderless fullscreen when the shown tab stops
+  reconnecting (retries exhausted, incompatible server, non-retryable ssh
+  failure, or ended by the host), so the tab strip and status become visible.
+  A brief reconnect or a hidden tab giving up stays fullscreen (upstream pull
+  request #100).
+- The keyboard hook and *Send Win+L to this machine* lock setting stay off
+  unless the shown tab is connected (`Status::Streaming`). Disconnected,
+  connecting, reconnecting, stopped, and host-ended tabs leave system
+  shortcuts to Windows (upstream pull request #142).
+- Outgoing clipboard offers carry `seen_server`, the latest server selection
+  the client has handled, so gliff-server v0.5.0 keeps the remote machine's
+  selection when copies cross (upstream pull request #161).
 - When the client exits while the remote pointer shape is showing, it now
   puts the system arrow back before it frees that shape. Before, it freed
   the cursor Windows was still using, which Windows leaves undefined.
@@ -58,6 +71,11 @@ release, see [CONTRIBUTING.md](CONTRIBUTING.md#releasing).
   judged from the older copy of the file. The wait now follows the client's
   interval, and the 500 ms pause after the client window appeared is gone.
   ([#67](https://github.com/wynandt/gliff-win/issues/67))
+- Docs: added a guide for using an `ssh.exe` with post-quantum key exchange
+  ([docs/post-quantum-ssh.md](docs/post-quantum-ssh.md)), and warned in
+  `README.md` and `docs/settings.md` that unlocking a private (`--headless`
+  or *Own screen*) screen also unlocks and can wake the remote machine's
+  physical monitors (upstream pull request #146).
 
 ## [0.5.0]
 

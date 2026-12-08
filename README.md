@@ -5,8 +5,8 @@ desktop for Hyprland. gliff-win shows the Hyprland session of another machine
 in a normal, resizable Windows window, with one tab for each machine. All it
 needs between the two machines is ssh: no open ports, no accounts, no relay.
 
-This is version 0.5. It works and is used daily, and has been tried on one
-set of hardware. See [Not in 0.5](#not-in-05) and
+This is version 0.6. It works and is used daily, and has been tried on one
+set of hardware. See [Not in 0.6](#not-in-06) and
 [Verification](#verification).
 
 ## Status and contributing
@@ -405,7 +405,7 @@ remote desktop's own display settings is not supported and blanks the picture
 for 10 seconds or more
 ([details](docs/settings.md#scale)).
 
-## Not in 0.5
+## Not in 0.6
 
 - **System tray.** The window is the only place the client lives. A tray
   needs its own design for what closing the window means.
@@ -424,11 +424,11 @@ for 10 seconds or more
 
 ## What's missing
 
-Gaps against the Linux Gliff client (0.4.1), most noticeable first. "Not planned yet"
+Gaps against the Linux Gliff client (0.5.0), most noticeable first. "Not planned yet"
 means no document in this repository plans it.
 
 1. **Sound.** gliff-win plays no audio and sends no microphone. The Linux
-   Gliff 0.4.1 has none either, so this is a gap in the protocol, not only in
+   Gliff 0.5.0 has none either, so this is a gap in the protocol, not only in
    this client. Not planned yet.
 2. **Sharp coloured text is off by default.** The Linux client asks for
    full-resolution colour (4:4:4) by default. gliff-win asks for it only for a
@@ -442,7 +442,7 @@ means no document in this repository plans it.
    picture is copied back from the GPU before it is drawn. If the picture
    glitches, untick *GPU decode* for that machine and reconnect
    ([details](docs/settings.md#gpu-decode)).
-4. **System tray and start with Windows.** Not in the Linux client 0.4.1
+4. **System tray and start with Windows.** Not in the Linux client 0.5.0
    either. Here the tray is designed, not built. Planned for a
    later release.
 5. **A settings window.** The six connection choices for one machine, "Show
@@ -455,7 +455,7 @@ means no document in this repository plans it.
    offered for a Scale-only change). Show as, Sharp colour and GPU decode
    apply the next time the tab connects.
    Everything else is flags and `config.toml`; there is no window that edits
-   them. The Linux client 0.4.1 has no settings window either, but its open
+   them. The Linux client 0.5.0 has no settings window either, but its open
    pull request [omacom/gliff#98](https://github.com/omacom/gliff/pull/98) adds
    one, and the design here follows it. Planned for a later release.
 6. **Light and dark theme.** The strip and panel use a fixed dark palette. The
