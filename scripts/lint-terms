@@ -38,6 +38,7 @@ patterns_of() {
   local file pattern
   for file in "$@"; do
     while IFS= read -r pattern || [[ -n "$pattern" ]]; do
+      pattern="${pattern%$'\r'}"
       [[ -z "$pattern" || "$pattern" == \#* ]] && continue
       printf '%s\n' "$pattern"
     done < "$file"

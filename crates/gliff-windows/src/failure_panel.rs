@@ -337,9 +337,6 @@ pub fn layout(
     }
 }
 
-/// The picture area behind the panel: black in both themes.
-const BACKDROP: Rgb = Rgb(0, 0, 0);
-
 /// What the panel looks like, `hover` being what the pointer is on.
 pub fn ops(l: &Layout, pal: &Palette, hover: Option<Action>) -> Vec<Op> {
     let m = &l.metrics;
@@ -351,7 +348,7 @@ pub fn ops(l: &Layout, pal: &Palette, hover: Option<Action>) -> Vec<Op> {
             bottom: l.height,
         },
         radius: 0,
-        fill: BACKDROP,
+        fill: pal.panel_backdrop,
     }];
     for line in &l.lines {
         let title = line.kind == Kind::Title;

@@ -247,7 +247,8 @@ fn a_hovered_button_is_lighter() {
 }
 
 fn hex(c: crate::palette::Rgb) -> String {
-    format!("#{:02x}{:02x}{:02x}", c.0, c.1, c.2)
+    let (r, g, b) = c.channels();
+    format!("#{r:02x}{g:02x}{b:02x}")
 }
 
 fn render(ops: &[Op]) -> String {

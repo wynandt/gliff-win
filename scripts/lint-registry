@@ -40,6 +40,7 @@ API = (
     r"Query|Enumerate|Notify)[A-Za-z]*Key"
     r"|(?:Nt|Zw)DeleteValueKey|(?:Nt|Zw)SetValueKey|(?:Nt|Zw)QueryValueKey"
     r"|(?:Nt|Zw)EnumerateValueKey"
+    r"|SPIF_UPDATEINIFILE|CDS_UPDATEREGISTRY"
     r"|winreg"
 )
 CODE = re.compile(r"(?<![A-Za-z0-9_])(?:" + API + r")(?![A-Za-z0-9_])", re.I)
@@ -302,6 +303,8 @@ SELF_TEST_BAD = {
     "bad_after_raw_byte": 'let a = br#"x"#; RegDeleteKeyW(a);',
     "bad_after_raw_c": 'let a = cr"x"; RegDeleteKeyW(a);',
     "bad_after_char": "let q = '\"'; RegDeleteKeyW(q);",
+    "bad_spif": "SystemParametersInfoW(a, 0, None, SPIF_UPDATEINIFILE);",
+    "bad_cds": "ChangeDisplaySettingsExW(None, None, None, CDS_UPDATEREGISTRY, None);",
 }
 SELF_TEST_OK = {
     "lockreg": "use windows::Win32::System::Registry::HKEY;",
@@ -370,8 +373,8 @@ def self_test():
 def deleted_file_failures():
     """A tracked file removed from the work tree must not stop the scan."""
     here = os.getcwd()
-    try:
-        with tempfile.TemporaryDirectory() as tmp:
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
             os.chdir(tmp)
             env = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
             for args in (["init", "-q"], ["add", "-A"]):
@@ -386,8 +389,8 @@ def deleted_file_failures():
             if files != ["kept.rs"]:
                 return [f"a deleted tracked file was listed: {files}"]
             return []
-    finally:
-        os.chdir(here)
+        finally:
+            os.chdir(here)
 
 
 def git_files(*patterns):

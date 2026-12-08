@@ -233,7 +233,7 @@ impl Surface {
             width,
             height,
         };
-        let value = u32::from(fill.0) << 16 | u32::from(fill.1) << 8 | u32::from(fill.2);
+        let value = fill.xrgb();
         surface.pixels_mut().fill(value);
         Some(surface)
     }

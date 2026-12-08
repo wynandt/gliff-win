@@ -1,21 +1,75 @@
 use std::fs;
 use std::path::Path;
 
-const PURE: [&str; 5] = [
-    "config.rs",
-    "settings.rs",
-    "history.rs",
-    "startup.rs",
-    "test_dir.rs",
+const WINDOWS_MIXED: [&str; 6] = [
+    "clip_files",
+    "connect",
+    "end_log",
+    "modifiers",
+    "process_tree",
+    "single_instance",
 ];
 
-fn sources_of(name: &str) -> Vec<(String, String)> {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let stem = name.trim_end_matches(".rs");
-    let mut files = vec![src.join(name)];
-    if let Ok(entries) = fs::read_dir(src.join(stem)) {
-        files.extend(entries.map(|e| e.expect("entry").path()));
+fn pure_modules_from_lib() -> Vec<String> {
+    let lib_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src")
+        .join("lib.rs");
+    let text = fs::read_to_string(&lib_path).expect("lib.rs");
+    let mut modules = Vec::new();
+    let mut cfg_windows = false;
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with("//") {
+            continue;
+        }
+        if line.starts_with("#[cfg(windows)]") {
+            cfg_windows = true;
+            continue;
+        }
+        if line.starts_with("#[") {
+            continue;
+        }
+        if let Some(rest) = line
+            .strip_prefix("pub mod ")
+            .or_else(|| line.strip_prefix("mod "))
+            && let Some(name) = rest.strip_suffix(';')
+        {
+            if !cfg_windows && !WINDOWS_MIXED.contains(&name) {
+                modules.push(name.to_owned());
+            }
+            cfg_windows = false;
+        }
     }
+    modules
+}
+
+fn collect_rs_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries {
+        let path = entry.expect("entry").path();
+        if path.is_dir() {
+            collect_rs_files(&path, out);
+        } else if path.extension().and_then(|e| e.to_str()) == Some("rs")
+            && path.file_name().and_then(|n| n.to_str()) != Some("tests.rs")
+            && !path
+                .components()
+                .any(|c| c.as_os_str().to_str() == Some("tests"))
+        {
+            out.push(path);
+        }
+    }
+}
+
+fn sources_of(stem: &str) -> Vec<(String, String)> {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    let single = src.join(format!("{stem}.rs"));
+    if single.is_file() {
+        files.push(single);
+    }
+    collect_rs_files(&src.join(stem), &mut files);
     files
         .into_iter()
         .map(|path| {
@@ -205,14 +259,20 @@ fn is_member(chars: &[char], before: usize) -> bool {
 
 #[test]
 fn the_pure_modules_do_not_use_the_windows_crate() {
-    for name in PURE {
-        let files = sources_of(name);
+    let modules = pure_modules_from_lib();
+    assert!(
+        modules.len() >= 45,
+        "expected at least 45 pure modules in lib.rs, found {}",
+        modules.len()
+    );
+    for name in modules {
+        let files = sources_of(&name);
         assert!(!files.is_empty(), "{name} was not found");
         for (path, text) in files {
             let uses = windows_uses(&code_only(&text));
             assert!(
                 uses.is_empty(),
-                "{path}:{uses:?}: the pure modules do not use the windows crate"
+                "{path}:{uses:?}: pure module `{name}` must not use the windows crate"
             );
         }
     }

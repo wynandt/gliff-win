@@ -438,6 +438,24 @@ pub enum Final {
     Failed,
 }
 
+/// Which clipboard component failed to start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StartComponent {
+    Hub,
+    Windows,
+    Engine,
+}
+
+impl StartComponent {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Hub => "hub",
+            Self::Windows => "windows",
+            Self::Engine => "engine",
+        }
+    }
+}
+
 /// Fixed one-off notices.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Notice {
@@ -530,6 +548,13 @@ pub enum Event {
     TransferFinal { transfer: u32, state: Final },
     /// A fixed notice.
     Notice(Notice),
+    /// Clipboard sharing is turned off by settings.
+    Disabled,
+    /// A clipboard component failed to start, with the kind of error and nothing else.
+    StartFailed {
+        component: StartComponent,
+        kind: ErrorKind,
+    },
     /// A spool entry could not be removed, with the kind of error.
     SpoolNotRemoved { kind: ErrorKind },
 }
@@ -696,6 +721,14 @@ impl Display for Event {
                 Notice::FilesNotRenderedAtExit => "promised files are not rendered at exit",
                 Notice::PasteNotConverted => "a pasted body could not be converted",
             }),
+            Self::Disabled => f.write_str("off setting=share_clipboard"),
+            Self::StartFailed { component, kind } => {
+                write!(
+                    f,
+                    "not started component={} cause=io_{kind:?}",
+                    component.name()
+                )
+            }
             Self::SpoolNotRemoved { kind } => {
                 write!(f, "spool entry not removed io_{kind:?}")
             }
