@@ -5,12 +5,69 @@
 //! [`YuvFrame::to_bgra`] is upstream's CPU conversion,
 //! kept as the oracle for the shader and for check PNGs, never for display.
 
+use std::any::Any;
+use std::fmt::Debug;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::Weak;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use gliff_sw::BgraFrame;
+
+/// An opaque GPU-resident picture owned by the platform video backend.
+pub trait GpuSurface: Send + Sync + Debug {
+    fn as_any(&self) -> &dyn Any;
+}
+
+/// An opaque shared GPU device handle owned by the platform presenter.
+pub trait GpuDevice: Send + Sync + Debug {
+    fn as_any(&self) -> &dyn Any;
+}
+
+/// Shared handle to the presenter's current GPU device, updated whenever the
+/// presenter recreates its device so live sessions can rebind without falling
+/// back to the CPU.
+#[derive(Debug, Clone)]
+pub struct GpuDeviceSlot {
+    inner: Arc<GpuDeviceSlotInner>,
+}
+
+#[derive(Debug)]
+struct GpuDeviceSlotInner {
+    generation: AtomicU64,
+    device: Mutex<Option<Arc<dyn GpuDevice>>>,
+}
+
+impl GpuDeviceSlot {
+    pub fn new(device: Option<Arc<dyn GpuDevice>>) -> Self {
+        Self {
+            inner: Arc::new(GpuDeviceSlotInner {
+                generation: AtomicU64::new(1),
+                device: Mutex::new(device),
+            }),
+        }
+    }
+
+    /// Replaces the stored device and advances the generation counter.
+    pub fn set(&self, device: Option<Arc<dyn GpuDevice>>) {
+        *crate::sync::lock(&self.inner.device) = device;
+        self.inner.generation.fetch_add(1, Ordering::Release);
+    }
+
+    /// Current generation; cheap relaxed/acquire check on the decode hot path.
+    pub fn generation(&self) -> u64 {
+        self.inner.generation.load(Ordering::Acquire)
+    }
+
+    /// Returns the current generation and a clone of the stored device.
+    pub fn snapshot(&self) -> (u64, Option<Arc<dyn GpuDevice>>) {
+        let dev = crate::sync::lock(&self.inner.device).clone();
+        let generation = self.inner.generation.load(Ordering::Acquire);
+        (generation, dev)
+    }
+}
 
 /// Recycles plane buffers so a 3840x2400 picture does not fault in 13.8 MB
 /// of fresh pages each time. Holds at most `keep` idle buffers; a buffer
@@ -133,8 +190,9 @@ impl Sampling {
 }
 
 /// One decoded picture with tight planes (rows without padding): Y is
-/// `width * height` bytes, U and V are as [`Sampling::chroma_size`] says.
-/// Even size only.
+/// `width * height` bytes, U and V are as [`Sampling::chroma_size`] says, or a
+/// GPU-resident [`GpuSurface`] when decoded directly onto the presenter's
+/// device. Even size only.
 #[derive(Debug)]
 pub struct YuvFrame {
     width: u32,
@@ -143,6 +201,7 @@ pub struct YuvFrame {
     y: PooledBuf,
     u: PooledBuf,
     v: PooledBuf,
+    gpu: Option<Arc<dyn GpuSurface>>,
     /// When the decoder released it; present latency is measured from here.
     decoded_at: Instant,
 }
@@ -190,8 +249,36 @@ impl YuvFrame {
             y,
             u,
             v,
+            gpu: None,
             decoded_at,
         })
+    }
+
+    /// A picture held directly on the GPU, avoiding CPU readback and upload.
+    pub fn from_gpu(
+        sampling: Sampling,
+        (width, height): (u32, u32),
+        surface: Arc<dyn GpuSurface>,
+        decoded_at: Instant,
+    ) -> Result<Self, FrameError> {
+        if width == 0 || height == 0 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
+            return Err(FrameError::Size(width, height));
+        }
+        Ok(Self {
+            width,
+            height,
+            sampling,
+            y: PooledBuf::detached(Vec::new()),
+            u: PooledBuf::detached(Vec::new()),
+            v: PooledBuf::detached(Vec::new()),
+            gpu: Some(surface),
+            decoded_at,
+        })
+    }
+
+    /// The GPU-resident surface when this picture bypassed CPU readback.
+    pub fn gpu_surface(&self) -> Option<&dyn GpuSurface> {
+        self.gpu.as_deref()
     }
 
     /// A frame of one flat colour, for tests and fakes.
@@ -277,9 +364,13 @@ impl PartialEq for YuvFrame {
 
 #[cfg(test)]
 mod tests {
+    use std::any::Any;
+    use std::sync::Arc;
     use std::time::Instant;
 
     use super::FrameError;
+    use super::GpuDevice;
+    use super::GpuDeviceSlot;
     use super::PooledBuf;
     use super::YuvFrame;
     use super::YuvPool;
@@ -352,5 +443,38 @@ mod tests {
             }
             assert_eq!(px[3], 255, "opaque");
         }
+    }
+
+    #[test]
+    fn gpu_device_slot_bumps_generation_on_replace() {
+        #[derive(Debug)]
+        struct Dummy(u32);
+        impl GpuDevice for Dummy {
+            fn as_any(&self) -> &dyn Any {
+                self
+            }
+        }
+        let slot = GpuDeviceSlot::new(Some(Arc::new(Dummy(1))));
+        let (g1, d1) = slot.snapshot();
+        assert_eq!(g1, slot.generation());
+        assert_eq!(
+            d1.as_ref()
+                .and_then(|d| d.as_any().downcast_ref::<Dummy>())
+                .map(|d| d.0),
+            Some(1)
+        );
+        slot.set(Some(Arc::new(Dummy(2))));
+        let (g2, d2) = slot.snapshot();
+        assert!(g2 > g1);
+        assert_eq!(
+            d2.as_ref()
+                .and_then(|d| d.as_any().downcast_ref::<Dummy>())
+                .map(|d| d.0),
+            Some(2)
+        );
+        slot.set(None);
+        let (g3, d3) = slot.snapshot();
+        assert!(g3 > g2);
+        assert!(d3.is_none());
     }
 }

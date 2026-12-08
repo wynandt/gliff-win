@@ -59,3 +59,57 @@ fn every_triple_is_within_one_code_of_gliff_sw() {
     assert_eq!(same + one, total, "every channel within one code");
     println!("{same} channels equal, {one} off by one, of {total}");
 }
+
+#[test]
+fn dual_nv12_shader_indexing_matches_cpu_recombine_with_padded_height() {
+    let (w, h) = (12usize, 10usize);
+    let pitch = 16usize;
+    let coded_h = 16usize;
+    let mut main_y = vec![0u8; pitch * coded_h];
+    let mut main_uv = vec![0u8; pitch * (coded_h / 2)];
+    let mut aux_y = vec![0u8; pitch * coded_h];
+    let mut aux_uv = vec![0u8; pitch * (coded_h / 2)];
+    for row in 0..coded_h {
+        for col in 0..pitch {
+            main_y[row * pitch + col] = ((row * 17 + col * 3 + 16) % 219 + 16) as u8;
+            aux_y[row * pitch + col] = ((row * 13 + col * 5 + 32) % 219 + 16) as u8;
+        }
+    }
+    for row in 0..coded_h / 2 {
+        for col in 0..pitch / 2 {
+            let off = row * pitch + col * 2;
+            main_uv[off] = ((row * 11 + col * 7 + 40) % 224 + 16) as u8;
+            main_uv[off + 1] = ((row * 19 + col * 9 + 60) % 224 + 16) as u8;
+            aux_uv[off] = ((row * 23 + col * 11 + 80) % 224 + 16) as u8;
+            aux_uv[off + 1] = ((row * 29 + col * 13 + 100) % 224 + 16) as u8;
+        }
+    }
+    let split = |uv: &[u8]| -> (Vec<u8>, Vec<u8>) {
+        let mut u = Vec::with_capacity((w / 2) * (h / 2));
+        let mut v = Vec::with_capacity((w / 2) * (h / 2));
+        for row in 0..h / 2 {
+            for col in 0..w / 2 {
+                u.push(uv[row * pitch + col * 2]);
+                v.push(uv[row * pitch + col * 2 + 1]);
+            }
+        }
+        (u, v)
+    };
+    let (mu, mv) = split(&main_uv);
+    let (au, av) = split(&aux_uv);
+    let pool = crate::yuv::YuvPool::new(4);
+    let main_planes =
+        crate::decode::Planes::from_slices((w, h), &main_y, &mu, &mv, (pitch, w / 2, w / 2));
+    let aux_planes =
+        crate::decode::Planes::from_slices((w, h), &aux_y, &au, &av, (pitch, w / 2, w / 2));
+    let cpu = crate::decode::recombine(&pool, &main_planes, &aux_planes).expect("recombine");
+    for y in 0..h {
+        for x in 0..w {
+            let idx = y * w + x;
+            let got = super::dual_nv12_sample(&main_y, &main_uv, &aux_y, &aux_uv, pitch, h, x, y);
+            let want = (cpu.y()[idx], cpu.u()[idx], cpu.v()[idx]);
+            assert_eq!(got, want, "mismatch at ({x}, {y})");
+            assert_eq!(ps_yuv(got.0, got.1, got.2), ps_yuv(want.0, want.1, want.2));
+        }
+    }
+}

@@ -100,8 +100,29 @@ pub fn nal_units(au: &[u8]) -> Vec<&[u8]> {
     units
 }
 
+/// Fast zero-allocation check for whether an Annex B access unit contains
+/// any SPS NAL unit (type 7).
+pub fn has_sps(au: &[u8]) -> bool {
+    let mut i = 0;
+    let len = au.len();
+    while i + 3 < len {
+        if au[i] == 0 && au[i + 1] == 0 && au[i + 2] == 1 {
+            if au[i + 3] & 0x1f == 7 {
+                return true;
+            }
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+    false
+}
+
 /// The first SPS in an access unit, parsed; `None` when it has no SPS.
 pub fn find_sps(au: &[u8]) -> Option<Result<SpsInfo, SpsError>> {
+    if !has_sps(au) {
+        return None;
+    }
     nal_units(au)
         .into_iter()
         .find(|nal| nal.first().is_some_and(|h| h & 0x1f == 7))
@@ -122,6 +143,9 @@ pub fn parse_sps(nal: &[u8]) -> Result<SpsInfo, SpsError> {
 /// and the Windows decoder then holds pictures until its whole picture
 /// buffer is full. An SPS that has a VUI is left alone.
 pub fn without_reorder_delay(au: &[u8]) -> Option<Vec<u8>> {
+    if !has_sps(au) {
+        return None;
+    }
     let nals = nal_units(au);
     let rewritten: Vec<Option<Vec<u8>>> = nals.iter().map(|nal| restrict_sps(nal)).collect();
     if rewritten.iter().all(Option::is_none) {

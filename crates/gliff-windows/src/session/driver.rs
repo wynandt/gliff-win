@@ -39,9 +39,11 @@ use crate::clip_link::Port;
 use crate::connect::SshFailure;
 use crate::connect::from_spawn_error;
 use crate::connect::log_line;
+use crate::decode::DecodeError;
 use crate::decode::DecoderKind;
 use crate::decode::VideoDecoder;
 use crate::frame_slot::FrameSlot;
+use crate::h264;
 use crate::input::InputOptions;
 use crate::keymap::Press;
 use crate::link::Inbound;
@@ -51,6 +53,8 @@ use crate::process_tree::ProcessTree;
 use crate::ssh::SshSpec;
 use crate::ssh::diagnose;
 use crate::ssh::spawn;
+use crate::yuv::GpuDeviceSlot;
+use crate::yuv::YuvFrame;
 
 /// With a held frame and no input for this long, flush the decoder (as
 /// upstream's `IDLE_DRAIN`, net.rs).
@@ -226,6 +230,17 @@ pub fn start_with_clipboard(
     waker: Arc<dyn Waker>,
     clipboard: Option<Port>,
 ) -> std::io::Result<SessionHandle> {
+    start_with_gpu(opts, waker, clipboard, None)
+}
+
+/// [`start_with_clipboard`], optionally sharing the presenter's GPU device slot
+/// so decoded frames stay on VRAM and live sessions rebind on device reset.
+pub fn start_with_gpu(
+    opts: Options,
+    waker: Arc<dyn Waker>,
+    clipboard: Option<Port>,
+    gpu_slot: Option<GpuDeviceSlot>,
+) -> std::io::Result<SessionHandle> {
     let (cmds, cmd_rx) = mpsc::unbounded_channel();
     let (event_tx, events) = std::sync::mpsc::channel();
     let slot = Arc::new(FrameSlot::default());
@@ -247,7 +262,7 @@ pub fn start_with_clipboard(
                     .build();
                 match runtime {
                     Ok(runtime) => {
-                        let mut end = runtime.block_on(run(opts, cmd_rx, out, clipboard));
+                        let mut end = runtime.block_on(run(opts, cmd_rx, out, clipboard, gpu_slot));
                         end.errors.extend(close_runtime(runtime));
                         end
                     }
@@ -328,23 +343,249 @@ const INBOUND_QUEUE: usize = 32;
 
 type InboundRx = mpsc::Receiver<(Instant, Result<Inbound, String>)>;
 
+enum DecodeReq {
+    Decode {
+        frame_id: u64,
+        main: Bytes,
+        aux: Bytes,
+    },
+    Reset(ChromaMode),
+    Flush,
+}
+
+enum DecodeDone {
+    Decoded {
+        frame_id: u64,
+        result: Result<Option<YuvFrame>, DecodeError>,
+        decode_ms: f32,
+        before: DecoderKind,
+        kind: DecoderKind,
+        has_pending: bool,
+        notes: Vec<String>,
+    },
+    Reset {
+        error: Option<String>,
+        kind: DecoderKind,
+        has_pending: bool,
+        notes: Vec<String>,
+    },
+    Flushed {
+        result: Result<Option<YuvFrame>, DecodeError>,
+        kind: DecoderKind,
+        has_pending: bool,
+        notes: Vec<String>,
+    },
+}
+
+/// Runs [`VideoDecoder`] on its own OS thread so decoding never blocks
+/// `read_loop`, `write_loop`, or input forwarding on the session loop.
+struct DecodeWorker {
+    req_tx: Option<std::sync::mpsc::Sender<DecodeReq>>,
+    done_rx: mpsc::UnboundedReceiver<DecodeDone>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    kind: DecoderKind,
+    has_pending: bool,
+    in_flight: usize,
+}
+
+impl DecodeWorker {
+    fn start(
+        gpu_decode: bool,
+        gpu_slot: Option<GpuDeviceSlot>,
+    ) -> Result<(Self, Vec<String>), String> {
+        let (req_tx, req_rx) = std::sync::mpsc::channel::<DecodeReq>();
+        let (done_tx, done_rx) = mpsc::unbounded_channel::<DecodeDone>();
+        let (init_tx, init_rx) =
+            std::sync::mpsc::sync_channel::<Result<(DecoderKind, Vec<String>), String>>(1);
+        let thread = std::thread::Builder::new()
+            .name("gliff-decode".to_owned())
+            .spawn(move || {
+                let (mut bound_gen, initial_dev) = match &gpu_slot {
+                    Some(slot) => slot.snapshot(),
+                    None => (0, None),
+                };
+                let mut awaiting_idr = false;
+                let mut decoder = match VideoDecoder::new_with_gpu(gpu_decode, initial_dev) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        let _ = init_tx.send(Err(e.to_string()));
+                        return;
+                    }
+                };
+                let notes = decoder.take_notes();
+                let kind = decoder.kind();
+                if init_tx.send(Ok((kind, notes))).is_err() {
+                    return;
+                }
+                while let Ok(req) = req_rx.recv() {
+                    let msg = match req {
+                        DecodeReq::Decode {
+                            frame_id,
+                            main,
+                            aux,
+                        } => {
+                            let before = decoder.kind();
+                            let t = Instant::now();
+                            let mut rebound_error = None;
+                            if gpu_decode
+                                && let Some(slot) = &gpu_slot
+                                && slot.generation() != bound_gen
+                            {
+                                let (new_gen, dev) = slot.snapshot();
+                                bound_gen = new_gen;
+                                match decoder.rebind_gpu(dev) {
+                                    Ok(()) => {
+                                        if !h264::has_sps(&main) {
+                                            awaiting_idr = true;
+                                            rebound_error = Some(DecodeError::Gpu(
+                                                "GPU device recreated; awaiting keyframe"
+                                                    .to_owned(),
+                                            ));
+                                        }
+                                    }
+                                    Err(e) => rebound_error = Some(e),
+                                }
+                            }
+                            let result = if let Some(err) = rebound_error {
+                                Err(err)
+                            } else if awaiting_idr {
+                                if h264::has_sps(&main) {
+                                    awaiting_idr = false;
+                                    decoder.decode(&main, &aux)
+                                } else {
+                                    Ok(None)
+                                }
+                            } else {
+                                decoder.decode(&main, &aux)
+                            };
+                            let decode_ms = (t.elapsed().as_secs_f64() * 1000.0) as f32;
+                            DecodeDone::Decoded {
+                                frame_id,
+                                result,
+                                decode_ms,
+                                before,
+                                kind: decoder.kind(),
+                                has_pending: decoder.has_pending(),
+                                notes: decoder.take_notes(),
+                            }
+                        }
+                        DecodeReq::Reset(chroma) => {
+                            awaiting_idr = false;
+                            let error = decoder.reset(chroma).err().map(|e| e.to_string());
+                            DecodeDone::Reset {
+                                error,
+                                kind: decoder.kind(),
+                                has_pending: decoder.has_pending(),
+                                notes: decoder.take_notes(),
+                            }
+                        }
+                        DecodeReq::Flush => {
+                            let result = decoder.flush();
+                            DecodeDone::Flushed {
+                                result,
+                                kind: decoder.kind(),
+                                has_pending: decoder.has_pending(),
+                                notes: decoder.take_notes(),
+                            }
+                        }
+                    };
+                    if done_tx.send(msg).is_err() {
+                        break;
+                    }
+                }
+            })
+            .map_err(|e| format!("decode thread: {e}"))?;
+        let (kind, notes) = match init_rx.recv() {
+            Ok(Ok(ok)) => ok,
+            Ok(Err(e)) => {
+                let _ = thread.join();
+                return Err(e);
+            }
+            Err(_) => {
+                let _ = thread.join();
+                return Err("decode thread ended during start".to_owned());
+            }
+        };
+        Ok((
+            Self {
+                req_tx: Some(req_tx),
+                done_rx,
+                thread: Some(thread),
+                kind,
+                has_pending: false,
+                in_flight: 0,
+            },
+            notes,
+        ))
+    }
+
+    fn send(&mut self, req: DecodeReq) {
+        if let Some(tx) = &self.req_tx
+            && tx.send(req).is_ok()
+        {
+            self.in_flight += 1;
+        }
+    }
+
+    fn in_flight(&self) -> bool {
+        self.in_flight > 0
+    }
+
+    fn kind(&self) -> DecoderKind {
+        self.kind
+    }
+
+    fn has_pending(&self) -> bool {
+        self.has_pending
+    }
+
+    async fn recv(&mut self) -> Option<DecodeDone> {
+        let done = self.done_rx.recv().await?;
+        self.in_flight = self.in_flight.saturating_sub(1);
+        match &done {
+            DecodeDone::Decoded {
+                kind, has_pending, ..
+            }
+            | DecodeDone::Reset {
+                kind, has_pending, ..
+            }
+            | DecodeDone::Flushed {
+                kind, has_pending, ..
+            } => {
+                self.kind = *kind;
+                self.has_pending = *has_pending;
+            }
+        }
+        Some(done)
+    }
+
+    fn stop(mut self) {
+        self.req_tx = None;
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
 async fn run(
     opts: Options,
     mut cmds: mpsc::UnboundedReceiver<UiCmd>,
     out: Out,
     clipboard: Option<Port>,
+    gpu_slot: Option<GpuDeviceSlot>,
 ) -> SessionEnd {
-    let mut decoder = match VideoDecoder::new(opts.gpu_decode) {
-        Ok(d) => d,
+    let (decode, init_notes) = match DecodeWorker::start(opts.gpu_decode, gpu_slot) {
+        Ok(started) => started,
         Err(e) => return out.fail(format!("decoder: {e}")),
     };
     let tag = opts.spec.log_tag;
-    for note in decoder.take_notes() {
+    for note in init_notes {
         crate::logging::line(&format!("{}: {note}", session_name(tag)));
     }
     let link = match spawn(&opts.spec) {
         Ok(link) => link,
         Err(e) => {
+            let _ = tokio::task::spawn_blocking(move || decode.stop()).await;
             let error = format!("spawn ssh: {e}");
             return match from_spawn_error(&e) {
                 SshFailure::ClientMissing => {
@@ -383,7 +624,7 @@ async fn run(
         core: Core::new(opts.initial)
             .with_colour(opts.colour)
             .with_pipeline(opts.input.pipeline()),
-        decoder,
+        decode,
         tx: Some(tx),
         engine,
         out,
@@ -399,7 +640,7 @@ async fn run(
     };
     session
         .out
-        .publish(session.core.stats(), session.decoder.kind());
+        .publish(session.core.stats(), session.decode.kind());
     session.send(
         hello(
             client_caps(opts.panel, opts.colour),
@@ -409,6 +650,9 @@ async fn run(
     );
     session.run(&mut in_rx, &mut cmds, &mut child).await;
     session.tx = None;
+    let final_decoder_kind = session.decode.kind();
+    let decode_worker = session.decode;
+    let _ = tokio::task::spawn_blocking(move || decode_worker.stop()).await;
     if let Some(engine) = session.engine.take() {
         let _ = tokio::task::spawn_blocking(move || engine.stop()).await;
     }
@@ -433,7 +677,7 @@ async fn run(
     };
     reader.abort();
     let stats = session.core.stats().clone();
-    session.out.publish(&stats, session.decoder.kind());
+    session.out.publish(&stats, final_decoder_kind);
     session.out.waker.event();
     SessionEnd {
         reason: session.reason,
@@ -513,7 +757,7 @@ async fn read_loop(
 
 struct Session {
     core: Core,
-    decoder: VideoDecoder,
+    decode: DecodeWorker,
     tx: Option<mpsc::UnboundedSender<(ClientMsg, Bytes)>>,
     /// The clipboard engine, when the clipboard is on.
     engine: Option<EngineThread>,
@@ -589,9 +833,49 @@ impl Session {
             let key_due = self.key_due();
             let scroll_due = self.scroll_due();
             let resync_due = self.watch.due();
-            let idle = self.decoder.has_pending();
+            let decoding = self.decode.in_flight();
+            let idle = !decoding && self.decode.has_pending();
             tokio::select! {
-                item = inbound.recv() => match item {
+                done = self.decode.recv(), if decoding => match done {
+                    Some(DecodeDone::Decoded {
+                        frame_id,
+                        result,
+                        decode_ms,
+                        before,
+                        kind,
+                        notes,
+                        ..
+                    }) => {
+                        self.log_notes(notes);
+                        if kind != before {
+                            self.report_decode_as(before);
+                        }
+                        if let Some(window) = &mut self.decode_window {
+                            window.push(decode_ms);
+                        }
+                        let actions = self.core.decoded(Decoded {
+                            frame_id,
+                            result,
+                            decode_ms,
+                            now_ms: now_ms(),
+                        });
+                        self.perform(actions);
+                    }
+                    Some(DecodeDone::Reset { error, notes, .. }) => {
+                        if let Some(e) = error {
+                            self.errors.push(format!("decoder reset: {e}"));
+                        }
+                        self.log_notes(notes);
+                    }
+                    Some(DecodeDone::Flushed { result, notes, .. }) => {
+                        self.log_notes(notes);
+                        let actions = self.core.drained(result);
+                        self.perform(actions);
+                        last_frame = Instant::now();
+                    }
+                    None => self.link_lost(ssh, "decode thread ended".to_owned()).await,
+                },
+                item = inbound.recv(), if !decoding => match item {
                     Some((at, Ok(inbound))) => {
                         match inbound.msg {
                             ServerMsg::VideoFrame { .. } => {
@@ -623,14 +907,10 @@ impl Session {
                     self.resync_if_due();
                 }
                 () = tokio::time::sleep_until((last_frame + IDLE_DRAIN).into()), if idle => {
-                    let result = self.decoder.flush();
-                    self.log_decoder_notes();
-                    let actions = self.core.drained(result);
-                    self.perform(actions);
-                    last_frame = Instant::now();
+                    self.decode.send(DecodeReq::Flush);
                 }
             }
-            self.out.publish(self.core.stats(), self.decoder.kind());
+            self.out.publish(self.core.stats(), self.decode.kind());
             if self.colour_since.elapsed() >= COLOUR_REPORT {
                 let secs = self.colour_since.elapsed().as_secs_f64();
                 self.report_colour();
@@ -645,7 +925,7 @@ impl Session {
     /// With GPU decode on, logs the decoder in use and its decode times
     /// over the last `secs` seconds, if it decoded anything.
     fn report_decode(&mut self, secs: f64) {
-        let kind = self.decoder.kind();
+        let kind = self.decode.kind();
         self.report_decode_window(secs, kind);
     }
 
@@ -665,8 +945,8 @@ impl Session {
     }
 
     /// Writes the decoder's notes (a fallback) to the log.
-    fn log_decoder_notes(&mut self) {
-        for note in self.decoder.take_notes() {
+    fn log_notes(&self, notes: Vec<String>) {
+        for note in notes {
             crate::logging::line(&format!("{}: {note}", session_name(self.spec.log_tag)));
         }
     }
@@ -829,29 +1109,14 @@ impl Session {
                     main,
                     aux,
                 } => {
-                    let before = self.decoder.kind();
-                    let t = Instant::now();
-                    let result = self.decoder.decode(&main, &aux);
-                    let ms = t.elapsed().as_secs_f64() * 1000.0;
-                    self.log_decoder_notes();
-                    if self.decoder.kind() != before {
-                        self.report_decode_as(before);
-                    }
-                    if let Some(window) = &mut self.decode_window {
-                        window.push(ms as f32);
-                    }
-                    queue.extend(self.core.decoded(Decoded {
+                    self.decode.send(DecodeReq::Decode {
                         frame_id,
-                        result,
-                        decode_ms: ms as f32,
-                        now_ms: now_ms(),
-                    }));
+                        main,
+                        aux,
+                    });
                 }
                 Action::ResetDecoder(chroma) => {
-                    if let Err(e) = self.decoder.reset(chroma) {
-                        self.errors.push(format!("decoder reset: {e}"));
-                    }
-                    self.log_decoder_notes();
+                    self.decode.send(DecodeReq::Reset(chroma));
                 }
                 Action::Present(picture) => {
                     let _ = self.out.slot.put(picture);
@@ -859,7 +1124,7 @@ impl Session {
                 }
                 Action::Ui(event) => {
                     if matches!(&event, UiEvent::StreamConfig(_)) {
-                        self.out.publish(self.core.stats(), self.decoder.kind());
+                        self.out.publish(self.core.stats(), self.decode.kind());
                     }
                     if let UiEvent::Ended(reason) = &event {
                         self.reason.get_or_insert_with(|| reason.clone());
