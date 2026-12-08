@@ -184,6 +184,8 @@ pub struct Applied {
     pub presented: Option<Presented>,
     /// The tab set changed: save it.
     pub persist: bool,
+    /// Leave fullscreen so the stopped shown tab and its status are visible.
+    pub leave_fullscreen: bool,
     /// Hosts to put first in the recent hosts, in order.
     pub recorded: Vec<HostTarget>,
     /// Sessions whose first `Start` call failed, with the reason. [`SessionSet::run`]
@@ -200,6 +202,7 @@ impl Applied {
     fn merge(&mut self, other: Self) {
         self.presented = other.presented.or(self.presented);
         self.persist |= other.persist;
+        self.leave_fullscreen |= other.leave_fullscreen;
         self.recorded.extend(other.recorded);
         self.failed.extend(other.failed);
         self.ended.extend(other.ended);
@@ -376,6 +379,7 @@ impl<L: Link> SessionSet<L> {
                     }
                 }
                 Effect::Stop(session) => self.retire(session),
+                Effect::LeaveFullscreen => out.leave_fullscreen = true,
                 Effect::Persist => out.persist = true,
             }
         }

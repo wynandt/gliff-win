@@ -200,6 +200,8 @@ pub enum Effect {
     ClipGone(SessionId),
     /// End the session and release its handle (idempotent).
     Stop(SessionId),
+    /// Leave fullscreen so the stopped tab and its status are visible.
+    LeaveFullscreen,
     /// Save the tab set (`machines`, `open`, `shown`) from [`Tabs::tab_set`].
     Persist,
 }
@@ -542,8 +544,9 @@ impl Tabs {
     ///
     /// A reason that can pass by itself puts the tab in `Reconnecting`,
     /// due after the policy's wait (see [`Tabs::due`]); any other reason, or
-    /// the last retry used up, leaves it `GaveUp`. Either way the shown tab
-    /// stays shown and the route points at nothing until the retry starts.
+    /// the last retry used up, leaves it `GaveUp` (and leaves fullscreen when
+    /// it is the shown tab). Either way the shown tab stays shown and the
+    /// route points at nothing until the retry starts.
     pub fn ended(&mut self, session: SessionId, why: End, now: Instant) -> Vec<Effect> {
         let Some(index) = self.index_of(session) else {
             return Vec::new();
@@ -580,6 +583,9 @@ impl Tabs {
         if self.shown == Some(self.tabs[index].id) {
             effects.push(Effect::InputTo(None));
             effects.push(Effect::PresentNothing);
+            if matches!(self.tabs[index].status, Status::GaveUp(_)) {
+                effects.push(Effect::LeaveFullscreen);
+            }
         }
         effects.push(Effect::ClipGone(session));
         effects.push(Effect::Stop(session));

@@ -1125,3 +1125,67 @@ fn immediate_settings_take_effect_without_reconnect() {
         "closing the gate restores lock setting at once"
     );
 }
+
+#[test]
+fn shown_session_ending_without_retry_sets_leave_fullscreen_and_retryable_does_not() {
+    let (mut fx, _) = fixture(&["a@x", "b@x"], &TabSet::default());
+    let (a, b) = (session_of(&fx.tabs, "a@x"), session_of(&fx.tabs, "b@x"));
+
+    fx.world.event(
+        b.get(),
+        UiEvent::Ended(EndReason::EndedByHost("ended".to_owned())),
+    );
+    let hidden = fx.set.poll(&mut fx.tabs);
+    assert!(
+        !hidden.leave_fullscreen,
+        "hidden tab giving up keeps fullscreen"
+    );
+
+    lose(&fx, a);
+    let retryable = fx.set.poll(&mut fx.tabs);
+    assert!(
+        !retryable.leave_fullscreen,
+        "transient drop keeps fullscreen"
+    );
+
+    fx.advance(1_500);
+    fx.set.poll(&mut fx.tabs);
+    let again = session_of(&fx.tabs, "a@x");
+    fx.world.event(
+        again.get(),
+        UiEvent::Ended(EndReason::EndedByHost("ended".to_owned())),
+    );
+    let gave_up = fx.set.poll(&mut fx.tabs);
+    assert!(
+        gave_up.leave_fullscreen,
+        "shown tab ended by host leaves fullscreen"
+    );
+}
+
+#[test]
+fn exhausting_retries_on_failed_starts_merges_leave_fullscreen() {
+    let (mut fx, _) = fixture(&["a@x"], &TabSet::default());
+    fx.world.refuse.borrow_mut().insert("a@x".to_owned());
+    let a = session_of(&fx.tabs, "a@x");
+    lose(&fx, a);
+    let first = fx.set.poll(&mut fx.tabs);
+    assert!(!first.leave_fullscreen);
+
+    let mut left_fullscreen = false;
+    for _ in 0..600 {
+        fx.advance(1_000);
+        let applied = fx.set.poll(&mut fx.tabs);
+        if applied.leave_fullscreen {
+            assert!(
+                matches!(status_of(&fx.tabs, "a@x"), Status::GaveUp(_)),
+                "leave_fullscreen fires only when retries are exhausted"
+            );
+            left_fullscreen = true;
+            break;
+        }
+    }
+    assert!(
+        left_fullscreen,
+        "exhausting retries through SessionSet::run must set leave_fullscreen"
+    );
+}
