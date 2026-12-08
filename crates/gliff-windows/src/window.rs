@@ -877,6 +877,11 @@ impl App {
             Ok(presenter) => {
                 self.gpu_share.set(presenter.gpu_device());
                 self.presenter = Some(presenter);
+                for id in self.set.sessions() {
+                    if let Some(link) = self.set.get(id) {
+                        link.send(UiCmd::RequestKeyframe);
+                    }
+                }
             }
             Err(e) => {
                 self.gpu_share.set(None);

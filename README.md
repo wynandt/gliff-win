@@ -354,7 +354,7 @@ rules are in [docs/clipboard.md](docs/clipboard.md).
 | `--headless` | A private remote screen sized to the window, instead of mirroring the focused one. Every machine; it beats the tab menu's *Show as*. |
 | `--output <NAME>` | Mirror this remote output (for example `DP-1`) instead of the focused one. Cannot be combined with `--headless`. |
 | `--ssh <SSH>` | The ssh client to run. Default `%SystemRoot%\System32\OpenSSH\ssh.exe`, or `ssh.exe` when that file does not exist. |
-| `--adapter <monitor\|high-performance\|minimum-power>` | Which GPU presents. Default `monitor`, the GPU that drives the window's monitor. Listing a GPU's outputs ends only when there are no more; any other failure stops Direct3D setup instead of choosing another GPU. |
+| `--adapter <monitor\|high-performance\|minimum-power>` | Which GPU presents (and decodes when zero-copy GPU decode is active). Default `monitor`, the GPU that drives the window's monitor. Listing a GPU's outputs ends only when there are no more; any other failure stops Direct3D setup instead of choosing another GPU. |
 | `--stats-out <FILE>` | Write session and present statistics as JSON about once a second and at exit. |
 | `--log-dir <DIR>` | Where the client log and ssh's stderr go. Default `%LOCALAPPDATA%\gliff-windows\logs`. |
 | `--release-chord <CHORD>` | The chord that gives the keyboard back. Default `ctrl+alt+home`; `shift+esc` is the upstream one. It cannot be turned off: `none` is refused. |
@@ -436,11 +436,12 @@ means no document in this repository plans it.
    which smears coloured text a little. A server that encodes on the CPU sends
    4:2:0 unless it runs with `--full-chroma`
    ([details](docs/settings.md#sharp-colour)).
-3. **GPU decoded pictures are copied back before drawing.** The Linux client
+3. **GPU decode is per-machine and zero-copy by default.** The Linux client
    chooses with `--video cpu|gpu`. gliff-win decodes on the GPU by default,
-   per machine, and falls back to the CPU (OpenH264) on its own; each decoded
-   picture is copied back from the GPU before it is drawn. If the picture
-   glitches, untick *GPU decode* for that machine and reconnect
+   per machine, sharing the presenter's Direct3D 11 video device so NV12
+   pictures stay on VRAM and convert to 4:2:0 or 4:4:4 directly in HLSL
+   (falling back to standalone copy-back GPU or CPU OpenH264 on its own). If
+   the picture glitches, untick *GPU decode* for that machine and reconnect
    ([details](docs/settings.md#gpu-decode)).
 4. **System tray and start with Windows.** Not in the Linux client 0.5.0
    either. Here the tray is designed, not built. Planned for a

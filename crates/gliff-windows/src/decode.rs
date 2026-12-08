@@ -417,6 +417,15 @@ impl VideoDecoder {
         }
     }
 
+    /// Whether the active decoder outputs zero-copy VRAM surfaces.
+    pub fn is_zero_copy(&self) -> bool {
+        match &self.active {
+            Active::Cpu(_) => false,
+            #[cfg(windows)]
+            Active::Gpu(d) => d.is_zero_copy(),
+        }
+    }
+
     /// Rebinds a GPU-enabled decoder to a recreated presenter device while
     /// keeping the current chroma mode.
     pub fn rebind_gpu(&mut self, device: Option<Arc<dyn GpuDevice>>) -> Result<(), DecodeError> {

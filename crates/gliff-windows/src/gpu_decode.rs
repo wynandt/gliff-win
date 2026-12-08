@@ -239,9 +239,8 @@ impl Nv12Pool {
     ) -> Result<PooledNv12, GpuError> {
         let reused = {
             let mut idle = crate::sync::lock(&self.idle);
-            idle.iter()
-                .position(|t| t.coded == (width, height))
-                .map(|i| idle.swap_remove(i))
+            idle.retain(|t| t.coded == (width, height));
+            idle.pop()
         };
         let tex = match reused {
             Some(t) => t,
@@ -275,6 +274,9 @@ impl Drop for PooledNv12 {
             return;
         };
         let mut idle = crate::sync::lock(&home.idle);
+        if idle.first().is_some_and(|t| t.coded != tex.coded) {
+            return;
+        }
         if idle.len() < home.keep {
             idle.push(tex);
         }

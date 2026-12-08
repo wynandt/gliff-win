@@ -7,6 +7,20 @@ release, see [CONTRIBUTING.md](CONTRIBUTING.md#releasing).
 
 ## [Unreleased]
 
+- **Zero-copy D3D11 GPU decode and HLSL 4:4:4 presentation.** GPU decode now
+  shares the presenter's multithread-protected Direct3D 11 video device so
+  decoded NV12 textures stay in VRAM (pooled in `Nv12Pool`) and are converted to
+  4:2:0 or full-resolution 4:4:4 (*Sharp colour*) directly in HLSL (`ps_nv12`,
+  `ps_dual_nv12`), eliminating GPU→CPU staging readbacks, blocking fence stalls,
+  CPU 4:4:4 recombination, and PCIe re-uploads. Live sessions rebind cleanly
+  and request a fresh keyframe if the presenter device is recreated.
+- **Pipelined Dual420, off-thread decode, and zero-alloc SPS check.** Dual420
+  feeds both main and aux access units before draining NVDEC, standalone
+  readback fuses NV12→4:4:4 behind a single fence, video decode runs on a
+  dedicated `gliff-decode` thread (draining any in-flight decode and sending its
+  `FrameAck` before `Bye`), and P-frames skip redundant Annex B NAL scans.
+  `gwin-verify decode` gained `--decoder gpu-zero-copy`.
+
 ## [0.6.0]
 
 - The upstream Gliff crates (`gliff-proto`, `gliff-transport`, `gliff-sw`)

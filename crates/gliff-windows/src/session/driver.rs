@@ -426,6 +426,9 @@ impl DecodeWorker {
                         } => {
                             let before = decoder.kind();
                             let t = Instant::now();
+                            let has_keyframe = |m: &[u8], a: &[u8]| {
+                                h264::has_sps(m) && (a.is_empty() || h264::has_sps(a))
+                            };
                             let mut rebound_error = None;
                             if gpu_decode
                                 && let Some(slot) = &gpu_slot
@@ -435,7 +438,7 @@ impl DecodeWorker {
                                 bound_gen = new_gen;
                                 match decoder.rebind_gpu(dev) {
                                     Ok(()) => {
-                                        if !h264::has_sps(&main) {
+                                        if !has_keyframe(&main, &aux) {
                                             awaiting_idr = true;
                                             rebound_error = Some(DecodeError::Gpu(
                                                 "GPU device recreated; awaiting keyframe"
@@ -449,11 +452,13 @@ impl DecodeWorker {
                             let result = if let Some(err) = rebound_error {
                                 Err(err)
                             } else if awaiting_idr {
-                                if h264::has_sps(&main) {
+                                if has_keyframe(&main, &aux) {
                                     awaiting_idr = false;
                                     decoder.decode(&main, &aux)
                                 } else {
-                                    Ok(None)
+                                    Err(DecodeError::Gpu(
+                                        "GPU device recreated; awaiting keyframe".to_owned(),
+                                    ))
                                 }
                             } else {
                                 decoder.decode(&main, &aux)
@@ -559,6 +564,21 @@ impl DecodeWorker {
         Some(done)
     }
 
+    fn take_panic(&mut self) -> Option<String> {
+        let thread = self.thread.take()?;
+        match thread.join() {
+            Ok(()) => None,
+            Err(payload) => {
+                let msg = payload
+                    .downcast_ref::<&str>()
+                    .copied()
+                    .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+                    .unwrap_or("unknown panic");
+                Some(format!("decode thread panicked: {msg}"))
+            }
+        }
+    }
+
     fn stop(mut self) {
         self.req_tx = None;
         if let Some(thread) = self.thread.take() {
@@ -648,7 +668,7 @@ async fn run(
         ),
         Bytes::new(),
     );
-    session.run(&mut in_rx, &mut cmds, &mut child).await;
+    session.run(&mut in_rx, &mut cmds, Some(&mut child)).await;
     session.tx = None;
     let final_decoder_kind = session.decode.kind();
     let decode_worker = session.decode;
@@ -824,7 +844,7 @@ impl Session {
         &mut self,
         inbound: &mut InboundRx,
         cmds: &mut mpsc::UnboundedReceiver<UiCmd>,
-        ssh: &mut Child,
+        mut ssh: Option<&mut Child>,
     ) {
         let mut last_frame = Instant::now();
         while !self.core.is_ended() {
@@ -836,45 +856,10 @@ impl Session {
             let decoding = self.decode.in_flight();
             let idle = !decoding && self.decode.has_pending();
             tokio::select! {
-                done = self.decode.recv(), if decoding => match done {
-                    Some(DecodeDone::Decoded {
-                        frame_id,
-                        result,
-                        decode_ms,
-                        before,
-                        kind,
-                        notes,
-                        ..
-                    }) => {
-                        self.log_notes(notes);
-                        if kind != before {
-                            self.report_decode_as(before);
-                        }
-                        if let Some(window) = &mut self.decode_window {
-                            window.push(decode_ms);
-                        }
-                        let actions = self.core.decoded(Decoded {
-                            frame_id,
-                            result,
-                            decode_ms,
-                            now_ms: now_ms(),
-                        });
-                        self.perform(actions);
-                    }
-                    Some(DecodeDone::Reset { error, notes, .. }) => {
-                        if let Some(e) = error {
-                            self.errors.push(format!("decoder reset: {e}"));
-                        }
-                        self.log_notes(notes);
-                    }
-                    Some(DecodeDone::Flushed { result, notes, .. }) => {
-                        self.log_notes(notes);
-                        let actions = self.core.drained(result);
-                        self.perform(actions);
-                        last_frame = Instant::now();
-                    }
-                    None => self.link_lost(ssh, "decode thread ended".to_owned()).await,
-                },
+                done = self.decode.recv(), if decoding => {
+                    self.on_decode_done(done, ssh.as_deref_mut(), &mut last_frame)
+                        .await;
+                }
                 item = inbound.recv(), if !decoding => match item {
                     Some((at, Ok(inbound))) => {
                         match inbound.msg {
@@ -888,12 +873,22 @@ impl Session {
                         let actions = self.core.on_server(inbound.msg, inbound.main, inbound.aux);
                         self.perform(actions);
                     }
-                    Some((_, Err(e))) => self.link_lost(ssh, format!("read: {e}")).await,
-                    None => self.link_lost(ssh, "reader ended".to_owned()).await,
+                    Some((_, Err(e))) => self.link_lost(ssh.as_deref_mut(), format!("read: {e}")).await,
+                    None => self.link_lost(ssh.as_deref_mut(), "reader ended".to_owned()).await,
                 },
                 cmd = cmds.recv() => {
                     let cmd = cmd.unwrap_or(UiCmd::Bye);
                     for cmd in coalesce_motion(cmd, cmds) {
+                        if matches!(cmd, UiCmd::Bye) {
+                            while self.decode.in_flight() && !self.core.is_ended() {
+                                let done = self.decode.recv().await;
+                                self.on_decode_done(done, ssh.as_deref_mut(), &mut last_frame)
+                                    .await;
+                            }
+                            if self.core.is_ended() {
+                                break;
+                            }
+                        }
                         self.on_cmd(cmd);
                     }
                 }
@@ -920,6 +915,59 @@ impl Session {
         let secs = self.colour_since.elapsed().as_secs_f64();
         self.report_colour();
         self.report_decode(secs);
+    }
+
+    async fn on_decode_done(
+        &mut self,
+        done: Option<DecodeDone>,
+        ssh: Option<&mut Child>,
+        last_frame: &mut Instant,
+    ) {
+        match done {
+            Some(DecodeDone::Decoded {
+                frame_id,
+                result,
+                decode_ms,
+                before,
+                kind,
+                notes,
+                ..
+            }) => {
+                self.log_notes(notes);
+                if kind != before {
+                    self.report_decode_as(before);
+                }
+                if let Some(window) = &mut self.decode_window {
+                    window.push(decode_ms);
+                }
+                let actions = self.core.decoded(Decoded {
+                    frame_id,
+                    result,
+                    decode_ms,
+                    now_ms: now_ms(),
+                });
+                self.perform(actions);
+            }
+            Some(DecodeDone::Reset { error, notes, .. }) => {
+                if let Some(e) = error {
+                    self.errors.push(format!("decoder reset: {e}"));
+                }
+                self.log_notes(notes);
+            }
+            Some(DecodeDone::Flushed { result, notes, .. }) => {
+                self.log_notes(notes);
+                let actions = self.core.drained(result);
+                self.perform(actions);
+                *last_frame = Instant::now();
+            }
+            None => {
+                let reason = self
+                    .decode
+                    .take_panic()
+                    .unwrap_or_else(|| "decode thread ended".to_owned());
+                self.link_lost(ssh, reason).await;
+            }
+        }
     }
 
     /// With GPU decode on, logs the decoder in use and its decode times
@@ -1045,7 +1093,7 @@ impl Session {
 
     /// The server's side closed or broke without an Error: end the Core
     /// with Bye (nothing more is sent) and report the link.
-    async fn link_lost(&mut self, ssh: &mut Child, error: String) {
+    async fn link_lost(&mut self, ssh: Option<&mut Child>, error: String) {
         self.tx = None;
         let _ = self.core.on_ui(UiCmd::Bye);
         let reason = self.explain_link(ssh, error).await;
@@ -1060,10 +1108,13 @@ impl Session {
     /// still running (it is not the cause), the session had been working (a
     /// failure now is a lost connection, not a failed one to connect), or
     /// ssh printed nothing to add.
-    async fn explain_link(&mut self, ssh: &mut Child, error: String) -> EndReason {
+    async fn explain_link(&mut self, ssh: Option<&mut Child>, error: String) -> EndReason {
         if self.core.stats().configs > 0 {
             return EndReason::Link(error);
         }
+        let Some(ssh) = ssh else {
+            return EndReason::Link(error);
+        };
         let exit = match tokio::time::timeout(LINK_EXIT_WAIT, ssh.wait()).await {
             Ok(Ok(status)) => status.code(),
             _ => return EndReason::Link(error),

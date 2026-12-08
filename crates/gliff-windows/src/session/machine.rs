@@ -208,6 +208,8 @@ pub enum UiCmd {
         caps: bool,
         num: bool,
     },
+    /// Ask the server for a fresh IDR (e.g. after a GPU device reset).
+    RequestKeyframe,
 }
 
 /// What the driver must do, in the order given.
@@ -648,6 +650,8 @@ impl Core {
                 self.pending_keymap = Some(keymap);
                 Vec::new()
             }
+            (Phase::Streaming, UiCmd::RequestKeyframe) => vec![self.request_keyframe()],
+            (_, UiCmd::RequestKeyframe) => Vec::new(),
             (Phase::AwaitHelloAck, _) => Vec::new(),
             (_, cmd) => self.on_input(cmd),
         }
@@ -673,7 +677,9 @@ impl Core {
                     Vec::new()
                 }
             }
-            UiCmd::Resize(_) | UiCmd::Bye | UiCmd::ReleaseGrab => Vec::new(),
+            UiCmd::Resize(_) | UiCmd::Bye | UiCmd::ReleaseGrab | UiCmd::RequestKeyframe => {
+                Vec::new()
+            }
         };
         for msg in &msgs {
             self.stats.count_sent(msg);
