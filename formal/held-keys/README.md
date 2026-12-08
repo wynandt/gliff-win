@@ -147,7 +147,7 @@ update this list.
 ## What it does not cover
 
 Hover follow and SuperL-only mode, left and right modifiers (one `Mod`),
-typing and IME, AltGr, the switch chord and tab switches (the route
+typing, `connected` gating, and IME, AltGr, the switch chord and tab switches (the route
 ordering on a switch), more than one modifier per chord, auto-repeat, `KeyPolicy` filtering, pointer buttons, the
 watchdog after a hard kill, `shutdown`, and timing (a property that needs a
 deadline). That includes a hook callback Windows gave up on that finishes

@@ -47,9 +47,9 @@ privately through the Security tab, see [SECURITY.md](SECURITY.md).
   or hide a live readout over the active tab's picture. It is off at startup
   and never takes the keyboard or pointer.
 - **Keyboard and mouse.** Every key, including Super chords, goes to Hyprland
-  while the window has the keyboard. Your Windows layout is sent as an XKB
-  keymap. A mouse wheel scrolls in notches; a precision touchpad scrolls
-  smoothly. `Ctrl+Alt+Home` gives the keyboard back to Windows.
+  while the window has the keyboard and the shown tab is connected. Your Windows
+  layout is sent as an XKB keymap. A mouse wheel scrolls in notches; a precision
+  touchpad scrolls smoothly. `Ctrl+Alt+Home` gives the keyboard back to Windows.
 - **A log that says why things ended.** The client log has one line for each
   session that ends: the reason, ssh's exit code and, after an ssh error, the
   last lines ssh printed, with secrets hidden. One more line says why the
