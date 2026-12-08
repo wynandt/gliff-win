@@ -360,10 +360,8 @@ pub struct App {
     /// Why the window is closing, once a close or a destroy has been seen.
     close_cause: Option<ClientExit>,
     title: String,
-    /// What the strip last told the grab about typing, and when the retry
-    /// timer was last set for: the window works through both on every pass
-    /// of the message loop, and acts only on a change.
     typing_sent: Last<bool>,
+    connected_sent: Last<bool>,
     retry_armed: Last<Option<Instant>>,
     stats_out: Option<PathBuf>,
     show_stats: bool,
@@ -425,6 +423,7 @@ impl App {
             close_cause: None,
             title: "gliff".to_owned(),
             typing_sent: Last::new(),
+            connected_sent: Last::new(),
             retry_armed: Last::new(),
             stats_out: parts.stats_out,
             show_stats: false,
@@ -1096,6 +1095,14 @@ impl App {
         let typing = self.strip.address.typing();
         if self.typing_sent.update(typing) {
             self.input.grab_mut().typing(typing);
+        }
+        let connected = self
+            .tabs
+            .shown()
+            .and_then(|id| self.tabs.tab(id))
+            .is_some_and(|tab| matches!(tab.status(), crate::tabs::Status::Streaming));
+        if self.connected_sent.update(connected) {
+            self.input.grab_mut().set_connected(connected);
         }
         self.sync_win_l();
     }

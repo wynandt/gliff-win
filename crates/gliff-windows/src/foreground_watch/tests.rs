@@ -3,6 +3,7 @@ use super::ForegroundWatch;
 use super::Relation;
 use super::classify;
 use super::grabbing_by_focus;
+use crate::grab_state::Connection;
 use crate::grab_state::Desktop;
 use crate::grab_state::Event;
 use crate::grab_state::Focus;
@@ -181,6 +182,7 @@ mod with_the_grab_state {
 
     fn grabbing_state() -> GrabState {
         let mut s = GrabState::new(Follow::Focus);
+        s.handle(Event::Connection(Connection::Connected));
         s.handle(Event::Focus(Focus::Gained));
         assert_eq!(s.mode(), HookMode::Grab);
         s
@@ -226,6 +228,7 @@ mod with_the_grab_state {
     fn hover_mode_is_left_alone() {
         let mut w = ForegroundWatch::default();
         let mut s = GrabState::new(Follow::Hover);
+        s.handle(Event::Connection(Connection::Connected));
         s.handle(Event::Pointer(crate::grab_state::Pointer::Entered));
         assert_eq!(s.mode(), HookMode::Grab);
         for _ in 0..10 {
