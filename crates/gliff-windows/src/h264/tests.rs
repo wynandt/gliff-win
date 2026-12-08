@@ -118,6 +118,9 @@ fn nal_units_strip_start_codes_and_trailing_zeros() {
         find_sps(&[0, 0, 1, 0x65, 1]).is_none(),
         "no SPS in a P unit"
     );
+    assert!(super::has_sps(&au));
+    assert!(!super::has_sps(&[0, 0, 1, 0x65, 1]));
+    assert!(!super::has_sps(&[0, 0, 1]));
 }
 
 #[test]

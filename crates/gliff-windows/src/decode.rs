@@ -12,6 +12,7 @@
 //! Geometry is not tracked here; `session::Core` owns the one
 //! pending-geometry FIFO.
 
+use std::sync::Arc;
 use std::time::Instant;
 
 use openh264::OpenH264API;
@@ -24,6 +25,7 @@ use openh264::formats::YUVSource;
 use gliff_proto::msg::ChromaMode;
 
 use crate::yuv::FrameError;
+use crate::yuv::GpuDevice;
 use crate::yuv::Sampling;
 use crate::yuv::YuvFrame;
 use crate::yuv::YuvPool;
@@ -213,19 +215,20 @@ impl<'a> Planes<'a> {
         }
     }
 
-    /// A tight 4:2:0 frame's planes.
-    #[cfg_attr(
-        not(windows),
-        allow(dead_code, reason = "only the Windows build uses this")
-    )]
-    pub(crate) fn of(frame: &'a YuvFrame) -> Self {
-        let w = frame.width() as usize;
+    #[cfg(test)]
+    pub(crate) fn from_slices(
+        size: (usize, usize),
+        y: &'a [u8],
+        u: &'a [u8],
+        v: &'a [u8],
+        strides: (usize, usize, usize),
+    ) -> Self {
         Self {
-            size: (w, frame.height() as usize),
-            y: frame.y(),
-            u: frame.u(),
-            v: frame.v(),
-            strides: (w, w / 2, w / 2),
+            size,
+            y,
+            u,
+            v,
+            strides,
         }
     }
 }
@@ -338,9 +341,18 @@ impl VideoDecoder {
     /// The CPU decoder, or with `gpu` the GPU decoder when it starts. A
     /// GPU decoder that does not start leaves a note and the CPU decoder.
     pub fn new(gpu: bool) -> Result<Self, DecodeError> {
+        Self::new_with_gpu(gpu, None)
+    }
+
+    /// As [`VideoDecoder::new`], optionally sharing the presenter's GPU device
+    /// for zero-copy VRAM presentation.
+    pub fn new_with_gpu(
+        gpu: bool,
+        device: Option<Arc<dyn GpuDevice>>,
+    ) -> Result<Self, DecodeError> {
         let mut notes = Vec::new();
         let active = if gpu {
-            Self::start_gpu(&mut notes)?
+            Self::start_gpu(&mut notes, device)?
         } else {
             Active::Cpu(CpuDecoder::new()?)
         };
@@ -352,7 +364,26 @@ impl VideoDecoder {
     }
 
     #[cfg(windows)]
-    fn start_gpu(notes: &mut Vec<String>) -> Result<Active, DecodeError> {
+    fn start_gpu(
+        notes: &mut Vec<String>,
+        device: Option<Arc<dyn GpuDevice>>,
+    ) -> Result<Active, DecodeError> {
+        if let Some(shared) = device {
+            match crate::gpu_decode::GpuDecoder::with_device(shared) {
+                Ok(d) => {
+                    notes.push(format!(
+                        "decoder: gpu zero-copy (Media Foundation, D3D11 video on {})",
+                        d.adapter()
+                    ));
+                    return Ok(Active::Gpu(d));
+                }
+                Err(e) => {
+                    notes.push(format!(
+                        "decoder: gpu zero-copy unavailable ({e}), trying standalone"
+                    ));
+                }
+            }
+        }
         match crate::gpu_decode::GpuDecoder::new() {
             Ok(d) => {
                 notes.push(format!(
@@ -369,7 +400,10 @@ impl VideoDecoder {
     }
 
     #[cfg(not(windows))]
-    fn start_gpu(notes: &mut Vec<String>) -> Result<Active, DecodeError> {
+    fn start_gpu(
+        notes: &mut Vec<String>,
+        _device: Option<Arc<dyn GpuDevice>>,
+    ) -> Result<Active, DecodeError> {
         notes.push("decoder: cpu, GPU decode unavailable: not a Windows build".to_owned());
         Ok(Active::Cpu(CpuDecoder::new()?))
     }
@@ -381,6 +415,28 @@ impl VideoDecoder {
             #[cfg(windows)]
             Active::Gpu(_) => DecoderKind::Gpu,
         }
+    }
+
+    /// Rebinds a GPU-enabled decoder to a recreated presenter device while
+    /// keeping the current chroma mode.
+    pub fn rebind_gpu(&mut self, device: Option<Arc<dyn GpuDevice>>) -> Result<(), DecodeError> {
+        let mut active = Self::start_gpu(&mut self.notes, device)?;
+        let chroma = self.chroma;
+        match &mut active {
+            Active::Cpu(d) => d.reset(chroma)?,
+            #[cfg(windows)]
+            Active::Gpu(d) => {
+                if let Err(e) = d.reset(chroma) {
+                    self.notes
+                        .push(format!("decoder: cpu, GPU decode failed after rebind: {e}"));
+                    let mut cpu = CpuDecoder::new()?;
+                    cpu.reset(chroma)?;
+                    active = Active::Cpu(cpu);
+                }
+            }
+        }
+        self.active = active;
+        Ok(())
     }
 
     /// The log lines since the last call: a decoder that started, or one

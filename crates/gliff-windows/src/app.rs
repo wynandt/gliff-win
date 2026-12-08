@@ -66,7 +66,7 @@ use crate::route::InputRoute;
 use crate::session::driver::Options;
 use crate::session::driver::SessionHandle;
 use crate::session::driver::Waker;
-use crate::session::driver::start_with_clipboard;
+use crate::session::driver::start_with_gpu;
 use crate::session_set::ClipSide;
 use crate::session_set::HubClip;
 use crate::session_set::Launch as SessionLaunch;
@@ -91,6 +91,7 @@ use crate::window::CLASS_NAME;
 use crate::window::Files;
 use crate::window::LaunchBook;
 use crate::window::Launched;
+use crate::window::SharedGpu;
 use crate::window_input::WindowInput;
 use crate::window_input::current_klid;
 use crate::xkb::KeymapTracker;
@@ -229,6 +230,7 @@ pub fn run(args: Args) -> ExitCode {
         Err(e) => return fail(&format!("Direct3D 11 setup failed: {e}")),
     };
     crate::logging::line(&format!("adapter: {:?}", presenter.adapter()));
+    let gpu_share = SharedGpu::new(presenter.gpu_device());
     let mut keymap = KeymapTracker::default();
     let first_keymap = keymap.start(&current_klid().unwrap_or_default());
     crate::logging::line(&first_keymap.log);
@@ -252,6 +254,7 @@ pub fn run(args: Args) -> ExitCode {
             Rc::clone(&rules),
             log_dir.clone(),
             Rc::clone(&launched),
+            gpu_share.clone(),
         ),
     )
     .with_share_policy({
@@ -285,6 +288,7 @@ pub fn run(args: Args) -> ExitCode {
         hwnd,
         adapter_choice: settings.adapter,
         presenter,
+        gpu_share,
         tabs,
         set,
         launched,
@@ -330,6 +334,7 @@ fn starter(
     rules: Rc<Rules>,
     log_dir: PathBuf,
     launched: LaunchBook,
+    gpu_share: SharedGpu,
 ) -> Starter<SessionHandle> {
     Box::new(move |launch: SessionLaunch| {
         let connection = rules.connection(&launch.target);
@@ -357,7 +362,12 @@ fn starter(
             input: settings.input_options(keymap.text),
             gpu_decode: connection.gpu_decode,
         };
-        let handle = start_with_clipboard(opts, Arc::clone(&waker) as Arc<dyn Waker>, launch.clip)?;
+        let handle = start_with_gpu(
+            opts,
+            Arc::clone(&waker) as Arc<dyn Waker>,
+            launch.clip,
+            Some(gpu_share.clone()),
+        )?;
         launched.borrow_mut().insert(
             launch.session,
             Launched {

@@ -173,6 +173,10 @@ use crate::waker::WM_APP_FRAME;
 use crate::waker::WM_APP_SWITCH;
 use crate::window_input::View;
 use crate::window_input::WindowInput;
+use crate::yuv::GpuDeviceSlot;
+
+/// Shared handle to the live presenter's GPU device for zero-copy decode.
+pub type SharedGpu = GpuDeviceSlot;
 
 /// The window class; `gwin-verify present` finds the window by it.
 pub const CLASS_NAME: PCWSTR = w!("gliff-windows");
@@ -365,6 +369,7 @@ pub struct App {
     retry_armed: Last<Option<Instant>>,
     stats_out: Option<PathBuf>,
     show_stats: bool,
+    gpu_share: SharedGpu,
 }
 
 /// What `App::new` needs.
@@ -372,6 +377,7 @@ pub struct AppParts {
     pub hwnd: HWND,
     pub adapter_choice: AdapterChoice,
     pub presenter: Presenter,
+    pub gpu_share: SharedGpu,
     pub tabs: Tabs,
     pub set: SessionSet<SessionHandle>,
     pub launched: LaunchBook,
@@ -427,6 +433,7 @@ impl App {
             retry_armed: Last::new(),
             stats_out: parts.stats_out,
             show_stats: false,
+            gpu_share: parts.gpu_share,
             screen: RefCell::new((MonitorInfo::default(), (0, 0, 0, 0))),
         }
     }
@@ -867,8 +874,14 @@ impl App {
         self.presenter = None;
         self.ready = false;
         match Presenter::new(self.hwnd, client_size(self.hwnd), self.adapter_choice) {
-            Ok(presenter) => self.presenter = Some(presenter),
-            Err(e) => crate::logging::line(&format!("presenter recreate failed: {e}")),
+            Ok(presenter) => {
+                self.gpu_share.set(presenter.gpu_device());
+                self.presenter = Some(presenter);
+            }
+            Err(e) => {
+                self.gpu_share.set(None);
+                crate::logging::line(&format!("presenter recreate failed: {e}"));
+            }
         }
         self.sync_overlay();
     }

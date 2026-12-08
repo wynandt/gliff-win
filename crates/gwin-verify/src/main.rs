@@ -67,6 +67,7 @@ struct Cli {
 pub enum DecoderChoice {
     Cpu,
     Gpu,
+    GpuZeroCopy,
     Both,
 }
 

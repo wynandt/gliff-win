@@ -10,6 +10,10 @@
 //! builds a new one on the same window (a swap chain is bound to its
 //! `HWND`, so the old one must go first).
 
+use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
+
 use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::Foundation::DXGI_STATUS_OCCLUDED;
 use windows::Win32::Foundation::E_FAIL;
@@ -23,15 +27,19 @@ use windows::Win32::Graphics::Direct3D::D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCOMPILE_OPTIMIZATION_LEVEL3;
 use windows::Win32::Graphics::Direct3D::Fxc::D3DCompile;
 use windows::Win32::Graphics::Direct3D::ID3DBlob;
+use windows::Win32::Graphics::Direct3D11::D3D11_BIND_CONSTANT_BUFFER;
 use windows::Win32::Graphics::Direct3D11::D3D11_BIND_RENDER_TARGET;
 use windows::Win32::Graphics::Direct3D11::D3D11_BIND_SHADER_RESOURCE;
 use windows::Win32::Graphics::Direct3D11::D3D11_BLEND_DESC;
 use windows::Win32::Graphics::Direct3D11::D3D11_BLEND_INV_SRC_ALPHA;
 use windows::Win32::Graphics::Direct3D11::D3D11_BLEND_ONE;
 use windows::Win32::Graphics::Direct3D11::D3D11_BLEND_OP_ADD;
+use windows::Win32::Graphics::Direct3D11::D3D11_BUFFER_DESC;
 use windows::Win32::Graphics::Direct3D11::D3D11_COLOR_WRITE_ENABLE_ALL;
 use windows::Win32::Graphics::Direct3D11::D3D11_COMPARISON_NEVER;
+use windows::Win32::Graphics::Direct3D11::D3D11_CREATE_DEVICE_BGRA_SUPPORT;
 use windows::Win32::Graphics::Direct3D11::D3D11_CREATE_DEVICE_FLAG;
+use windows::Win32::Graphics::Direct3D11::D3D11_CREATE_DEVICE_VIDEO_SUPPORT;
 use windows::Win32::Graphics::Direct3D11::D3D11_FILTER;
 use windows::Win32::Graphics::Direct3D11::D3D11_FILTER_MIN_MAG_MIP_LINEAR;
 use windows::Win32::Graphics::Direct3D11::D3D11_FILTER_MIN_MAG_MIP_POINT;
@@ -44,8 +52,10 @@ use windows::Win32::Graphics::Direct3D11::D3D11_USAGE_DEFAULT;
 use windows::Win32::Graphics::Direct3D11::D3D11_VIEWPORT;
 use windows::Win32::Graphics::Direct3D11::D3D11CreateDevice;
 use windows::Win32::Graphics::Direct3D11::ID3D11BlendState;
+use windows::Win32::Graphics::Direct3D11::ID3D11Buffer;
 use windows::Win32::Graphics::Direct3D11::ID3D11Device;
 use windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext;
+use windows::Win32::Graphics::Direct3D11::ID3D11Multithread;
 use windows::Win32::Graphics::Direct3D11::ID3D11PixelShader;
 use windows::Win32::Graphics::Direct3D11::ID3D11RenderTargetView;
 use windows::Win32::Graphics::Direct3D11::ID3D11SamplerState;
@@ -86,6 +96,8 @@ use windows::core::PCSTR;
 use windows::core::s;
 
 use crate::cli::AdapterChoice;
+use crate::gpu_decode::Nv12Picture;
+use crate::gpu_decode::SharedD3d11;
 use crate::layout::Filter;
 use crate::layout::Viewport;
 use crate::output_list::OutputList;
@@ -95,8 +107,11 @@ use crate::present_log::PresentOutcome;
 use crate::present_math::PRESENT_HLSL;
 use crate::stats_out::AdapterInfo;
 use crate::stats_out::SwapChainInfo;
+use crate::yuv::GpuDevice;
 use crate::yuv::Sampling;
 use crate::yuv::YuvFrame;
+
+static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 /// Two buffers, flip-discard: the minimum for flip model, and with a
 /// frame latency of 1 the waitable paces us to the display.
@@ -109,16 +124,21 @@ const BACK_FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
 /// `ALLOW_TEARING`.
 const SWAP_FLAGS: DXGI_SWAP_CHAIN_FLAG = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
 
-/// The stream-sized textures: three planes in, one RGB picture out.
+/// The stream-sized textures: RGB output plus optional CPU-upload plane
+/// textures when presenting software/readback frames.
 struct Planes {
     size: (u32, u32),
+    cpu: Option<CpuPlanes>,
+    rgb_rtv: ID3D11RenderTargetView,
+    rgb_srv: Option<ID3D11ShaderResourceView>,
+}
+
+struct CpuPlanes {
     sampling: Sampling,
     y: ID3D11Texture2D,
     u: ID3D11Texture2D,
     v: ID3D11Texture2D,
     srvs: [Option<ID3D11ShaderResourceView>; 3],
-    rgb_rtv: ID3D11RenderTargetView,
-    rgb_srv: Option<ID3D11ShaderResourceView>,
 }
 
 struct StatsTexture {
@@ -135,6 +155,8 @@ pub struct Presenter {
     overlay: Option<StatsTexture>,
     device: ID3D11Device,
     context: ID3D11DeviceContext,
+    video_capable: bool,
+    generation: u64,
     swap_chain: IDXGISwapChain2,
     waitable: HANDLE,
     size: (u32, u32),
@@ -144,8 +166,12 @@ pub struct Presenter {
     has_picture: bool,
     vs: ID3D11VertexShader,
     ps_yuv: ID3D11PixelShader,
+    ps_nv12: ID3D11PixelShader,
+    ps_dual_nv12: ID3D11PixelShader,
     ps_blit: ID3D11PixelShader,
     ps_stats: ID3D11PixelShader,
+    frame_params: ID3D11Buffer,
+    last_half_h: u32,
     stats_blend: ID3D11BlendState,
     point: Option<ID3D11SamplerState>,
     linear: Option<ID3D11SamplerState>,
@@ -172,22 +198,51 @@ impl Presenter {
         };
         // SAFETY: the out pointers are live locals; an explicit adapter
         // goes with D3D_DRIVER_TYPE_UNKNOWN, none with HARDWARE.
-        unsafe {
+        let video_capable = unsafe {
             D3D11CreateDevice(
                 base.as_ref(),
                 driver,
                 HMODULE::default(),
-                D3D11_CREATE_DEVICE_FLAG(0),
+                D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
                 Some(&[D3D_FEATURE_LEVEL_11_0]),
                 D3D11_SDK_VERSION,
                 Some(&mut device),
                 None,
                 Some(&mut context),
-            )?;
+            )
+            .is_ok()
+        };
+        if !video_capable {
+            // SAFETY: fallback without video support when the driver refuses it.
+            unsafe {
+                D3D11CreateDevice(
+                    base.as_ref(),
+                    driver,
+                    HMODULE::default(),
+                    D3D11_CREATE_DEVICE_FLAG(0),
+                    Some(&[D3D_FEATURE_LEVEL_11_0]),
+                    D3D11_SDK_VERSION,
+                    Some(&mut device),
+                    None,
+                    Some(&mut context),
+                )?;
+            }
         }
         let device: ID3D11Device = device.expect("D3D11CreateDevice succeeded without a device");
         let context: ID3D11DeviceContext =
             context.expect("D3D11CreateDevice succeeded without a context");
+        let video_capable = if video_capable {
+            device
+                .cast::<ID3D11Multithread>()
+                // SAFETY: enables thread-safe immediate-context sharing with GPU decode.
+                .map(|mt| unsafe {
+                    let _ = mt.SetMultithreadProtected(true);
+                })
+                .is_ok()
+        } else {
+            false
+        };
+        let generation = NEXT_GENERATION.fetch_add(1, Ordering::Relaxed);
         let info = adapter_info(&device, choice, monitor)?;
 
         let size = (size.0.max(1), size.1.max(1));
@@ -221,6 +276,8 @@ impl Presenter {
 
         let vs_code = compile(s!("vs_full"), s!("vs_5_0"))?;
         let yuv_code = compile(s!("ps_yuv"), s!("ps_5_0"))?;
+        let nv12_code = compile(s!("ps_nv12"), s!("ps_5_0"))?;
+        let dual_nv12_code = compile(s!("ps_dual_nv12"), s!("ps_5_0"))?;
         let blit_code = compile(s!("ps_blit"), s!("ps_5_0"))?;
         let stats_code = compile(s!("ps_stats"), s!("ps_5_0"))?;
         let mut ps_stats = None;
@@ -238,14 +295,28 @@ impl Presenter {
         };
         let mut vs = None;
         let mut ps_yuv = None;
+        let mut ps_nv12 = None;
+        let mut ps_dual_nv12 = None;
         let mut ps_blit = None;
+        let mut frame_params = None;
+        let cb_desc = D3D11_BUFFER_DESC {
+            ByteWidth: 16,
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+            StructureByteStride: 0,
+        };
         // SAFETY: the byte code slices are live blobs from D3DCompile.
         unsafe {
             device.CreatePixelShader(blob_bytes(&stats_code), None, Some(&mut ps_stats))?;
             device.CreateBlendState(&blend, Some(&mut stats_blend))?;
             device.CreateVertexShader(blob_bytes(&vs_code), None, Some(&mut vs))?;
             device.CreatePixelShader(blob_bytes(&yuv_code), None, Some(&mut ps_yuv))?;
+            device.CreatePixelShader(blob_bytes(&nv12_code), None, Some(&mut ps_nv12))?;
+            device.CreatePixelShader(blob_bytes(&dual_nv12_code), None, Some(&mut ps_dual_nv12))?;
             device.CreatePixelShader(blob_bytes(&blit_code), None, Some(&mut ps_blit))?;
+            device.CreateBuffer(&cb_desc, None, Some(&mut frame_params))?;
         }
         let point = sampler(&device, D3D11_FILTER_MIN_MAG_MIP_POINT)?;
         let linear = sampler(&device, D3D11_FILTER_MIN_MAG_MIP_LINEAR)?;
@@ -254,6 +325,8 @@ impl Presenter {
             overlay: None,
             device,
             context,
+            video_capable,
+            generation,
             swap_chain,
             waitable,
             size,
@@ -262,8 +335,12 @@ impl Presenter {
             has_picture: false,
             vs: vs.expect("CreateVertexShader succeeded without a shader"),
             ps_yuv: ps_yuv.expect("CreatePixelShader succeeded without ps_yuv"),
+            ps_nv12: ps_nv12.expect("CreatePixelShader succeeded without ps_nv12"),
+            ps_dual_nv12: ps_dual_nv12.expect("CreatePixelShader succeeded without ps_dual_nv12"),
             ps_blit: ps_blit.expect("CreatePixelShader succeeded without ps_blit"),
             ps_stats: ps_stats.expect("CreatePixelShader succeeded without ps_stats"),
+            frame_params: frame_params.expect("CreateBuffer succeeded without frame_params"),
+            last_half_h: 0,
             stats_blend: stats_blend.expect("CreateBlendState succeeded without stats_blend"),
             point,
             linear,
@@ -286,6 +363,19 @@ impl Presenter {
 
     pub fn adapter(&self) -> &AdapterInfo {
         &self.adapter
+    }
+
+    /// A shareable handle to this D3D11 video device for zero-copy GPU decode.
+    pub fn gpu_device(&self) -> Option<Arc<dyn GpuDevice>> {
+        if !self.video_capable {
+            return None;
+        }
+        Some(Arc::new(SharedD3d11 {
+            device: self.device.clone(),
+            context: self.context.clone(),
+            adapter: self.adapter.name.clone(),
+            generation: self.generation,
+        }))
     }
 
     /// The swap chain as created, for the stats file.
@@ -320,7 +410,8 @@ impl Presenter {
         Ok(())
     }
 
-    /// Upload `frame`, convert it, draw it into `viewport` and present.
+    /// Upload `frame` (or bind its zero-copy GPU NV12 views directly), convert
+    /// it, draw it into `viewport` and present.
     pub fn present(
         &mut self,
         frame: &YuvFrame,
@@ -328,27 +419,107 @@ impl Presenter {
         filter: Filter,
     ) -> windows::core::Result<PresentOutcome> {
         let size = frame.size();
-        let sampling = frame.sampling();
-        if self
-            .planes
-            .as_ref()
-            .is_none_or(|p| p.size != size || p.sampling != sampling)
+        let (w, h) = size;
+        if let Some(pic) = frame
+            .gpu_surface()
+            .and_then(|s| s.as_any().downcast_ref::<Nv12Picture>())
         {
+            if pic.generation != self.generation {
+                return self.redraw(viewport, filter);
+            }
+            if self.planes.as_ref().is_none_or(|p| p.size != size) {
+                self.planes = None;
+                self.has_picture = false;
+                self.planes = Some(self.make_rgb_target(size)?);
+            }
+            let planes = self.planes.as_ref().expect("planes were just made");
+            let half_h = h / 2;
+            // SAFETY: all textures and SRVs belong to this shared device; SRVs
+            // are unbound after Draw before the texture pool can reuse them.
+            unsafe {
+                let ctx = &self.context;
+                if half_h != self.last_half_h {
+                    let params: [u32; 4] = [half_h, 0, 0, 0];
+                    ctx.UpdateSubresource(
+                        &self.frame_params,
+                        0,
+                        None,
+                        params.as_ptr().cast(),
+                        0,
+                        0,
+                    );
+                    self.last_half_h = half_h;
+                }
+                ctx.OMSetBlendState(None, None, u32::MAX);
+                ctx.PSSetShaderResources(3, Some(&[None]));
+                ctx.OMSetRenderTargets(Some(&[Some(planes.rgb_rtv.clone())]), None);
+                ctx.RSSetViewports(Some(&[d3d_viewport(Viewport {
+                    x: 0,
+                    y: 0,
+                    width: w,
+                    height: h,
+                })]));
+                ctx.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                ctx.VSSetShader(&self.vs, None);
+                let main = pic.main.inner();
+                match &pic.aux {
+                    None => {
+                        ctx.PSSetShader(&self.ps_nv12, None);
+                        ctx.PSSetShaderResources(0, Some(&[Some(main.y_srv.clone())]));
+                        ctx.PSSetShaderResources(4, Some(&[Some(main.uv_srv.clone())]));
+                        ctx.Draw(3, 0);
+                        ctx.PSSetShaderResources(0, Some(&[None]));
+                        ctx.PSSetShaderResources(4, Some(&[None]));
+                    }
+                    Some(aux) => {
+                        let aux = aux.inner();
+                        ctx.PSSetShader(&self.ps_dual_nv12, None);
+                        ctx.PSSetConstantBuffers(0, Some(&[Some(self.frame_params.clone())]));
+                        ctx.PSSetShaderResources(0, Some(&[Some(main.y_srv.clone())]));
+                        ctx.PSSetShaderResources(
+                            4,
+                            Some(&[
+                                Some(main.uv_srv.clone()),
+                                Some(aux.y_srv.clone()),
+                                Some(aux.uv_srv.clone()),
+                            ]),
+                        );
+                        ctx.Draw(3, 0);
+                        ctx.PSSetShaderResources(0, Some(&[None]));
+                        ctx.PSSetShaderResources(4, Some(&[None, None, None]));
+                    }
+                }
+            }
+            self.has_picture = true;
+            return self.redraw(viewport, filter);
+        }
+
+        let sampling = frame.sampling();
+        if self.planes.as_ref().is_none_or(|p| p.size != size) {
             self.planes = None;
             self.has_picture = false;
-            self.planes = Some(self.make_planes(size, sampling)?);
+            self.planes = Some(self.make_rgb_target(size)?);
+        }
+        let need_cpu = self
+            .planes
+            .as_ref()
+            .and_then(|p| p.cpu.as_ref())
+            .is_none_or(|c| c.sampling != sampling);
+        if need_cpu {
+            let cpu = self.make_cpu_planes(size, sampling)?;
+            self.planes.as_mut().expect("planes exist").cpu = Some(cpu);
         }
         let planes = self.planes.as_ref().expect("planes were just made");
-        let (w, h) = size;
+        let cpu = planes.cpu.as_ref().expect("cpu planes were just made");
         let (cw, _) = sampling.chroma_size(size);
         // SAFETY: each source slice holds exactly one plane of `size` and
         // `sampling` (YuvFrame's invariant: tight strides w and the chroma
         // width, even sides), and the textures were made for both.
         unsafe {
             let ctx = &self.context;
-            ctx.UpdateSubresource(&planes.y, 0, None, frame.y().as_ptr().cast(), w, 0);
-            ctx.UpdateSubresource(&planes.u, 0, None, frame.u().as_ptr().cast(), cw, 0);
-            ctx.UpdateSubresource(&planes.v, 0, None, frame.v().as_ptr().cast(), cw, 0);
+            ctx.UpdateSubresource(&cpu.y, 0, None, frame.y().as_ptr().cast(), w, 0);
+            ctx.UpdateSubresource(&cpu.u, 0, None, frame.u().as_ptr().cast(), cw, 0);
+            ctx.UpdateSubresource(&cpu.v, 0, None, frame.v().as_ptr().cast(), cw, 0);
             ctx.OMSetBlendState(None, None, u32::MAX);
             ctx.PSSetShaderResources(3, Some(&[None]));
             ctx.OMSetRenderTargets(Some(&[Some(planes.rgb_rtv.clone())]), None);
@@ -361,7 +532,7 @@ impl Presenter {
             ctx.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             ctx.VSSetShader(&self.vs, None);
             ctx.PSSetShader(&self.ps_yuv, None);
-            ctx.PSSetShaderResources(0, Some(&planes.srvs));
+            ctx.PSSetShaderResources(0, Some(&cpu.srvs));
             ctx.Draw(3, 0);
             ctx.PSSetShaderResources(0, Some(&[None, None, None]));
         }
@@ -490,21 +661,33 @@ impl Presenter {
         }
     }
 
-    fn make_planes(&self, (w, h): (u32, u32), sampling: Sampling) -> windows::core::Result<Planes> {
+    fn make_rgb_target(&self, (w, h): (u32, u32)) -> windows::core::Result<Planes> {
+        let rgb = self.texture((w, h), BACK_FORMAT, Bind::ReadWrite)?;
+        let mut rtv = None;
+        // SAFETY: view on a texture of this device, default desc.
+        unsafe {
+            self.device
+                .CreateRenderTargetView(&rgb, None, Some(&mut rtv))?;
+        }
+        Ok(Planes {
+            size: (w, h),
+            cpu: None,
+            rgb_rtv: rtv.expect("CreateRenderTargetView succeeded without a view"),
+            rgb_srv: Some(self.srv(&rgb)?),
+        })
+    }
+
+    fn make_cpu_planes(
+        &self,
+        (w, h): (u32, u32),
+        sampling: Sampling,
+    ) -> windows::core::Result<CpuPlanes> {
         let chroma = sampling.chroma_size((w, h));
         let y = self.texture((w, h), DXGI_FORMAT_R8_UNORM, Bind::Read)?;
         let u = self.texture(chroma, DXGI_FORMAT_R8_UNORM, Bind::Read)?;
         let v = self.texture(chroma, DXGI_FORMAT_R8_UNORM, Bind::Read)?;
-        let rgb = self.texture((w, h), BACK_FORMAT, Bind::ReadWrite)?;
-        let mut rtv = None;
-        // SAFETY: views on textures of this device, default descs.
-        let srvs = unsafe {
-            self.device
-                .CreateRenderTargetView(&rgb, None, Some(&mut rtv))?;
-            [self.srv(&y)?, self.srv(&u)?, self.srv(&v)?]
-        };
-        Ok(Planes {
-            size: (w, h),
+        let srvs = [self.srv(&y)?, self.srv(&u)?, self.srv(&v)?];
+        Ok(CpuPlanes {
             sampling,
             srvs: [
                 Some(srvs[0].clone()),
@@ -514,8 +697,6 @@ impl Presenter {
             y,
             u,
             v,
-            rgb_rtv: rtv.expect("CreateRenderTargetView succeeded without a view"),
-            rgb_srv: Some(self.srv(&rgb)?),
         })
     }
 
@@ -758,4 +939,248 @@ fn adapter_info(
         choice: choice.name().to_string(),
         drives_monitor: drives(&adapter, monitor)?,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use gliff_proto::msg::ChromaMode;
+    use gliff_sw::Encoder;
+    use gliff_sw::EncoderSettings;
+    use windows::Win32::Graphics::Direct3D11::D3D11_CPU_ACCESS_READ;
+    use windows::Win32::Graphics::Direct3D11::D3D11_MAP_READ;
+    use windows::Win32::Graphics::Direct3D11::D3D11_MAPPED_SUBRESOURCE;
+    use windows::Win32::Graphics::Direct3D11::D3D11_USAGE_STAGING;
+
+    use super::*;
+    use crate::decode::CpuDecoder;
+    use crate::gpu_decode::GpuDecoder;
+
+    fn test_pattern(width: u32, height: u32) -> Vec<u8> {
+        let mut px = Vec::with_capacity((width * height * 4) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                let edge = (x / 7 + y / 5).is_multiple_of(2);
+                px.extend_from_slice(&[
+                    (x * 255 / width) as u8,
+                    if edge { 230 } else { 20 },
+                    (y * 255 / height) as u8,
+                    255,
+                ]);
+            }
+        }
+        px
+    }
+
+    #[test]
+    fn zero_copy_nv12_and_dual_nv12_shaders_match_cpu_bgra() {
+        let mut device = None;
+        let mut context = None;
+        // SAFETY: creating an offscreen hardware D3D11 video device; skips if unavailable.
+        let created = unsafe {
+            D3D11CreateDevice(
+                None,
+                D3D_DRIVER_TYPE_HARDWARE,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                Some(&[D3D_FEATURE_LEVEL_11_0]),
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )
+        };
+        if created.is_err() {
+            return;
+        }
+        let device = device.expect("device");
+        let context = context.expect("context");
+        let Ok(mt) = device.cast::<ID3D11Multithread>() else {
+            return;
+        };
+        // SAFETY: enables thread-safe immediate-context sharing.
+        unsafe {
+            let _ = mt.SetMultithreadProtected(true);
+        }
+        let shared: Arc<dyn GpuDevice> = Arc::new(SharedD3d11 {
+            device: device.clone(),
+            context: context.clone(),
+            adapter: "test".to_owned(),
+            generation: 1,
+        });
+        let Ok(mut gpu) = GpuDecoder::with_device(shared) else {
+            return;
+        };
+        assert!(gpu.is_zero_copy());
+
+        let vs_code = compile(s!("vs_full"), s!("vs_5_0")).expect("vs_full");
+        let nv12_code = compile(s!("ps_nv12"), s!("ps_5_0")).expect("ps_nv12");
+        let dual_code = compile(s!("ps_dual_nv12"), s!("ps_5_0")).expect("ps_dual_nv12");
+        let (mut vs, mut ps_nv12, mut ps_dual, mut cb) = (None, None, None, None);
+        let cb_desc = D3D11_BUFFER_DESC {
+            ByteWidth: 16,
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_CONSTANT_BUFFER.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+            StructureByteStride: 0,
+        };
+        // SAFETY: blobs and descriptor are valid locals on the live device.
+        unsafe {
+            device
+                .CreateVertexShader(blob_bytes(&vs_code), None, Some(&mut vs))
+                .expect("vs");
+            device
+                .CreatePixelShader(blob_bytes(&nv12_code), None, Some(&mut ps_nv12))
+                .expect("ps_nv12");
+            device
+                .CreatePixelShader(blob_bytes(&dual_code), None, Some(&mut ps_dual))
+                .expect("ps_dual_nv12");
+            device
+                .CreateBuffer(&cb_desc, None, Some(&mut cb))
+                .expect("cbuffer");
+        }
+        let vs = vs.expect("vs");
+        let ps_nv12 = ps_nv12.expect("ps_nv12");
+        let ps_dual = ps_dual.expect("ps_dual_nv12");
+        let cb = cb.expect("cbuffer");
+
+        let (w, h) = (320u32, 180u32);
+        let rt_desc = D3D11_TEXTURE2D_DESC {
+            Width: w,
+            Height: h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: BACK_FORMAT,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let stage_desc = D3D11_TEXTURE2D_DESC {
+            Usage: D3D11_USAGE_STAGING,
+            BindFlags: 0,
+            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+            ..rt_desc
+        };
+        let (mut rt_tex, mut rtv, mut stage_tex) = (None, None, None);
+        // SAFETY: descriptors are valid on this device.
+        unsafe {
+            device
+                .CreateTexture2D(&rt_desc, None, Some(&mut rt_tex))
+                .expect("rt tex");
+            let rt_tex = rt_tex.expect("rt tex");
+            device
+                .CreateRenderTargetView(&rt_tex, None, Some(&mut rtv))
+                .expect("rtv");
+            device
+                .CreateTexture2D(&stage_desc, None, Some(&mut stage_tex))
+                .expect("stage tex");
+            let rtv = rtv.expect("rtv");
+            let stage_tex = stage_tex.expect("stage tex");
+            let params: [u32; 4] = [h / 2, 0, 0, 0];
+            context.UpdateSubresource(&cb, 0, None, params.as_ptr().cast(), 0, 0);
+
+            for chroma in [ChromaMode::Single420, ChromaMode::Dual420] {
+                let dual = chroma == ChromaMode::Dual420;
+                let mut encoder = Encoder::new(
+                    EncoderSettings {
+                        width: w,
+                        height: h,
+                        bitrate: 4_000_000,
+                        framerate: 30,
+                    },
+                    dual,
+                )
+                .expect("encoder");
+                let encoded = encoder
+                    .encode_bgra(&test_pattern(w, h), true)
+                    .expect("encode");
+                let aux = encoded.aux.as_deref().unwrap_or(&[]);
+
+                let mut cpu = CpuDecoder::new().expect("cpu");
+                cpu.reset(chroma).expect("cpu reset");
+                let cpu_frame = cpu
+                    .decode(&encoded.main, aux)
+                    .expect("cpu decode")
+                    .or_else(|| cpu.flush().expect("cpu flush"))
+                    .expect("cpu picture");
+                let cpu_bgra = cpu_frame.to_bgra();
+
+                gpu.reset(chroma).expect("gpu reset");
+                let gpu_frame = gpu
+                    .decode(&encoded.main, aux)
+                    .expect("gpu decode")
+                    .expect("gpu picture");
+                let pic = gpu_frame
+                    .gpu_surface()
+                    .and_then(|s| s.as_any().downcast_ref::<Nv12Picture>())
+                    .expect("zero-copy Nv12Picture");
+
+                context.OMSetBlendState(None, None, u32::MAX);
+                context.OMSetRenderTargets(Some(&[Some(rtv.clone())]), None);
+                context.RSSetViewports(Some(&[d3d_viewport(Viewport {
+                    x: 0,
+                    y: 0,
+                    width: w,
+                    height: h,
+                })]));
+                context.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                context.VSSetShader(&vs, None);
+                let main = pic.main.inner();
+                match &pic.aux {
+                    None => {
+                        context.PSSetShader(&ps_nv12, None);
+                        context.PSSetShaderResources(0, Some(&[Some(main.y_srv.clone())]));
+                        context.PSSetShaderResources(4, Some(&[Some(main.uv_srv.clone())]));
+                        context.Draw(3, 0);
+                        context.PSSetShaderResources(0, Some(&[None]));
+                        context.PSSetShaderResources(4, Some(&[None]));
+                    }
+                    Some(aux) => {
+                        let aux = aux.inner();
+                        context.PSSetShader(&ps_dual, None);
+                        context.PSSetConstantBuffers(0, Some(&[Some(cb.clone())]));
+                        context.PSSetShaderResources(0, Some(&[Some(main.y_srv.clone())]));
+                        context.PSSetShaderResources(
+                            4,
+                            Some(&[
+                                Some(main.uv_srv.clone()),
+                                Some(aux.y_srv.clone()),
+                                Some(aux.uv_srv.clone()),
+                            ]),
+                        );
+                        context.Draw(3, 0);
+                        context.PSSetShaderResources(0, Some(&[None]));
+                        context.PSSetShaderResources(4, Some(&[None, None, None]));
+                    }
+                }
+                context.CopyResource(&stage_tex, &rt_tex);
+                let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+                context
+                    .Map(&stage_tex, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                    .expect("map");
+                let pitch = mapped.RowPitch as usize;
+                let base = mapped.pData as *const u8;
+                let mut max_diff = 0u8;
+                for y in 0..h as usize {
+                    let gpu_row = std::slice::from_raw_parts(base.add(y * pitch), w as usize * 4);
+                    let cpu_row = &cpu_bgra.pixels[y * w as usize * 4..(y + 1) * w as usize * 4];
+                    for (g, c) in gpu_row.iter().zip(cpu_row) {
+                        max_diff = max_diff.max(g.abs_diff(*c));
+                    }
+                }
+                context.Unmap(&stage_tex, 0);
+                assert!(
+                    max_diff <= 1,
+                    "{chroma:?}: GPU zero-copy shader differed from CPU to_bgra by {max_diff} (expected <= 1)"
+                );
+            }
+        }
+    }
 }

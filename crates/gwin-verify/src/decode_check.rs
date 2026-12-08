@@ -74,6 +74,9 @@ pub struct Run<'a> {
     /// After every unit, drain a held picture as the session does when no
     /// unit follows for `IDLE_DRAIN`: a desktop that changes now and then.
     pub idle_drain: bool,
+    /// When using GPU decode, keep decoded NV12 surfaces on VRAM (zero-copy)
+    /// instead of copying back to CPU planes.
+    pub zero_copy: bool,
 }
 
 impl Default for Run<'_> {
@@ -83,6 +86,7 @@ impl Default for Run<'_> {
             decoder: DecoderKind::Cpu,
             pace_fps: 0.0,
             idle_drain: false,
+            zero_copy: false,
         }
     }
 }
@@ -99,7 +103,12 @@ pub fn measure_with(
     run: Run<'_>,
     mut seen: impl FnMut(usize, &YuvFrame),
 ) -> anyhow::Result<Measured> {
-    let mut decoder = VideoDecoder::new(run.decoder == DecoderKind::Gpu)?;
+    let device = if run.decoder == DecoderKind::Gpu && run.zero_copy {
+        offscreen_gpu_device()?
+    } else {
+        None
+    };
+    let mut decoder = VideoDecoder::new_with_gpu(run.decoder == DecoderKind::Gpu, device)?;
     let mut notes = decoder.take_notes();
     if let Some(aux) = run.aux {
         anyhow::ensure!(
@@ -172,6 +181,18 @@ pub fn measure_with(
         notes,
         drains,
     })
+}
+
+#[cfg(windows)]
+fn offscreen_gpu_device()
+-> anyhow::Result<Option<std::sync::Arc<dyn gliff_windows::yuv::GpuDevice>>> {
+    Ok(Some(gliff_windows::gpu_decode::shared_device()?))
+}
+
+#[cfg(not(windows))]
+fn offscreen_gpu_device()
+-> anyhow::Result<Option<std::sync::Arc<dyn gliff_windows::yuv::GpuDevice>>> {
+    anyhow::bail!("zero-copy GPU decode is Windows only")
 }
 
 /// This process's user plus kernel CPU time, ms.
@@ -299,12 +320,13 @@ pub fn lines(
     idle_drain: bool,
     limits: Limits,
 ) -> Vec<Line> {
-    let timed = |kind: DecoderKind| -> Line {
+    let timed = |kind: DecoderKind, zero_copy: bool| -> Line {
         let run = Run {
             aux,
             decoder: kind,
             pace_fps,
             idle_drain,
+            zero_copy,
         };
         match measure_with(clip, run, |_, _| {}) {
             Ok(m) => {
@@ -312,6 +334,9 @@ pub fn lines(
                     .with("dual420", aux.is_some())
                     .with("pace_fps", pace_fps)
                     .with("drains", m.drains);
+                if zero_copy {
+                    line = line.with("zero_copy", true);
+                }
                 if kind == DecoderKind::Gpu && m.decoder != "gpu" {
                     line.ok = false;
                 }
@@ -324,10 +349,14 @@ pub fn lines(
         }
     };
     match choice {
-        crate::DecoderChoice::Cpu => vec![timed(DecoderKind::Cpu)],
-        crate::DecoderChoice::Gpu => vec![timed(DecoderKind::Gpu)],
+        crate::DecoderChoice::Cpu => vec![timed(DecoderKind::Cpu, false)],
+        crate::DecoderChoice::Gpu => vec![timed(DecoderKind::Gpu, false)],
+        crate::DecoderChoice::GpuZeroCopy => vec![timed(DecoderKind::Gpu, true)],
         crate::DecoderChoice::Both => {
-            let mut out = vec![timed(DecoderKind::Cpu), timed(DecoderKind::Gpu)];
+            let mut out = vec![
+                timed(DecoderKind::Cpu, false),
+                timed(DecoderKind::Gpu, false),
+            ];
             out.push(match compare(clip, aux, idle_drain) {
                 Ok((c, cpu, gpu)) => {
                     let ok = c.differ == 0
