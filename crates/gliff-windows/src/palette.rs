@@ -4,14 +4,31 @@
 //! Translucent fills are stored as the solid colour they make over the strip,
 //! because GDI fills with solid colours.
 
-/// An opaque colour.
+/// An opaque colour. Constructed only in [`Palette`] (or decoded from a
+/// rendered pixel via [`Rgb::from_xrgb`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Rgb(pub u8, pub u8, pub u8);
+pub struct Rgb(u8, u8, u8);
 
 impl Rgb {
     /// From `0xRRGGBB`.
-    pub const fn hex(value: u32) -> Self {
+    const fn hex(value: u32) -> Self {
         Rgb((value >> 16) as u8, (value >> 8) as u8, value as u8)
+    }
+
+    /// Reads an `0x00RRGGBB` pixel back from a rendered canvas (for verification
+    /// and tests, not for inventing new UI colours).
+    pub const fn from_xrgb(pixel: u32) -> Self {
+        Self::hex(pixel)
+    }
+
+    /// Red, green and blue channels.
+    pub const fn channels(self) -> (u8, u8, u8) {
+        (self.0, self.1, self.2)
+    }
+
+    /// The `0x00RRGGBB` layout the software canvas and GDI DIB use.
+    pub const fn xrgb(self) -> u32 {
+        (self.0 as u32) << 16 | (self.1 as u32) << 8 | self.2 as u32
     }
 
     /// The `COLORREF` layout GDI takes: `0x00BBGGRR`.
@@ -70,12 +87,18 @@ pub struct Palette {
     /// The failure panel's primary button, and under the pointer.
     pub primary: Rgb,
     pub primary_hover: Rgb,
+    /// The picture area behind the failure panel.
+    pub panel_backdrop: Rgb,
+    /// The stats-overlay mask fill and text ink.
+    pub overlay_fill: Rgb,
+    pub overlay_text: Rgb,
 }
 
 impl Palette {
     pub const DARK: Palette = {
         let strip = Rgb::hex(0x30_30_30);
         let white = Rgb::hex(0xff_ff_ff);
+        let black = Rgb::hex(0x00_00_00);
         let field = Rgb::hex(0x1e_1e_1e);
         let go = Rgb::hex(0x3d_3d_3d);
         Palette {
@@ -97,6 +120,9 @@ impl Palette {
             go_hover: white.over(go, 18),
             primary: Rgb::hex(0x35_84_e4),
             primary_hover: white.over(Rgb::hex(0x35_84_e4), 36),
+            panel_backdrop: black,
+            overlay_fill: black,
+            overlay_text: white,
         }
     };
 }

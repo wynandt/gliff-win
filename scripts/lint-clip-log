@@ -63,6 +63,9 @@ def code_of(line):
     return line.split("//", 1)[0]
 
 
+CLIPBOARD_LOG_LITERAL = re.compile(r'"clipboard:')
+
+
 def problems(path, text):
     found = []
     if CLIP_MODULE.match(path) and not LOG_MODULE.match(path) and not TEST_FILE.search(path):
@@ -70,6 +73,11 @@ def problems(path, text):
             m = SIDE_CHANNELS.search(code_of(line))
             if m:
                 found.append(f"{path}:{number}: writes by itself ({m.group(0).strip()}); use clip_log::emit")
+    elif path.startswith(SRC) and not LOG_MODULE.match(path) and not TEST_FILE.search(path):
+        for number, line in enumerate(text.split("\n"), 1):
+            no_comment = line.split("//", 1)[0]
+            if CLIPBOARD_LOG_LITERAL.search(no_comment) and SIDE_CHANNELS.search(code_of(line)):
+                found.append(f"{path}:{number}: writes a clipboard: line outside clip_log; use clip_log::emit")
     if path == SRC + "clip_log.rs":
         cut = TEST_CODE.search(text)
         lines = (text[: cut.start()] if cut else text).split("\n")
@@ -116,13 +124,14 @@ SELF_TEST_BAD = {
     SRC + "clip_log.rs#lossy": "fn f(p: X) { p.to_string_lossy(); }",
     SRC + "clip_log.rs#unmarked": "fn of(mime: &str) -> Self { Self }",
     SRC + "clip_log.rs#far": "// clip-log: mime-name\n\nfn a() {}\nfn of(mime: &str) -> Self { Self }",
+    SRC + "app.rs#direct": 'fn f() { logging::line("clipboard: not started: secret"); }',
 }
 
 SELF_TEST_OK = {
     SRC + "clip_win.rs": 'use crate::clip_log::emit; fn f() { emit(1); } // logging::line',
     SRC + "clip_win/tests.rs": 'fn f() { println!("x"); }',
     SRC + "clip_engine/tests/logged.rs": 'fn f() { println!("x"); }',
-    SRC + "app.rs": 'fn f() { logging::line("clipboard: off"); }',
+    SRC + "app.rs": 'fn f() { crate::clip_log::emit(Event::Disabled); }',
     SRC + "clip_log.rs": (
         "// A String in a comment is fine.\n"
         "pub enum Event { Name(&'static str), N(u32) }\n"

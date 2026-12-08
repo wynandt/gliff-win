@@ -368,7 +368,10 @@ async fn run(
         match clip_link::spawn(port, send) {
             Ok(engine) => Some(engine),
             Err(e) => {
-                crate::logging::line(&format!("clipboard: engine thread: io_{:?}", e.kind()));
+                crate::clip_log::emit(crate::clip_log::Event::StartFailed {
+                    component: crate::clip_log::StartComponent::Engine,
+                    kind: e.kind(),
+                });
                 None
             }
         }

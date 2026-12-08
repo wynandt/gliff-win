@@ -1,6 +1,6 @@
 //! Device-pixel text layout. It has no input target or video geometry effect.
 
-use crate::palette::Rgb;
+use crate::palette::Palette;
 use crate::strip::draw::Op;
 use crate::strip::{Measure, Rect};
 
@@ -71,7 +71,7 @@ pub fn layout(
             bottom: size.1,
         },
         radius: 0,
-        fill: Rgb(0, 0, 0),
+        fill: Palette::DARK.overlay_fill,
     }];
     for (i, text) in lines.into_iter().enumerate() {
         let top = pad + i as i32 * line_height;
@@ -84,7 +84,7 @@ pub fn layout(
             },
             text,
             size: font,
-            color: Rgb(255, 255, 255),
+            color: Palette::DARK.overlay_text,
             bold: false,
         });
     }
@@ -117,13 +117,18 @@ pub(crate) struct Bitmap {
 pub(crate) fn raster(text: &str, dpi: u32, available: (u32, u32)) -> Option<Bitmap> {
     use crate::strip_gdi::{DcMeasure, Fonts, Surface};
     let fonts = Fonts::monospace();
-    let measure_surface = Surface::new(None, 1, 1, Rgb(0, 0, 0))?;
+    let measure_surface = Surface::new(None, 1, 1, Palette::DARK.overlay_fill)?;
     let measure = DcMeasure {
         hdc: measure_surface.dc(),
         fonts: &fonts,
     };
     let l = layout(text, dpi, available, &measure)?;
-    let mut bitmap = Surface::new(None, l.size.0 as i32, l.size.1 as i32, Rgb(0, 0, 0))?;
+    let mut bitmap = Surface::new(
+        None,
+        l.size.0 as i32,
+        l.size.1 as i32,
+        Palette::DARK.overlay_fill,
+    )?;
     bitmap.draw(&fonts, &l.ops);
     Some(Bitmap {
         size: l.size,
@@ -172,17 +177,11 @@ mod tests {
         let l = layout("CPU  30 fps", 96, (800, 600), &Mono).expect("layout");
         assert!(matches!(
             l.ops[0],
-            Op::Rect {
-                fill: crate::palette::Rgb(0, 0, 0),
-                ..
-            }
+            Op::Rect { fill, .. } if fill == crate::palette::Palette::DARK.overlay_fill
         ));
         assert!(l.ops.iter().any(|op| matches!(
             op,
-            Op::Text {
-                color: crate::palette::Rgb(255, 255, 255),
-                ..
-            }
+            Op::Text { color, .. } if *color == crate::palette::Palette::DARK.overlay_text
         )));
     }
     #[test]

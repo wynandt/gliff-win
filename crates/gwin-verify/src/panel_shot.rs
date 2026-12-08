@@ -114,8 +114,7 @@ fn overlap(a: Rect, b: Rect) -> bool {
 }
 
 fn colour(px: &[u32], width: i32, x: i32, y: i32) -> Rgb {
-    let p = px[(y * width + x) as usize];
-    Rgb((p >> 16) as u8, (p >> 8) as u8, p as u8)
+    Rgb::from_xrgb(px[(y * width + x) as usize])
 }
 
 fn has_ink(px: &[u32], width: i32, r: Rect, behind: Rgb) -> bool {
@@ -159,7 +158,7 @@ pub fn problems(built: &Built, px: &[u32], text: bool, pal: &Palette) -> Vec<Str
             }
         }
     }
-    let black = Rgb(0, 0, 0);
+    let black = pal.panel_backdrop;
     let (cx, cy) = ((l.primary.left + 2), (l.primary.top + l.primary.bottom) / 2);
     if colour(px, built.width, cx, cy) != pal.primary {
         out.push("the primary button is not drawn in its colour".to_owned());

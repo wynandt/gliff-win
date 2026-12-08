@@ -1,3 +1,4 @@
 disallowed-methods = [
     { path = "std::sync::Mutex::lock", reason = "use gliff_windows::sync::lock so a poisoned mutex neither panics nor silently drops work" },
+    { path = "gliff_proto::msg::features", reason = "advertise gliff_windows::session::FEATURES, never upstream gliff_proto::msg::features" },
 ]

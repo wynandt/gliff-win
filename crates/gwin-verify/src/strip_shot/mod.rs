@@ -57,9 +57,7 @@ impl Measure for Approx {
 /// A picture of the shapes of `built`, no names.
 pub fn shapes(built: &Built, palette: &Palette) -> (Vec<u32>, i32, i32) {
     let (w, h) = (built.width, built.metrics.strip_height);
-    let c = palette.strip;
-    let mut px =
-        vec![u32::from(c.0) << 16 | u32::from(c.1) << 8 | u32::from(c.2); (w * h) as usize];
+    let mut px = vec![palette.strip.xrgb(); (w * h) as usize];
     let mut canvas = Canvas::new(&mut px, w, h);
     for op in built.ops(palette) {
         canvas.shape(&op);

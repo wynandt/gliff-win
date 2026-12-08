@@ -11,12 +11,11 @@ const PAL: Palette = Palette::DARK;
 const DPIS: [u32; 5] = [96, 120, 144, 168, 192];
 
 fn blank(w: i32, h: i32) -> Vec<u32> {
-    let c = PAL.strip;
-    vec![u32::from(c.0) << 16 | u32::from(c.1) << 8 | u32::from(c.2); (w * h) as usize]
+    vec![PAL.strip.xrgb(); (w * h) as usize]
 }
 
 fn rgb(px: u32) -> Rgb {
-    Rgb((px >> 16) as u8, (px >> 8) as u8, px as u8)
+    Rgb::from_xrgb(px)
 }
 
 fn draw_dot(state: DotState, dpi: u32, phase: u32) -> (Vec<u32>, i32) {
@@ -49,9 +48,9 @@ fn a_live_dot_has_smooth_edges_and_the_area_of_a_circle() {
         assert!(blended >= 8, "{blended} blended pixels at {dpi} dpi");
         let lit: f64 = px
             .iter()
-            .map(|p| f64::from(rgb(*p).1.saturating_sub(PAL.strip.1)))
+            .map(|p| f64::from(rgb(*p).channels().1.saturating_sub(PAL.strip.channels().1)))
             .sum::<f64>()
-            / f64::from(PAL.ok.1 - PAL.strip.1);
+            / f64::from(PAL.ok.channels().1 - PAL.strip.channels().1);
         let circle = std::f64::consts::PI * d * d / 4.0;
         assert!(
             (lit - circle).abs() / circle < 0.03,
@@ -91,7 +90,7 @@ fn a_connecting_arc_turns_and_a_stopped_ring_is_hollow() {
 fn a_rounded_rectangle_keeps_its_corners_off_and_its_middle_on() {
     let (w, h) = (40, 20);
     let mut px = blank(w, h);
-    let fill = Rgb::hex(0xffffff);
+    let fill = PAL.text;
     Canvas::new(&mut px, w, h).shape(&Op::Rect {
         rect: Rect {
             left: 4,
@@ -119,7 +118,7 @@ fn a_clip_keeps_drawing_inside_it() {
         right: 10,
         bottom: 10,
     }));
-    let white = Rgb::hex(0xffffff);
+    let white = PAL.text;
     canvas.shape(&Op::Rect {
         rect: Rect {
             left: 0,
@@ -154,7 +153,7 @@ fn text_is_left_to_the_caller() {
 fn a_line_is_whole_pixels_at_an_even_width_and_soft_when_slanted() {
     let (w, h) = (20, 20);
     let mut px = blank(w, h);
-    let white = Rgb::hex(0xffffff);
+    let white = PAL.text;
     let mut canvas = Canvas::new(&mut px, w, h);
     canvas.shape(&Op::Line {
         from: (4, 10),

@@ -275,6 +275,10 @@ async fn serve() -> anyhow::Result<()> {
                 height: mode.1,
                 scale_milli: 1000,
             }],
+            #[allow(
+                clippy::disallowed_methods,
+                reason = "fake server advertises upstream server features, not client features"
+            )]
             features: features(),
         })
         .await?;

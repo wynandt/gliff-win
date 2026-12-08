@@ -34,7 +34,7 @@ A workflow checks the dependencies on every push to `main`, on every change to
 They do not cover this repository's own code (that is clippy, tests and review),
 flaws nobody has reported yet, or a fix that upstream Gliff ships without an
 advisory. The details are in
-[docs/development.md](docs/development.md#security-scans).
+docs/development.md.
 
 ## Supported versions
 
@@ -55,4 +55,4 @@ kept small and checked:
   unpinned action or a script-injection pattern.
 
 The details and the bump procedures are in
-[docs/development.md](docs/development.md#ci-and-release).
+docs/development.md.

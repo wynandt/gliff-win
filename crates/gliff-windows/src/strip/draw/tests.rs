@@ -31,7 +31,8 @@ const PAL: Palette = Palette::DARK;
 const DPIS: [u32; 4] = [96, 120, 144, 192];
 
 fn hex(c: Rgb) -> String {
-    format!("#{:02x}{:02x}{:02x}", c.0, c.1, c.2)
+    let (r, g, b) = c.channels();
+    format!("#{r:02x}{g:02x}{b:02x}")
 }
 
 fn r(r: Rect) -> String {

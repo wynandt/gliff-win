@@ -3,7 +3,7 @@
 What Windows does that the client has to work around, and where each workaround
 lives. Each entry says what Windows does, what the code does about it, and
 where it has been tried. How the code is laid out is in
-[architecture.md](architecture.md); known limits and open issues are in
+architecture.md; known limits and open issues are in
 [KNOWN-ISSUES.md](../KNOWN-ISSUES.md).
 
 Read [Tested where](#tested-where) first: the client has run on one Windows

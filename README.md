@@ -91,7 +91,7 @@ Download `gliff-win-vX.Y.Z-x86_64-pc-windows-msvc.zip` from the
 [Releases page](https://github.com/wynandt/gliff-win/releases), unzip it
 anywhere and run `gliff-windows.exe`. It needs no installer and no other
 files. The zip also holds `gwin-verify.exe` (the check program, see
-[docs/gwin-verify.md](docs/gwin-verify.md)), `LICENSE`, `NOTICE`, `README.md`
+docs/gwin-verify.md), `LICENSE`, `NOTICE`, `README.md`
 and `CHANGELOG.md`.
 
 To check the download, compare its hash with the line for it in the release's
@@ -546,13 +546,13 @@ What is proven, and where. Numbers are from this repository's records.
 - **Held keys:** `formal/held-keys/run` model-checks that keys the client
   sends to the remote machine are released again, and that Windows is not
   left holding a key the user has let go of. It is part of `scripts/check`
-  and of CI. See [formal/held-keys](formal/held-keys/README.md).
+  and of CI. See formal/held-keys.
 - **Pictures of the UI:** `gwin-verify strip-shot` draws the tab strip's scenes
   at 100, 125, 150 and 200%, 104 pictures, and judges each (no overlap, dot size, the
   Failed dot's red, names whole). `gwin-verify panel-shot` draws the failure
   panel for each of the thirteen failures at the same four scales, 52 pictures,
   and judges them. Neither opens a window or touches input. See
-  [docs/gwin-verify.md](docs/gwin-verify.md).
+  docs/gwin-verify.md.
 - **Hardware gates** on a real Windows 11 machine against a real
   `gliff-server`:
   - Keys and pointer (an earlier build): 40 of 40 key checks, 20 of 20 pointer clicks at 200%,
@@ -567,7 +567,7 @@ What is proven, and where. Numbers are from this repository's records.
   tested are in
   [docs/windows-quirks.md](docs/windows-quirks.md#not-tested-anywhere).
 - **Feature map:**
-  [.cursor/skills/verify-gliff-win/features](.cursor/skills/verify-gliff-win/features/README.md)
+  .cursor/skills/verify-gliff-win/features
   lists each user-facing feature and the check that exercises it. Native
   journeys that have not been run are marked unexecuted there.
 
@@ -580,9 +580,9 @@ scripts/check --host-only  # the same without the Windows steps
 
 ## More
 
-- [docs/architecture.md](docs/architecture.md): crates, threads, data flow, and
+- docs/architecture.md: crates, threads, data flow, and
   how it differs from upstream Gliff.
-- [docs/state-machines.md](docs/state-machines.md): lifecycle states, transitions,
+- docs/state-machines.md: lifecycle states, transitions,
   ownership, and coupling in the client and verification tools.
 - [docs/windows-quirks.md](docs/windows-quirks.md): what Windows does that the
   client works around, and where each thing was tested.
@@ -593,9 +593,9 @@ scripts/check --host-only  # the same without the Windows steps
   that offers a post-quantum key exchange.
 - [docs/settings.md](docs/settings.md): the settings file, its keys, and the
   recent hosts list.
-- [docs/development.md](docs/development.md): the test suite and `gwin-verify`.
-- [docs/gwin-verify.md](docs/gwin-verify.md): what each check proves.
-- [The verification map](.cursor/skills/verify-gliff-win/features/README.md):
+- docs/development.md: the test suite and `gwin-verify`.
+- docs/gwin-verify.md: what each check proves.
+- The verification map:
   user-facing features and the checks that exercise them.
 - [KNOWN-ISSUES.md](KNOWN-ISSUES.md): what is off by default, not built, not
   tested, or still open.

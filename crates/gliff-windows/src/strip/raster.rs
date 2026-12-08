@@ -116,9 +116,8 @@ impl<'a> Canvas<'a> {
         let mix = |top: u8, below: u32| -> u32 {
             (f32::from(top) * coverage + below as f32 * (1.0 - coverage)).round() as u32
         };
-        *px = mix(color.0, *px >> 16 & 0xff) << 16
-            | mix(color.1, *px >> 8 & 0xff) << 8
-            | mix(color.2, *px & 0xff);
+        let (r, g, b) = color.channels();
+        *px = mix(r, *px >> 16 & 0xff) << 16 | mix(g, *px >> 8 & 0xff) << 8 | mix(b, *px & 0xff);
     }
 
     fn rect(&mut self, r: Rect, radius: i32, color: Rgb) {
@@ -247,7 +246,7 @@ fn edge(d: f64) -> f32 {
 }
 
 fn pack(c: Rgb) -> u32 {
-    u32::from(c.0) << 16 | u32::from(c.1) << 8 | u32::from(c.2)
+    c.xrgb()
 }
 
 #[cfg(test)]

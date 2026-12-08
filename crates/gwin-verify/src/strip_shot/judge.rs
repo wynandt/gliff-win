@@ -27,7 +27,7 @@ impl Picture<'_> {
             return None;
         }
         let p = self.px[(y * self.width + x) as usize];
-        Some(Rgb((p >> 16) as u8, (p >> 8) as u8, p as u8))
+        Some(Rgb::from_xrgb(p))
     }
 
     fn has(&self, r: Rect, color: Rgb) -> bool {

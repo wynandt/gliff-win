@@ -376,20 +376,26 @@ fn starter(
 /// clipboard).
 fn start_clipboard(settings: &Settings) -> Option<(Box<dyn ClipSide>, ClipWin)> {
     if !settings.share_clipboard {
-        crate::logging::line("clipboard: off (share_clipboard)");
+        crate::clip_log::emit(crate::clip_log::Event::Disabled);
         return None;
     }
     let (hub, to_hub) = match ClipHub::new() {
         Ok(made) => made,
         Err(e) => {
-            crate::logging::line(&format!("clipboard: not started: io_{:?}", e.kind()));
+            crate::clip_log::emit(crate::clip_log::Event::StartFailed {
+                component: crate::clip_log::StartComponent::Hub,
+                kind: e.kind(),
+            });
             return None;
         }
     };
     let (clip_win, host) = match clip_win::start(to_hub, settings.clipboard_history) {
         Ok(started) => started,
         Err(e) => {
-            crate::logging::line(&format!("clipboard: not started: {e}"));
+            crate::clip_log::emit(crate::clip_log::Event::StartFailed {
+                component: crate::clip_log::StartComponent::Windows,
+                kind: e.kind(),
+            });
             return None;
         }
     };
