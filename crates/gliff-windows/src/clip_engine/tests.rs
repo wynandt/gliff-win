@@ -1353,6 +1353,49 @@ fn an_empty_file_and_an_empty_folder_are_spooled() {
     });
 }
 
+#[test]
+fn outgoing_offers_carry_the_last_seen_server_serial() {
+    run(async {
+        let mut rig = rig("seen-server");
+        rig.engine.on_command(Command::LocalOffer {
+            mime_types: vec![TEXT.to_owned()],
+            files: LocalFiles::default(),
+            generation: 1,
+        });
+        let Event::Offer { seen_server, .. } = rig.events.recv().await.expect("first offer") else {
+            panic!("expected an offer");
+        };
+        assert_eq!(seen_server, Some(0));
+
+        rig.remote_offer(7, &["text/plain"], vec![]).await;
+        rig.engine.on_command(Command::LocalOffer {
+            mime_types: vec![TEXT.to_owned()],
+            files: LocalFiles::default(),
+            generation: 2,
+        });
+        let Event::Offer { seen_server, .. } = rig.events.recv().await.expect("crossed offer")
+        else {
+            panic!("expected an offer");
+        };
+        assert_eq!(
+            seen_server,
+            Some(0),
+            "a remote offer does not advance seen_server before the Windows thread sees it"
+        );
+
+        rig.engine.on_command(Command::SawServerOffer(7));
+        rig.engine.on_command(Command::LocalOffer {
+            mime_types: vec![TEXT.to_owned()],
+            files: LocalFiles::default(),
+            generation: 3,
+        });
+        let Event::Offer { seen_server, .. } = rig.events.recv().await.expect("after saw") else {
+            panic!("expected an offer");
+        };
+        assert_eq!(seen_server, Some(7));
+    });
+}
+
 impl Rig {
     async fn remote_fetch_unanswered(
         &mut self,
