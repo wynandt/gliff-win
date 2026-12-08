@@ -118,9 +118,7 @@ The client has run on one Windows machine. Not tried yet
   `Jobs::finish` (`gliff-transport`, `clipboard/progress.rs`) treats an abort
   that arrives before any bytes as cancelled, so it is never shown as an
   urgent failure, and that server is the fix for this issue. A server before
-  v0.5.0 still shows the notification. `seen_server`
-  ([omacom/gliff#161](https://github.com/omacom/gliff/pull/161)) is a separate
-  tie-break for crossed offers, and this client leaves it unset.
+  v0.5.0 still shows the notification.
 - **GPU decode could show a black or wrong-colour picture without falling
   back** ([#20](https://github.com/wynandt/gliff-win/issues/20)). Not seen on
   Windows. The client falls back to the CPU only when the GPU decoder reports
