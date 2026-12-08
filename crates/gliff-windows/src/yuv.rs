@@ -456,25 +456,27 @@ mod tests {
         }
         let slot = GpuDeviceSlot::new(Some(Arc::new(Dummy(1))));
         let (g1, d1) = slot.snapshot();
-        assert_eq!(g1, slot.generation());
+        assert_eq!(g1, slot.generation(), "snapshot matches initial generation");
         assert_eq!(
             d1.as_ref()
                 .and_then(|d| d.as_any().downcast_ref::<Dummy>())
                 .map(|d| d.0),
-            Some(1)
+            Some(1),
+            "initial device is Dummy(1)"
         );
         slot.set(Some(Arc::new(Dummy(2))));
         let (g2, d2) = slot.snapshot();
-        assert!(g2 > g1);
+        assert!(g2 > g1, "replacing device must advance generation");
         assert_eq!(
             d2.as_ref()
                 .and_then(|d| d.as_any().downcast_ref::<Dummy>())
                 .map(|d| d.0),
-            Some(2)
+            Some(2),
+            "updated device is Dummy(2)"
         );
         slot.set(None);
         let (g3, d3) = slot.snapshot();
-        assert!(g3 > g2);
-        assert!(d3.is_none());
+        assert!(g3 > g2, "clearing device must advance generation");
+        assert!(d3.is_none(), "cleared slot holds no device");
     }
 }

@@ -109,7 +109,11 @@ fn dual_nv12_shader_indexing_matches_cpu_recombine_with_padded_height() {
             let got = super::dual_nv12_sample(&main_y, &main_uv, &aux_y, &aux_uv, pitch, h, x, y);
             let want = (cpu.y()[idx], cpu.u()[idx], cpu.v()[idx]);
             assert_eq!(got, want, "mismatch at ({x}, {y})");
-            assert_eq!(ps_yuv(got.0, got.1, got.2), ps_yuv(want.0, want.1, want.2));
+            assert_eq!(
+                ps_yuv(got.0, got.1, got.2),
+                ps_yuv(want.0, want.1, want.2),
+                "RGB output mismatch at ({x}, {y})"
+            );
         }
     }
 }

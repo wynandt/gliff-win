@@ -53,6 +53,8 @@ pub struct Measured {
     pub wall_ms: f64,
     /// The decoder that ran to the end ("cpu" or "gpu").
     pub decoder: &'static str,
+    /// Whether the decoder stayed in zero-copy VRAM mode to the end.
+    pub zero_copy: bool,
     /// Process CPU time over the run, ms; `None` where it is not read.
     pub cpu_ms: Option<f64>,
     /// The decoder's own log lines (a start, a fallback).
@@ -177,6 +179,7 @@ pub fn measure_with(
         first_error,
         wall_ms: start.elapsed().as_secs_f64() * 1000.0,
         decoder: decoder.kind().name(),
+        zero_copy: decoder.is_zero_copy(),
         cpu_ms: cpu_start.and_then(|a| process_cpu_ms().map(|b| b - a)),
         notes,
         drains,
@@ -335,7 +338,10 @@ pub fn lines(
                     .with("pace_fps", pace_fps)
                     .with("drains", m.drains);
                 if zero_copy {
-                    line = line.with("zero_copy", true);
+                    line = line.with("zero_copy", m.zero_copy);
+                    if !m.zero_copy {
+                        line.ok = false;
+                    }
                 }
                 if kind == DecoderKind::Gpu && m.decoder != "gpu" {
                     line.ok = false;
@@ -510,6 +516,7 @@ mod tests {
             wrong_size: 0,
             wall_ms,
             decoder: "cpu",
+            zero_copy: false,
             cpu_ms: None,
             notes: Vec::new(),
             drains: 0,

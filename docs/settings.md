@@ -45,10 +45,13 @@ and fall back cleanly.
 
 ## GPU decode
 
-Uses Media Foundation D3D11 video decode by default, with automatic
-session-sticky fallback to OpenH264 CPU decode (logged as
-`decoder: gpu (Media Foundation, D3D11 video on <adapter>)` or CPU fallback).
-Windows N editions without the Media Feature Pack fall back to CPU decode.
+Uses Media Foundation D3D11 video decode by default, sharing the presenter's
+Direct3D 11 adapter (`--adapter`) so decoded NV12 textures stay on VRAM and
+reconstruct 4:2:0 or 4:4:4 directly in HLSL (logged as
+`decoder: gpu zero-copy (Media Foundation, D3D11 video on <adapter>)`). Falls
+back automatically to standalone copy-back GPU decode or session-sticky OpenH264
+CPU decode. Windows N editions without the Media Feature Pack fall back to CPU
+decode.
 
 ## Recent hosts
 

@@ -1,12 +1,30 @@
-use tokio::sync::mpsc;
-
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::Mutex;
 use std::time::Duration;
 use std::time::Instant;
 
+use bytes::Bytes;
+use gliff_proto::msg::ChromaMode;
+use gliff_proto::msg::ClientMsg;
+use gliff_proto::msg::Codec;
+use gliff_proto::msg::PROTOCOL_VERSION;
+use gliff_proto::msg::ServerMsg;
+use gliff_proto::msg::SessionInfo;
+use gliff_sw::Encoder;
+use gliff_sw::EncoderSettings;
+use tokio::sync::mpsc;
+
 use super::COALESCE_LIMIT;
+use super::DecodeDone;
+use super::DecodeReq;
+use super::DecodeWorker;
 use super::KeyClock;
+use super::Out;
 use super::RUNTIME_CLOSE_WAIT;
+use super::Session;
 use super::SessionEnd;
+use super::Waker;
 use super::close_runtime;
 use super::coalesce_motion;
 use super::run_was_clean;
@@ -14,13 +32,23 @@ use crate::altgr::AltGrFilter;
 use crate::altgr::Filtered;
 use crate::altgr::Origin;
 use crate::altgr::RawKey;
+use crate::cli::DesktopMode;
+use crate::decode::DecoderKind;
+use crate::frame_slot::FrameSlot;
 use crate::keymap::Prefix;
 use crate::keymap::Press;
+use crate::link::Inbound;
 use crate::pointer::BTN_LEFT;
 use crate::pointer::PointerEvent;
+use crate::session::Core;
 use crate::session::EndReason;
+use crate::session::ResizeReq;
 use crate::session::SessionStats;
 use crate::session::UiCmd;
+use crate::session::resync::Watch;
+use crate::ssh::SshSpec;
+use crate::yuv::GpuDeviceSlot;
+use crate::yuv::YuvFrame;
 
 fn motion(x: f64) -> UiCmd {
     UiCmd::Pointer(PointerEvent::Motion { x, y: 0.0 })
@@ -205,5 +233,416 @@ fn closing_an_idle_runtime_is_quick_and_reports_nothing() {
     assert!(
         took < Duration::from_millis(200),
         "an idle runtime closes at once, not after {took:?}"
+    );
+}
+
+struct NoopWaker;
+
+impl Waker for NoopWaker {
+    fn frame(&self) {}
+    fn event(&self) {}
+}
+
+struct TestSession {
+    session: Session,
+    out_rx: mpsc::UnboundedReceiver<(ClientMsg, Bytes)>,
+    slot: Arc<FrameSlot>,
+    _events: std::sync::mpsc::Receiver<crate::session::UiEvent>,
+}
+
+fn test_session(decode: DecodeWorker) -> TestSession {
+    let (tx, out_rx) = mpsc::unbounded_channel();
+    let (event_tx, event_rx) = std::sync::mpsc::channel();
+    let slot = Arc::new(FrameSlot::default());
+    let stats = Arc::new(Mutex::new(SessionStats::default()));
+    let session = Session {
+        core: Core::new(ResizeReq {
+            width: 640,
+            height: 400,
+            scale: 1.0,
+        }),
+        decode,
+        tx: Some(tx),
+        engine: None,
+        out: Out {
+            events: event_tx,
+            slot: Arc::clone(&slot),
+            stats,
+            waker: Arc::new(NoopWaker),
+        },
+        spec: SshSpec {
+            ssh: PathBuf::from("ssh"),
+            target: "user@host".parse().expect("valid target"),
+            server_path: "gliff-server".to_owned(),
+            mode: DesktopMode::Headless,
+            log_dir: PathBuf::new(),
+            log_tag: None,
+        },
+        stderr_log: PathBuf::new(),
+        reason: None,
+        errors: Vec::new(),
+        key_clock: None,
+        wheel_clock: None,
+        watch: Watch::default(),
+        colour_since: Instant::now(),
+        decode_window: None,
+    };
+    TestSession {
+        session,
+        out_rx,
+        slot,
+        _events: event_rx,
+    }
+}
+
+fn hello_ack_msg() -> Inbound {
+    Inbound {
+        msg: ServerMsg::HelloAck {
+            version: PROTOCOL_VERSION,
+            session: SessionInfo {
+                output: "HEADLESS-1".to_owned(),
+                headless: true,
+            },
+            outputs: Vec::new(),
+            features: Vec::new(),
+        },
+        main: Bytes::new(),
+        aux: Bytes::new(),
+    }
+}
+
+fn stream_config_msg(
+    width: u32,
+    height: u32,
+    view_w: u32,
+    view_h: u32,
+    scale_milli: u32,
+) -> Inbound {
+    Inbound {
+        msg: ServerMsg::StreamConfig {
+            width,
+            height,
+            view_width: view_w,
+            view_height: view_h,
+            scale_milli,
+            codec: Codec::H264,
+            fps_cap: 60,
+            chroma: ChromaMode::Single420,
+            extradata: Vec::new(),
+            aux_extradata: None,
+            pipeline: None,
+        },
+        main: Bytes::new(),
+        aux: Bytes::new(),
+    }
+}
+
+fn video_frame_msg(frame_id: u64, keyframe: bool, main: Vec<u8>) -> Inbound {
+    Inbound {
+        msg: ServerMsg::VideoFrame {
+            frame_id,
+            pts_us: frame_id * 16_667,
+            keyframe,
+            damage: Vec::new(),
+            data_len: main.len() as u32,
+            aux_len: 0,
+        },
+        main: Bytes::from(main),
+        aux: Bytes::new(),
+    }
+}
+
+#[test]
+fn bye_while_decode_in_flight_still_acknowledges_frame_before_bye() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    runtime.block_on(async {
+        let (req_tx, req_rx) = std::sync::mpsc::channel::<DecodeReq>();
+        let (done_tx, done_rx) = mpsc::unbounded_channel::<DecodeDone>();
+        let decode = DecodeWorker {
+            req_tx: Some(req_tx),
+            done_rx,
+            thread: None,
+            kind: DecoderKind::Cpu,
+            has_pending: false,
+            in_flight: 0,
+        };
+        let TestSession {
+            mut session,
+            mut out_rx,
+            ..
+        } = test_session(decode);
+        let (in_tx, mut in_rx) = mpsc::channel(8);
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+
+        in_tx
+            .send((Instant::now(), Ok(hello_ack_msg())))
+            .await
+            .expect("hello");
+        in_tx
+            .send((Instant::now(), Ok(stream_config_msg(64, 64, 64, 64, 1000))))
+            .await
+            .expect("config");
+        in_tx
+            .send((
+                Instant::now(),
+                Ok(video_frame_msg(42, true, vec![0, 0, 1, 0x65])),
+            ))
+            .await
+            .expect("frame");
+
+        let driver = tokio::spawn(async move {
+            session.run(&mut in_rx, &mut cmd_rx, None).await;
+            session.core.stats().clone()
+        });
+
+        let got_decode = tokio::task::spawn_blocking(move || {
+            loop {
+                match req_rx
+                    .recv_timeout(Duration::from_secs(2))
+                    .expect("decode req")
+                {
+                    DecodeReq::Reset(_) => {
+                        let _ = done_tx.send(DecodeDone::Reset {
+                            error: None,
+                            kind: DecoderKind::Cpu,
+                            has_pending: false,
+                            notes: Vec::new(),
+                        });
+                    }
+                    DecodeReq::Decode { frame_id, .. } => {
+                        return (frame_id, done_tx);
+                    }
+                    DecodeReq::Flush => {}
+                }
+            }
+        })
+        .await
+        .expect("decode worker recv");
+        assert_eq!(got_decode.0, 42, "frame 42 entered the decode worker");
+
+        cmd_tx
+            .send(UiCmd::Bye)
+            .expect("send Bye while decode is in flight");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        let frame = YuvFrame::solid((64, 64), [128, 128, 128]).expect("solid frame");
+        let _ = got_decode.1.send(DecodeDone::Decoded {
+            frame_id: 42,
+            result: Ok(Some(frame)),
+            decode_ms: 0.5,
+            before: DecoderKind::Cpu,
+            kind: DecoderKind::Cpu,
+            has_pending: false,
+            notes: Vec::new(),
+        });
+
+        let stats = driver.await.expect("session finished");
+        let mut sent = Vec::new();
+        while let Ok((msg, _)) = out_rx.try_recv() {
+            sent.push(msg);
+        }
+        let ack_pos = sent
+            .iter()
+            .position(|m| matches!(m, ClientMsg::FrameAck { frame_id: 42, .. }));
+        let bye_pos = sent.iter().position(|m| matches!(m, ClientMsg::Bye));
+        assert_eq!(
+            stats.acks, stats.frames,
+            "every received frame must be acknowledged before Bye (acks={}, frames={})",
+            stats.acks, stats.frames
+        );
+        assert!(
+            matches!((ack_pos, bye_pos), (Some(a), Some(b)) if a < b),
+            "FrameAck(42) must be sent before Bye: {sent:?}"
+        );
+    });
+}
+
+#[test]
+fn skipped_pframes_after_gpu_device_reset_do_not_shift_geometry_or_frame_id() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    runtime.block_on(async {
+        let mut encoder = Encoder::new(
+            EncoderSettings {
+                width: 64,
+                height: 64,
+                bitrate: 500_000,
+                framerate: 30,
+            },
+            false,
+        )
+        .expect("OpenH264 encoder");
+        let bgra = vec![128u8; 64 * 64 * 4];
+        let idr1 = encoder.encode_bgra(&bgra, true).expect("idr1").main;
+        let p2 = encoder.encode_bgra(&bgra, false).expect("p2").main;
+        let p3 = encoder.encode_bgra(&bgra, false).expect("p3").main;
+        let idr4 = encoder.encode_bgra(&bgra, true).expect("idr4").main;
+        assert!(!crate::h264::has_sps(&p2), "p2 must not carry an SPS");
+        assert!(!crate::h264::has_sps(&p3), "p3 must not carry an SPS");
+        assert!(crate::h264::has_sps(&idr4), "idr4 must carry an SPS");
+
+        let gpu_slot = GpuDeviceSlot::new(None);
+        let (decode, _notes) =
+            DecodeWorker::start(true, Some(gpu_slot.clone())).expect("decode worker");
+        let TestSession {
+            mut session,
+            mut out_rx,
+            slot,
+            ..
+        } = test_session(decode);
+        let (in_tx, mut in_rx) = mpsc::channel(16);
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+
+        let driver = tokio::spawn(async move {
+            session.run(&mut in_rx, &mut cmd_rx, None).await;
+            session.decode.stop();
+        });
+
+        in_tx.send((Instant::now(), Ok(hello_ack_msg()))).await.expect("hello");
+        in_tx
+            .send((Instant::now(), Ok(stream_config_msg(64, 64, 640, 400, 1000))))
+            .await
+            .expect("config 1");
+        in_tx
+            .send((Instant::now(), Ok(video_frame_msg(1, true, idr1))))
+            .await
+            .expect("idr 1");
+
+        async fn wait_picture(slot: &FrameSlot) -> crate::session::Picture {
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                if let Some(pic) = slot.take() {
+                    return pic;
+                }
+                assert!(Instant::now() < deadline, "timed out waiting for picture");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+
+        let first = wait_picture(&slot).await;
+        assert_eq!(first.frame_id, 1, "first IDR carries frame_id 1");
+        assert_eq!(first.geometry.view, (640, 400), "first IDR carries initial view");
+
+        gpu_slot.set(None);
+        in_tx
+            .send((Instant::now(), Ok(video_frame_msg(2, false, p2))))
+            .await
+            .expect("p2 after reset");
+        in_tx
+            .send((Instant::now(), Ok(video_frame_msg(3, false, p3))))
+            .await
+            .expect("p3 while awaiting IDR");
+        in_tx
+            .send((Instant::now(), Ok(stream_config_msg(64, 64, 1280, 720, 1500))))
+            .await
+            .expect("config 2 (scale/view change, decoder kept)");
+        in_tx
+            .send((Instant::now(), Ok(video_frame_msg(4, true, idr4))))
+            .await
+            .expect("idr 4");
+
+        let recovered = wait_picture(&slot).await;
+        assert_eq!(
+            recovered.frame_id, 4,
+            "IDR after skipped P-frames must carry its own frame_id 4, not a skipped P-frame's"
+        );
+        assert_eq!(
+            recovered.geometry.view,
+            (1280, 720),
+            "IDR after skipped P-frames must carry the new geometry, not the stale pre-resize view"
+        );
+
+        cmd_tx.send(UiCmd::Bye).expect("bye");
+        driver.await.expect("driver exited");
+
+        let mut keyframe_reqs = 0usize;
+        while let Ok((msg, _)) = out_rx.try_recv() {
+            if matches!(msg, ClientMsg::RequestKeyframe) {
+                keyframe_reqs += 1;
+            }
+        }
+        assert!(
+            keyframe_reqs >= 2,
+            "both skipped P-frames after GPU device reset should request a keyframe, got {keyframe_reqs}"
+        );
+    });
+}
+
+#[test]
+fn a_decode_thread_panic_preserves_its_message() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    runtime.block_on(async {
+        let (req_tx, req_rx) = std::sync::mpsc::channel::<DecodeReq>();
+        let (done_tx, done_rx) = mpsc::unbounded_channel::<DecodeDone>();
+        let thread = std::thread::spawn(move || {
+            let _hold = done_tx;
+            if let Ok(DecodeReq::Reset(_)) = req_rx.recv() {
+                panic!("boom inside decode");
+            }
+        });
+        let decode = DecodeWorker {
+            req_tx: Some(req_tx),
+            done_rx,
+            thread: Some(thread),
+            kind: DecoderKind::Cpu,
+            has_pending: false,
+            in_flight: 0,
+        };
+        let TestSession { mut session, .. } = test_session(decode);
+        let (in_tx, mut in_rx) = mpsc::channel(8);
+        let (_cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+
+        in_tx
+            .send((Instant::now(), Ok(hello_ack_msg())))
+            .await
+            .expect("hello");
+        in_tx
+            .send((Instant::now(), Ok(stream_config_msg(64, 64, 64, 64, 1000))))
+            .await
+            .expect("config");
+
+        session.run(&mut in_rx, &mut cmd_rx, None).await;
+        match &session.reason {
+            Some(EndReason::Link(msg)) => assert!(
+                msg.contains("boom inside decode"),
+                "expected panic message in EndReason::Link, got: {msg}"
+            ),
+            other => panic!("expected EndReason::Link with panic text, got: {other:?}"),
+        }
+    });
+}
+
+#[test]
+fn request_keyframe_ui_cmd_requests_idr_only_while_streaming() {
+    let mut core = Core::new(ResizeReq {
+        width: 640,
+        height: 400,
+        scale: 1.0,
+    });
+    assert!(
+        core.on_ui(UiCmd::RequestKeyframe).is_empty(),
+        "RequestKeyframe before streaming must not send anything"
+    );
+    let _ = core.on_server(hello_ack_msg().msg, Bytes::new(), Bytes::new());
+    let _ = core.on_server(
+        stream_config_msg(64, 64, 64, 64, 1000).msg,
+        Bytes::new(),
+        Bytes::new(),
+    );
+    let actions = core.on_ui(UiCmd::RequestKeyframe);
+    assert!(
+        actions.iter().any(|a| matches!(
+            a,
+            crate::session::Action::Send(ClientMsg::RequestKeyframe, _)
+        )),
+        "RequestKeyframe while streaming must send ClientMsg::RequestKeyframe: {actions:?}"
     );
 }

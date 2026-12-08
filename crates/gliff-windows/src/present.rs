@@ -975,9 +975,10 @@ mod tests {
 
     #[test]
     fn zero_copy_nv12_and_dual_nv12_shaders_match_cpu_bgra() {
+        let require_gpu = std::env::var_os("GLIFF_REQUIRE_GPU_TEST").is_some();
         let mut device = None;
         let mut context = None;
-        // SAFETY: creating an offscreen hardware D3D11 video device; skips if unavailable.
+        // SAFETY: creating an offscreen hardware D3D11 video device; skips on GPU-less CI unless required.
         let created = unsafe {
             D3D11CreateDevice(
                 None,
@@ -991,13 +992,24 @@ mod tests {
                 Some(&mut context),
             )
         };
-        if created.is_err() {
+        if let Err(err) = created {
+            assert!(
+                !require_gpu,
+                "GLIFF_REQUIRE_GPU_TEST is set, but D3D11 video device creation failed: {err}"
+            );
             return;
         }
         let device = device.expect("device");
         let context = context.expect("context");
-        let Ok(mt) = device.cast::<ID3D11Multithread>() else {
-            return;
+        let mt = match device.cast::<ID3D11Multithread>() {
+            Ok(mt) => mt,
+            Err(err) => {
+                assert!(
+                    !require_gpu,
+                    "GLIFF_REQUIRE_GPU_TEST is set, but ID3D11Multithread is missing: {err}"
+                );
+                return;
+            }
         };
         // SAFETY: enables thread-safe immediate-context sharing.
         unsafe {
@@ -1009,10 +1021,20 @@ mod tests {
             adapter: "test".to_owned(),
             generation: 1,
         });
-        let Ok(mut gpu) = GpuDecoder::with_device(shared) else {
-            return;
+        let mut gpu = match GpuDecoder::with_device(shared) {
+            Ok(gpu) => gpu,
+            Err(err) => {
+                assert!(
+                    !require_gpu,
+                    "GLIFF_REQUIRE_GPU_TEST is set, but zero-copy GpuDecoder failed to start: {err}"
+                );
+                return;
+            }
         };
-        assert!(gpu.is_zero_copy());
+        assert!(
+            gpu.is_zero_copy(),
+            "GpuDecoder::with_device must run in zero-copy mode"
+        );
 
         let vs_code = compile(s!("vs_full"), s!("vs_5_0")).expect("vs_full");
         let nv12_code = compile(s!("ps_nv12"), s!("ps_5_0")).expect("ps_nv12");
@@ -1046,47 +1068,52 @@ mod tests {
         let ps_dual = ps_dual.expect("ps_dual_nv12");
         let cb = cb.expect("cbuffer");
 
-        let (w, h) = (320u32, 180u32);
-        let rt_desc = D3D11_TEXTURE2D_DESC {
-            Width: w,
-            Height: h,
-            MipLevels: 1,
-            ArraySize: 1,
-            Format: BACK_FORMAT,
-            SampleDesc: DXGI_SAMPLE_DESC {
-                Count: 1,
-                Quality: 0,
-            },
-            Usage: D3D11_USAGE_DEFAULT,
-            BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
-            CPUAccessFlags: 0,
-            MiscFlags: 0,
-        };
-        let stage_desc = D3D11_TEXTURE2D_DESC {
-            Usage: D3D11_USAGE_STAGING,
-            BindFlags: 0,
-            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-            ..rt_desc
-        };
-        let (mut rt_tex, mut rtv, mut stage_tex) = (None, None, None);
-        // SAFETY: descriptors are valid on this device.
-        unsafe {
-            device
-                .CreateTexture2D(&rt_desc, None, Some(&mut rt_tex))
-                .expect("rt tex");
-            let rt_tex = rt_tex.expect("rt tex");
-            device
-                .CreateRenderTargetView(&rt_tex, None, Some(&mut rtv))
-                .expect("rtv");
-            device
-                .CreateTexture2D(&stage_desc, None, Some(&mut stage_tex))
-                .expect("stage tex");
-            let rtv = rtv.expect("rtv");
-            let stage_tex = stage_tex.expect("stage tex");
-            let params: [u32; 4] = [h / 2, 0, 0, 0];
-            context.UpdateSubresource(&cb, 0, None, params.as_ptr().cast(), 0, 0);
+        let cases = [
+            (ChromaMode::Single420, 320u32, 180u32),
+            (ChromaMode::Dual420, 320u32, 180u32),
+            (ChromaMode::Dual420, 640u32, 360u32),
+            (ChromaMode::Dual420, 320u32, 180u32),
+        ];
+        for (chroma, w, h) in cases {
+            let rt_desc = D3D11_TEXTURE2D_DESC {
+                Width: w,
+                Height: h,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: BACK_FORMAT,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+                CPUAccessFlags: 0,
+                MiscFlags: 0,
+            };
+            let stage_desc = D3D11_TEXTURE2D_DESC {
+                Usage: D3D11_USAGE_STAGING,
+                BindFlags: 0,
+                CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                ..rt_desc
+            };
+            let (mut rt_tex, mut rtv, mut stage_tex) = (None, None, None);
+            // SAFETY: descriptors are valid on this device.
+            unsafe {
+                device
+                    .CreateTexture2D(&rt_desc, None, Some(&mut rt_tex))
+                    .expect("rt tex");
+                let rt_tex = rt_tex.expect("rt tex");
+                device
+                    .CreateRenderTargetView(&rt_tex, None, Some(&mut rtv))
+                    .expect("rtv");
+                device
+                    .CreateTexture2D(&stage_desc, None, Some(&mut stage_tex))
+                    .expect("stage tex");
+                let rtv = rtv.expect("rtv");
+                let stage_tex = stage_tex.expect("stage tex");
+                let params: [u32; 4] = [h / 2, 0, 0, 0];
+                context.UpdateSubresource(&cb, 0, None, params.as_ptr().cast(), 0, 0);
 
-            for chroma in [ChromaMode::Single420, ChromaMode::Dual420] {
                 let dual = chroma == ChromaMode::Dual420;
                 let mut encoder = Encoder::new(
                     EncoderSettings {
@@ -1178,7 +1205,7 @@ mod tests {
                 context.Unmap(&stage_tex, 0);
                 assert!(
                     max_diff <= 1,
-                    "{chroma:?}: GPU zero-copy shader differed from CPU to_bgra by {max_diff} (expected <= 1)"
+                    "{chroma:?} {w}x{h}: GPU zero-copy shader differed from CPU to_bgra by {max_diff} (expected <= 1)"
                 );
             }
         }
