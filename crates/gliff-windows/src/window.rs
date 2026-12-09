@@ -1332,6 +1332,7 @@ impl App {
         }
         if let MenuCommand::ShowAs(_)
         | MenuCommand::Scale(_)
+        | MenuCommand::MaxFps(_)
         | MenuCommand::ShareClipboard(_)
         | MenuCommand::SharpColour(_)
         | MenuCommand::GpuDecode(_)
@@ -1367,6 +1368,7 @@ impl App {
             match command {
                 MenuCommand::ShowAs(screen) => book.set_screen(&machine, screen),
                 MenuCommand::Scale(scale) => book.set_scale(&machine, scale),
+                MenuCommand::MaxFps(max_fps) => book.set_max_fps(&machine, max_fps),
                 MenuCommand::ShareClipboard(share) => book.set_share_clipboard(&machine, share),
                 MenuCommand::SharpColour(sharp) => book.set_sharp_colour(&machine, sharp),
                 MenuCommand::GpuDecode(gpu) => book.set_gpu_decode(&machine, gpu),

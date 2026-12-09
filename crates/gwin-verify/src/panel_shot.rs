@@ -66,6 +66,7 @@ pub fn cases() -> Vec<Case> {
                 found: ServerVersion::new(0, 3, 9),
             },
         ),
+        case("unsupported-max-fps", SshFailure::UnsupportedMaxFps),
         case("protocol-mismatch", SshFailure::ProtocolMismatch),
         case(
             "other",

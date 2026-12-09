@@ -74,6 +74,7 @@ fn start_session(tag: u32, ssh: PathBuf, server_path: &str) -> SessionHandle {
             target: "user@host".parse().expect("a target"),
             server_path: server_path.to_owned(),
             mode: DesktopMode::Headless,
+            max_fps: None,
             log_dir: dir,
             log_tag: Some(tag),
         },

@@ -77,6 +77,7 @@ fn session_with(name: &str, env: &str, server_path: &str) -> (SessionHandle, Arc
             target: "user@host".parse().expect("a target"),
             server_path: server_path.to_owned(),
             mode: DesktopMode::Headless,
+            max_fps: None,
             log_dir: dir,
             log_tag: None,
         },

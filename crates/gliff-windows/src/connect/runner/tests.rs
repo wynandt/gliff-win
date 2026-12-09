@@ -14,6 +14,7 @@ fn spec(ssh: &Path) -> SshSpec {
         target: "me@lab-pc".parse().expect("a target"),
         server_path: "gliff-server".into(),
         mode: DesktopMode::Headless,
+        max_fps: None,
         log_dir: PathBuf::from("logs"),
         log_tag: None,
     }

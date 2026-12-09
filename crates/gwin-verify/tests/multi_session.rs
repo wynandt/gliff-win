@@ -167,6 +167,7 @@ fn window_with(
                 target: launch.target.clone(),
                 server_path: SERVER.to_owned(),
                 mode: DesktopMode::Headless,
+                max_fps: None,
                 log_dir: dir,
                 log_tag: Some(launch.session.get()),
             },

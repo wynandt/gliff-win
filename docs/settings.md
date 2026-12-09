@@ -29,6 +29,16 @@ Own screen (`--headless`) supports `auto` (window DPI / 96), `125%`, `160%`,
 and `200%`. Hyprland rounds fractional scales to its own supported grid (see
 [docs/windows-quirks.md#pointer-and-dpi](windows-quirks.md#pointer-and-dpi)).
 
+## Max frame rate
+
+Caps the frame rate requested from `gliff-server` (`5` to `240` fps, or
+`monitor` to match the window's Windows monitor refresh rate, clamped to
+`5..=240`). The default is `60` fps, which omits `--max-fps` so stock
+`gliff-server` builds keep working. Selecting a non-60 ceiling in *Connection
+settings*, `[settings]` (`max_fps`), or `--max-fps` passes `--max-fps <N>` to
+`gliff-server` at the next connect (requires a server build with `--max-fps`
+support). Applies in both Mirror and Own screen modes.
+
 ## Send Win+L to this machine
 
 Opt-in per machine (default: `Ctrl+Alt+L` stand-in chord, zero Windows changes).

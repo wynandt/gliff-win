@@ -275,6 +275,7 @@ fn test_session(decode: DecodeWorker) -> TestSession {
             target: "user@host".parse().expect("valid target"),
             server_path: "gliff-server".to_owned(),
             mode: DesktopMode::Headless,
+            max_fps: None,
             log_dir: PathBuf::new(),
             log_tag: None,
         },

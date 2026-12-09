@@ -11,6 +11,7 @@ use crate::local_chords::LocalChordList;
 use crate::pointer::SideButtons;
 use crate::settings::GrabTimeout;
 use crate::settings::Layer;
+use crate::settings::MaxFps;
 
 /// `gliff-windows [user@host ...]`: one window with a tab for each remote
 /// Hyprland desktop.
@@ -55,6 +56,11 @@ pub struct Args {
     /// the remote machine's focused screen (the default).
     #[arg(long)]
     pub headless: bool,
+    /// Maximum frame rate ceiling for `gliff-server` (`5` to `240`, or
+    /// `monitor` to match the window's monitor refresh rate; default `60`).
+    /// Values other than `60` pass `--max-fps` to `gliff-server`.
+    #[arg(long, value_name = "FPS")]
+    pub max_fps: Option<MaxFps>,
     /// The ssh client to run (default `%SystemRoot%\System32\OpenSSH\ssh.exe`,
     /// or `ssh.exe` when that file does not exist).
     #[arg(long)]
@@ -250,6 +256,7 @@ impl Args {
             } else {
                 self.output.clone().map(Some)
             },
+            max_fps: self.max_fps,
             super_l: self.super_l,
             log_dir: self.log_dir.clone().map(Some),
             adapter: self.adapter,
@@ -275,6 +282,7 @@ mod tests {
     use crate::local_chords::LocalChordList;
     use crate::settings::GrabTimeout;
     use crate::settings::Layer;
+    use crate::settings::MaxFps;
 
     fn args(extra: &[&str]) -> Args {
         let mut all = vec!["gliff-windows", "user@host"];
@@ -391,6 +399,36 @@ mod tests {
             assert!(
                 Args::try_parse_from(["gliff-windows", "user@host", "--grab-timeout-secs", bad])
                     .is_err(),
+                "{bad} is refused"
+            );
+        }
+    }
+
+    #[test]
+    fn max_fps_accepts_monitor_or_5_to_240_and_refuses_others() {
+        assert_eq!(
+            args(&["--max-fps", "monitor"]).layer().max_fps,
+            Some(MaxFps::Monitor)
+        );
+        assert_eq!(
+            args(&["--max-fps", "MONITOR"]).layer().max_fps,
+            Some(MaxFps::Monitor)
+        );
+        assert_eq!(
+            args(&["--max-fps", "144"]).layer().max_fps,
+            Some(MaxFps::Fixed(144))
+        );
+        assert_eq!(
+            args(&["--max-fps", "5"]).layer().max_fps,
+            Some(MaxFps::Fixed(5))
+        );
+        assert_eq!(
+            args(&["--max-fps", "240"]).layer().max_fps,
+            Some(MaxFps::Fixed(240))
+        );
+        for bad in ["0", "4", "241", "-1", "fast", ""] {
+            assert!(
+                Args::try_parse_from(["gliff-windows", "user@host", "--max-fps", bad]).is_err(),
                 "{bad} is refused"
             );
         }

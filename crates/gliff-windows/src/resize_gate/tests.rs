@@ -13,6 +13,7 @@ use crate::machine_choices::Origin;
 use crate::machine_choices::Running;
 use crate::machine_choices::Scale;
 use crate::session::ResizeReq;
+use crate::settings::MaxFps;
 use crate::strip::menu::Command;
 use crate::strip::menu::Entry;
 use crate::strip::menu::run;
@@ -305,6 +306,9 @@ fn own(scale: Scale) -> Connection {
         screen_lock: None,
         scale,
         scale_origin: Origin::Machine,
+        max_fps: MaxFps::default(),
+        max_fps_origin: Origin::Default,
+        max_fps_lock: None,
         share_clipboard: true,
         share_origin: Origin::Default,
         share_lock: None,
@@ -501,6 +505,7 @@ fn a_mirror_session_and_a_session_that_is_not_the_tabs_are_unchanged() {
     let mut mirror = Running {
         screen: Screen::Mirror,
         scale: Scale::Auto,
+        max_fps: MaxFps::default(),
         share_clipboard: true,
         sharp_colour: false,
         gpu_decode: true,

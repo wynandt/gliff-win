@@ -21,6 +21,7 @@ use crate::connect::SshFailure;
 use crate::connect::classify;
 use crate::history::HostTarget;
 use crate::process_tree::ProcessTree;
+use crate::settings::MaxFps;
 
 /// Everything needed to start the server over ssh.
 #[derive(Debug, Clone)]
@@ -29,6 +30,10 @@ pub struct SshSpec {
     pub target: HostTarget,
     pub server_path: String,
     pub mode: DesktopMode,
+    /// Maximum frame rate ceiling passed as `--max-fps <N>` to `gliff-server`,
+    /// or `None` to leave the server at its default 60 fps without passing the
+    /// flag.
+    pub max_fps: Option<u32>,
     /// ssh's stderr goes to `<log_dir>/ssh-stderr.log`, or to
     /// `ssh-stderr-<tag>.log` when a tag is given (one file per session of a
     /// window, so tabs do not overwrite each other's), never to a console.
@@ -57,6 +62,8 @@ pub enum SpecError {
     ServerPath(String),
     #[error("output name {0:?} must use only [A-Za-z0-9._-]")]
     Output(String),
+    #[error("max_fps {fps} must be in {min}..={max}", fps = .0, min = MaxFps::MIN, max = MaxFps::MAX)]
+    MaxFps(u32),
 }
 
 /// The spawned ssh process and its piped stdio.
@@ -93,6 +100,11 @@ pub fn validate(spec: &SshSpec) -> Result<(), SpecError> {
             return Err(SpecError::Output(output.clone()));
         }
     }
+    if let Some(fps) = spec.max_fps
+        && !(MaxFps::MIN..=MaxFps::MAX).contains(&fps)
+    {
+        return Err(SpecError::MaxFps(fps));
+    }
     Ok(())
 }
 
@@ -107,12 +119,20 @@ fn connect_timeout_opt() -> String {
 /// console to prompt on), a connect timeout and a keepalive. The target
 /// follows `--` so it cannot be read as an option.
 pub fn ssh_args(spec: &SshSpec) -> Vec<OsString> {
-    let mut remote = vec![spec.server_path.as_str(), "--stdio"];
+    let mut remote = vec![spec.server_path.clone(), "--stdio".to_owned()];
     match &spec.mode {
-        DesktopMode::Headless => remote.push("--headless"),
-        DesktopMode::Mirror { output } => remote.extend(["--output", output]),
+        DesktopMode::Headless => remote.push("--headless".to_owned()),
+        DesktopMode::Mirror { output } => {
+            remote.push("--output".to_owned());
+            remote.push(output.clone());
+        }
     }
-    invocation(spec, &remote)
+    if let Some(fps) = spec.max_fps {
+        remote.push("--max-fps".to_owned());
+        remote.push(fps.to_string());
+    }
+    let refs: Vec<&str> = remote.iter().map(String::as_str).collect();
+    invocation(spec, &refs)
 }
 
 /// The ssh options the session, the version check, and a short exec share.
@@ -310,6 +330,7 @@ mod tests {
             target: target.parse().expect("a target"),
             server_path: "/home/user/.local/bin/gliff-server".into(),
             mode,
+            max_fps: None,
             log_dir: PathBuf::from("logs"),
             log_tag: None,
         }
@@ -466,6 +487,35 @@ mod tests {
     #[test]
     fn validate_accepts_defaults() {
         assert_eq!(validate(&spec("user@host", DesktopMode::Headless)), Ok(()));
+    }
+
+    #[test]
+    fn max_fps_flag_is_passed_only_when_set_and_validated() {
+        let mut s = spec("user@host", DesktopMode::Headless);
+        assert!(!strings(ssh_args(&s)).iter().any(|a| a == "--max-fps"));
+
+        s.max_fps = Some(144);
+        assert_eq!(validate(&s), Ok(()));
+        let args = strings(ssh_args(&s));
+        assert_eq!(
+            args[args.len() - 4..],
+            ["--stdio", "--headless", "--max-fps", "144"]
+        );
+
+        let mut mirror = spec("user@host", DesktopMode::mirror_focused());
+        mirror.max_fps = Some(240);
+        assert_eq!(validate(&mirror), Ok(()));
+        let args = strings(ssh_args(&mirror));
+        assert_eq!(
+            args[args.len() - 5..],
+            ["--stdio", "--output", "auto", "--max-fps", "240"]
+        );
+
+        for bad in [0, 4, 241, 999] {
+            let mut invalid = spec("user@host", DesktopMode::Headless);
+            invalid.max_fps = Some(bad);
+            assert_eq!(validate(&invalid), Err(SpecError::MaxFps(bad)));
+        }
     }
 
     #[test]

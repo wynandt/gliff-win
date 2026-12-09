@@ -304,6 +304,7 @@ impl Harness for Win32Harness {
             target: self.launch.host.clone(),
             server_path: self.launch.server_path.clone(),
             mode: DesktopMode::Headless,
+            max_fps: None,
             log_dir: self.launch.log_dir.clone(),
             log_tag: None,
         };

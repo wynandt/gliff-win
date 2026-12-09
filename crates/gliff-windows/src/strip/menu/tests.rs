@@ -15,6 +15,7 @@ use crate::machine_choices::Connection;
 use crate::machine_choices::Origin;
 use crate::machine_choices::Running;
 use crate::machine_choices::Scale;
+use crate::settings::MaxFps;
 use crate::strip::DotState;
 use crate::tabs::Effect;
 use crate::tabs::Status;
@@ -36,6 +37,9 @@ fn plain() -> Connection {
         screen_lock: None,
         scale: Scale::Auto,
         scale_origin: Origin::Default,
+        max_fps: MaxFps::default(),
+        max_fps_origin: Origin::Default,
+        max_fps_lock: None,
         share_clipboard: true,
         share_origin: Origin::Default,
         share_lock: None,
@@ -363,6 +367,13 @@ fn the_submenu_shows_the_machines_choices_and_when_they_apply() {
             "~( ) 160%",
             "~( ) 200%",
             "-",
+            "# Max frame rate",
+            "(o) 60 fps",
+            "( ) 120 fps",
+            "( ) 144 fps",
+            "( ) 240 fps",
+            "( ) Match monitor",
+            "-",
             "[x] Share clipboard",
             "[ ] Sharp colour",
             "[ ] GPU decode",
@@ -378,6 +389,8 @@ fn the_submenu_shows_the_machines_choices_and_when_they_apply() {
         screen_origin: Origin::Machine,
         scale: Scale::Percent160,
         scale_origin: Origin::Machine,
+        max_fps: MaxFps::Monitor,
+        max_fps_origin: Origin::Machine,
         share_clipboard: false,
         share_origin: Origin::Machine,
         sharp_colour: true,
@@ -394,9 +407,15 @@ fn the_submenu_shows_the_machines_choices_and_when_they_apply() {
     assert_eq!(rows[6], "( ) 125%");
     assert_eq!(rows[7], "(o) 160%");
     assert_eq!(rows[8], "( ) 200%");
-    assert_eq!(rows[10], "[ ] Share clipboard");
-    assert_eq!(rows[11], "[x] Sharp colour");
-    assert_eq!(rows[12], "[x] GPU decode");
+    assert_eq!(rows[10], "# Max frame rate");
+    assert_eq!(rows[11], "( ) 60 fps");
+    assert_eq!(rows[12], "( ) 120 fps");
+    assert_eq!(rows[13], "( ) 144 fps");
+    assert_eq!(rows[14], "( ) 240 fps");
+    assert_eq!(rows[15], "(o) Match monitor");
+    assert_eq!(rows[17], "[ ] Share clipboard");
+    assert_eq!(rows[18], "[x] Sharp colour");
+    assert_eq!(rows[19], "[x] GPU decode");
 }
 
 #[test]
@@ -410,6 +429,11 @@ fn a_row_asks_for_the_other_value_than_the_one_it_shows() {
             Command::Scale(Scale::Percent125),
             Command::Scale(Scale::Percent160),
             Command::Scale(Scale::Percent200),
+            Command::MaxFps(MaxFps::Fixed(60)),
+            Command::MaxFps(MaxFps::Fixed(120)),
+            Command::MaxFps(MaxFps::Fixed(144)),
+            Command::MaxFps(MaxFps::Fixed(240)),
+            Command::MaxFps(MaxFps::Monitor),
             Command::ShareClipboard(false),
             Command::SharpColour(true),
             Command::GpuDecode(true),
@@ -420,7 +444,7 @@ fn a_row_asks_for_the_other_value_than_the_one_it_shows() {
         share_clipboard: false,
         ..plain()
     };
-    assert_eq!(choice_commands(&off)[6], Command::ShareClipboard(true));
+    assert_eq!(choice_commands(&off)[11], Command::ShareClipboard(true));
 }
 
 #[test]
@@ -431,6 +455,9 @@ fn a_locked_row_is_greyed_and_gives_its_reason() {
         screen_lock: Some("Locked: this window was started with --headless, which applies to every machine.".to_owned()),
         scale: Scale::Auto,
         scale_origin: Origin::Default,
+        max_fps: MaxFps::Fixed(120),
+        max_fps_origin: Origin::Flag,
+        max_fps_lock: Some("Locked: this window was started with --max-fps, which applies to every machine.".to_owned()),
         share_clipboard: false,
         share_origin: Origin::Flag,
         share_lock: Some("Locked: this window was started with --no-clipboard, which turns the clipboard off for every machine.".to_owned()),
@@ -458,6 +485,14 @@ fn a_locked_row_is_greyed_and_gives_its_reason() {
             "( ) 125%",
             "( ) 160%",
             "( ) 200%",
+            "-",
+            "# Max frame rate",
+            "~( ) 60 fps",
+            "~(o) 120 fps",
+            "~( ) 144 fps",
+            "~( ) 240 fps",
+            "~( ) Match monitor",
+            "# Locked: this window was started with --max-fps, which applies to every machine.",
             "-",
             "~[ ] Share clipboard",
             "# Locked: this window was started with --no-clipboard, which turns the clipboard off for every machine.",
@@ -779,21 +814,69 @@ fn radio_groups_identifies_show_as_and_scale_independently() {
     let own = Connection {
         scale: Scale::Percent160,
         scale_origin: Origin::Machine,
+        max_fps: MaxFps::Fixed(144),
+        max_fps_origin: Origin::Machine,
         ..own_screen()
     };
     assert_eq!(
         radio_groups(&submenu_rows(&own)),
-        vec![(1, 2, 2), (5, 8, 7)]
+        vec![(1, 2, 2), (5, 8, 7), (11, 15, 13)]
     );
 
     let locked = Connection {
         screen_lock: Some("Locked: --headless".to_owned()),
         scale: Scale::Percent200,
         scale_origin: Origin::Machine,
+        max_fps: MaxFps::Monitor,
+        max_fps_origin: Origin::Machine,
         ..own_screen()
     };
     assert_eq!(
         radio_groups(&submenu_rows(&locked)),
-        vec![(1, 2, 2), (6, 9, 9)]
+        vec![(1, 2, 2), (6, 9, 9), (12, 16, 16)]
+    );
+
+    let custom = Connection {
+        max_fps: MaxFps::Fixed(165),
+        max_fps_origin: Origin::File,
+        ..plain()
+    };
+    let custom_rows = connection_rows(&custom);
+    assert!(
+        custom_rows.contains(&"# Current setting: 165 fps".to_owned()),
+        "{custom_rows:?}"
+    );
+    assert_eq!(
+        radio_groups(&submenu_rows(&custom)),
+        vec![(1, 2, 1), (5, 8, 5)]
+    );
+}
+
+#[test]
+fn a_changed_max_fps_offers_reconnect_in_both_modes() {
+    let live_mirror = plain().running();
+    let changed_mirror = Connection {
+        max_fps: MaxFps::Fixed(120),
+        max_fps_origin: Origin::Machine,
+        ..plain()
+    };
+    assert_eq!(
+        rows_for(&Status::Streaming, &changed_mirror, Some(&live_mirror))
+            .last()
+            .map(String::as_str),
+        Some("=> Reconnect now to apply")
+    );
+
+    let live_own = own_screen().running();
+    let changed_own = Connection {
+        max_fps: MaxFps::Monitor,
+        max_fps_origin: Origin::Machine,
+        ..own_screen()
+    };
+    assert_eq!(
+        rows_for(&Status::Streaming, &changed_own, Some(&live_own))
+            .last()
+            .map(String::as_str),
+        Some("=> Reconnect now to apply")
     );
 }

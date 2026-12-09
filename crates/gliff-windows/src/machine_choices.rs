@@ -3,10 +3,10 @@
 //!
 //! Pure: no Win32, no files. [`crate::config`] reads and writes the file.
 //!
-//! Six settings can be chosen per machine, from the tab's menu: `screen`
-//! (Show as), `scale` (Own screen only), `share_clipboard`, `sharp_colour`,
-//! `gpu_decode` and `send_win_l`. A choice is kept in `config.toml` as
-//! `[overrides."user@host"]`. The order for a
+//! Seven settings can be chosen per machine, from the tab's menu: `screen`
+//! (Show as), `scale` (Own screen only), `max_fps` (Max frame rate),
+//! `share_clipboard`, `sharp_colour`, `gpu_decode` and `send_win_l`. A choice
+//! is kept in `config.toml` as `[overrides."user@host"]`. The order for a
 //! machine is: a flag, the machine's choice, the `[settings]` table, the
 //! default. A flag applies to every machine, so it locks the choice: the
 //! menu shows it greyed and says why.
@@ -24,10 +24,12 @@ use crate::input::SuperL;
 use crate::session::Colour;
 use crate::settings::Key;
 use crate::settings::Layer;
+use crate::settings::MaxFps;
 use crate::settings::Resolved;
 use crate::settings::Settings;
 use crate::settings::Source;
 use crate::settings::Sources;
+use crate::settings::Value;
 
 /// The remote display scale for Own screen, chosen per machine.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -110,6 +112,7 @@ impl Scale {
 pub struct Choice {
     pub screen: Option<Screen>,
     pub scale: Option<Scale>,
+    pub max_fps: Option<MaxFps>,
     pub share_clipboard: Option<bool>,
     pub sharp_colour: Option<bool>,
     pub gpu_decode: Option<bool>,
@@ -175,6 +178,14 @@ impl Choices {
                             machine.kept.insert(key.clone(), value.clone());
                         }
                     },
+                    ("max_fps", value) => match MaxFps::from_toml(value) {
+                        Ok(fps) => machine.choice.max_fps = Some(fps),
+                        Err(why) => {
+                            notes
+                                .push(format!("max_fps in overrides.\"{name}\" is ignored: {why}"));
+                            machine.kept.insert(key.clone(), value.clone());
+                        }
+                    },
                     ("share_clipboard", toml::Value::Boolean(share)) => {
                         machine.choice.share_clipboard = Some(*share);
                     }
@@ -227,6 +238,10 @@ impl Choices {
         self.machine(machine).choice.scale = Some(scale);
     }
 
+    pub fn set_max_fps(&mut self, machine: &HostTarget, max_fps: MaxFps) {
+        self.machine(machine).choice.max_fps = Some(max_fps);
+    }
+
     pub fn set_share_clipboard(&mut self, machine: &HostTarget, share: bool) {
         self.machine(machine).choice.share_clipboard = Some(share);
     }
@@ -266,6 +281,11 @@ impl Choices {
             }
             if let Some(scale) = machine.choice.scale {
                 own.insert("scale".to_owned(), scale.to_toml());
+            }
+            if let Some(max_fps) = machine.choice.max_fps
+                && let Some(value) = Value::to_toml(&max_fps)
+            {
+                own.insert("max_fps".to_owned(), value);
             }
             if let Some(share) = machine.choice.share_clipboard {
                 own.insert("share_clipboard".to_owned(), share.into());
@@ -346,6 +366,7 @@ pub struct Lock<T> {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Locks {
     pub screen: Option<Lock<Screen>>,
+    pub max_fps: Option<Lock<MaxFps>>,
     pub share_clipboard: Option<Lock<bool>>,
     pub send_win_l: Option<Lock<bool>>,
 }
@@ -386,6 +407,13 @@ impl Locks {
                     .to_owned(),
             })
         };
+        let max_fps = flags.max_fps.map(|value| Lock {
+            value,
+            origin: Origin::Flag,
+            reason:
+                "Locked: this window was started with --max-fps, which applies to every machine."
+                    .to_owned(),
+        });
         let send_win_l = flags.super_l.map(|super_l| Lock {
             value: super_l == SuperL::Registry,
             origin: Origin::Flag,
@@ -395,6 +423,7 @@ impl Locks {
         });
         Self {
             screen,
+            max_fps,
             share_clipboard,
             send_win_l,
         }
@@ -407,6 +436,7 @@ impl Locks {
 pub struct Running {
     pub screen: Screen,
     pub scale: Scale,
+    pub max_fps: MaxFps,
     pub share_clipboard: bool,
     pub sharp_colour: bool,
     pub gpu_decode: bool,
@@ -433,6 +463,11 @@ pub struct Connection {
     /// ignored and greyed out in Mirror mode.
     pub scale: Scale,
     pub scale_origin: Origin,
+    /// Maximum frame rate ceiling (`--max-fps`), locked when `--max-fps` was
+    /// given on the command line.
+    pub max_fps: MaxFps,
+    pub max_fps_origin: Origin,
+    pub max_fps_lock: Option<String>,
     pub share_clipboard: bool,
     pub share_origin: Origin,
     pub share_lock: Option<String>,
@@ -473,6 +508,11 @@ impl Connection {
             Some(scale) => (scale, Origin::Machine),
             None => (Scale::Auto, Origin::Default),
         };
+        let (max_fps, max_fps_origin, max_fps_lock) = match (&locks.max_fps, choice.max_fps) {
+            (Some(lock), _) => (lock.value, lock.origin, Some(lock.reason.clone())),
+            (None, Some(fps)) => (fps, Origin::Machine, None),
+            (None, None) => (settings.max_fps, sources.of(Key::MaxFps).into(), None),
+        };
         let (share_clipboard, share_origin, share_lock) =
             match (&locks.share_clipboard, choice.share_clipboard) {
                 (Some(lock), _) => (lock.value, lock.origin, Some(lock.reason.clone())),
@@ -507,6 +547,9 @@ impl Connection {
             screen_lock,
             scale,
             scale_origin,
+            max_fps,
+            max_fps_origin,
+            max_fps_lock,
             share_clipboard,
             share_origin,
             share_lock,
@@ -525,6 +568,7 @@ impl Connection {
         Running {
             screen: self.screen,
             scale: self.effective_scale(),
+            max_fps: self.max_fps,
             share_clipboard: self.share_clipboard,
             sharp_colour: self.sharp_colour,
             gpu_decode: self.gpu_decode,
@@ -552,10 +596,11 @@ impl Connection {
         let screen = self.screen_lock.is_none() && self.screen != live.screen;
         let scale =
             self.screen == Screen::Own && live.screen == Screen::Own && self.scale != live.scale;
+        let max_fps = self.max_fps_lock.is_none() && self.max_fps != live.max_fps;
         let share = self.share_lock.is_none() && self.share_clipboard != live.share_clipboard;
         let sharp = self.sharp_colour != live.sharp_colour;
         let gpu = self.gpu_decode != live.gpu_decode;
-        screen || scale || share || sharp || gpu
+        screen || scale || max_fps || share || sharp || gpu
     }
 
     /// The `--print-settings` form: each choice with its value, where it
@@ -571,6 +616,11 @@ impl Connection {
                 "value": self.scale.to_json(),
                 "source": self.scale_origin.name(),
                 "locked": false,
+            },
+            "max_fps": {
+                "value": Value::to_json(&self.max_fps),
+                "source": self.max_fps_origin.name(),
+                "locked": self.max_fps_lock.is_some(),
             },
             "share_clipboard": {
                 "value": self.share_clipboard,
