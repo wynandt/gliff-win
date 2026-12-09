@@ -1,0 +1,21 @@
+# Feature map
+
+What exercises each surface. "Needs hardware" means a Windows machine and, where the live server is involved, a Linux Hyprland host. A host-only `scripts/check` does not mark those rows executed.
+
+| Feature | Check | Needs hardware |
+| --- | --- | --- |
+| Unit and integration tests | `cargo test --workspace --locked` inside `scripts/check` | No |
+| Held keys (model) | `formal/held-keys/run` inside `scripts/check` | No |
+| Tab strip and failure panel pictures | `gwin-verify strip-shot`, `gwin-verify panel-shot` | No. Drawing only; no window and no input |
+| Loopback client against the fake server | `.cursor/skills/verify-gliff-win/scripts/gwin-native.ps1` | A Windows machine. Not a live `gliff-server` |
+| Frames, CPU decode, SHA-256, headless monitor | `scripts/e2e.ps1` `frames-cpu` | Yes |
+| Resize of the client window and the headless output | `scripts/e2e.ps1` `resize` | Yes |
+| Clipboard text, 1 MiB octet-stream, file tree | `scripts/e2e.ps1` `clipboard-text`, `clipboard-binary`, `clipboard-files` | Yes. Files in the run directory, not the Windows clipboard |
+| Keymap sent, virtual keyboard present | `scripts/e2e.ps1` `keymap` | Yes |
+| Typing into a remote terminal | `scripts/e2e.ps1 -IncludeTyping` | Yes, and only when that switch is passed. US layout on the Windows machine |
+| Reconnect after the headless server is killed | `scripts/e2e.ps1` `reconnect` | Yes |
+| Sharp colour (4:4:4) and GPU decode | `scripts/e2e.ps1` `frames-sharp`, `frames-gpu` | Yes. GPU decode is SKIP when this machine falls back to the CPU |
+| Real Windows clipboard (text, images, files) | `gwin-verify clipboard` | Yes. Not covered by `scripts/e2e.ps1` |
+| Keyboard hook, pointer, Super+L, local chords | Recorded by hand. See docs/windows-quirks.md | Yes. Not covered by `scripts/e2e.ps1` |
+| Tab strip, address bar, failure panel as a window | No recorded hardware gate | Yes. Unexecuted |
+| Server probe, 4:4:4 pipeline, rotated and odd outputs, fcitx5, shortcut inhibit | SKIP in `scripts/e2e.ps1`. Those belong to upstream `scripts/e2e.sh` | The Linux tree, not this client |

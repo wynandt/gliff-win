@@ -39,6 +39,7 @@ use windows::Win32::UI::WindowsAndMessaging::PeekMessageW;
 use windows::Win32::UI::WindowsAndMessaging::QS_ALLINPUT;
 use windows::Win32::UI::WindowsAndMessaging::RegisterClassExW;
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOW;
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE;
 use windows::Win32::UI::WindowsAndMessaging::ShowWindow;
 use windows::Win32::UI::WindowsAndMessaging::TranslateMessage;
 use windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE;
@@ -213,6 +214,10 @@ pub fn run(args: Args) -> ExitCode {
         Ok(hwnd) => hwnd,
         Err(e) => return fail(&format!("window creation failed: {e}")),
     };
+    if let Some(dir) = &args.e2e_dir {
+        let _ = std::fs::create_dir_all(dir);
+        let _ = std::fs::write(dir.join("hwnd.txt"), (hwnd.0 as isize).to_string());
+    }
     if let Err(e) = single_instance::win::mark_window(hwnd, &instance_name) {
         crate::logging::line(&format!("single instance: window not marked: {e}"));
     }
@@ -236,9 +241,19 @@ pub fn run(args: Args) -> ExitCode {
     crate::logging::line(&first_keymap.log);
     let route = Arc::new(InputRoute::new());
     let launched = LaunchBook::default();
-    let (clip_side, clip_win) = match start_clipboard(&settings) {
-        Some((side, clip_win)) => (Some(side), Some(clip_win)),
+    let (clip_side, clip_thread) = match start_clipboard(&settings, args.e2e_dir.clone()) {
+        Some((side, clip_thread)) => (Some(side), Some(clip_thread)),
         None => (None, None),
+    };
+    let keys = match args.e2e_dir.clone() {
+        Some(dir) => match crate::e2e_keys::KeyWatch::spawn(dir, Arc::clone(&route)) {
+            Ok(watch) => Some(watch),
+            Err(error) => {
+                crate::logging::line(&format!("e2e keys: {error}"));
+                None
+            }
+        },
+        None => None,
     };
     let rules = Rc::new(Rules::new(
         startup.resolved.clone(),
@@ -299,6 +314,8 @@ pub fn run(args: Args) -> ExitCode {
         rules,
         chords: ChordsInfo::of(&settings),
         stats_out: args.stats_out.clone(),
+        frame_report: args.frame_report.clone(),
+        exit_after_frames: args.exit_after_frames,
         started,
         input,
         strip,
@@ -312,15 +329,23 @@ pub fn run(args: Args) -> ExitCode {
         app.start_stats();
         app.begin(effects);
     });
+    let show = if args.no_activate {
+        SW_SHOWNOACTIVATE
+    } else {
+        SW_SHOW
+    };
     // SAFETY: our window.
-    let _ = unsafe { ShowWindow(hwnd, SW_SHOW) };
+    let _ = unsafe { ShowWindow(hwnd, show) };
     main_loop();
+    if let Some(keys) = keys {
+        keys.stop();
+    }
     let code = match window::uninstall() {
         Some(app) => app.finish(),
         None => fail("the window state vanished"),
     };
-    if let Some(clip_win) = clip_win {
-        clip_win.stop();
+    if let Some(clip_thread) = clip_thread {
+        clip_thread.stop();
     }
     code
 }
@@ -386,7 +411,10 @@ fn starter(
 /// session, and the clipboard side the set uses. `None` for `--no-clipboard`
 /// or when the thread does not start (the client then runs without a shared
 /// clipboard).
-fn start_clipboard(settings: &Settings) -> Option<(Box<dyn ClipSide>, ClipWin)> {
+fn start_clipboard(
+    settings: &Settings,
+    e2e_dir: Option<PathBuf>,
+) -> Option<(Box<dyn ClipSide>, RunningClip)> {
     if !settings.share_clipboard {
         crate::clip_log::emit(crate::clip_log::Event::Disabled);
         return None;
@@ -401,30 +429,68 @@ fn start_clipboard(settings: &Settings) -> Option<(Box<dyn ClipSide>, ClipWin)> 
             return None;
         }
     };
-    let (clip_win, host) = match clip_win::start(to_hub, settings.clipboard_history) {
-        Ok(started) => started,
-        Err(e) => {
-            crate::clip_log::emit(crate::clip_log::Event::StartFailed {
-                component: crate::clip_log::StartComponent::Windows,
-                kind: e.kind(),
-            });
-            return None;
+    let (running, host) = if let Some(dir) = e2e_dir.clone() {
+        match crate::e2e_clip::E2eClip::start(dir, to_hub) {
+            Ok((clip, host)) => (RunningClip::Files(clip), host),
+            Err(e) => {
+                crate::clip_log::emit(crate::clip_log::Event::StartFailed {
+                    component: crate::clip_log::StartComponent::Windows,
+                    kind: e.kind(),
+                });
+                return None;
+            }
+        }
+    } else {
+        match clip_win::start(to_hub, settings.clipboard_history) {
+            Ok((clip, host)) => (RunningClip::Windows(clip), host),
+            Err(e) => {
+                crate::clip_log::emit(crate::clip_log::Event::StartFailed {
+                    component: crate::clip_log::StartComponent::Windows,
+                    kind: e.kind(),
+                });
+                return None;
+            }
         }
     };
     hub.attach_windows(host);
-    let spool_base = std::env::var_os("LOCALAPPDATA")
-        .map_or_else(std::env::temp_dir, PathBuf::from)
-        .join("gliff-windows")
-        .join("clipboard");
-    let rescan = Box::new(clip_win.rescan_fn());
+    let spool_base = match e2e_dir {
+        Some(dir) => dir.join("spool"),
+        None => std::env::var_os("LOCALAPPDATA")
+            .map_or_else(std::env::temp_dir, PathBuf::from)
+            .join("gliff-windows")
+            .join("clipboard"),
+    };
+    let rescan = running.rescan();
     Some((
         Box::new(HubClip {
             hub,
             spool_base,
             rescan,
         }),
-        clip_win,
+        running,
     ))
+}
+
+/// The clipboard thread: the Windows clipboard, or the file bridge.
+enum RunningClip {
+    Windows(ClipWin),
+    Files(crate::e2e_clip::E2eClip),
+}
+
+impl RunningClip {
+    fn rescan(&self) -> Box<dyn Fn() + Send> {
+        match self {
+            Self::Windows(clip) => Box::new(clip.rescan_fn()),
+            Self::Files(clip) => Box::new(clip.rescan_fn()),
+        }
+    }
+
+    fn stop(self) {
+        match self {
+            Self::Windows(clip) => clip.stop(),
+            Self::Files(clip) => clip.stop(),
+        }
+    }
 }
 
 /// Messages first, then the session, then sleep on messages and (while a

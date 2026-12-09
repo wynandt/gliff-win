@@ -573,15 +573,21 @@ What is proven, and where. Numbers are from this repository's records.
   tested are in
   [docs/windows-quirks.md](docs/windows-quirks.md#not-tested-anywhere).
 - **Feature map:**
-  .cursor/skills/verify-gliff-win/features
+  [.cursor/skills/verify-gliff-win/features](.cursor/skills/verify-gliff-win/features)
   lists each user-facing feature and the check that exercises it. Native
   journeys that have not been run are marked unexecuted there.
+- **Live round trip:** [scripts/e2e.ps1](scripts/e2e.ps1) runs this client
+  against `gliff-server --headless` on a Linux Hyprland host (frames, resize,
+  clipboard both ways, keymap, reconnect, sharp colour, GPU decode). It prints
+  one PASS, FAIL or SKIP line per check. What it changes, and what it refuses
+  to touch, is in [docs/e2e.md](docs/e2e.md).
 
 To run the checks yourself:
 
 ```
 scripts/check              # lints, held-keys, fmt, clippy, tests, then the Windows clippy and release build
 scripts/check --host-only  # the same without the Windows steps
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\e2e.ps1 -Host user@linux-host -Client .\target\release\gliff-windows.exe
 ```
 
 ## More
@@ -601,6 +607,7 @@ scripts/check --host-only  # the same without the Windows steps
   recent hosts list.
 - docs/development.md: the test suite and `gwin-verify`.
 - docs/gwin-verify.md: what each check proves.
+- [docs/e2e.md](docs/e2e.md): the live Windows-to-Linux round trip.
 - The verification map:
   user-facing features and the checks that exercise them.
 - [KNOWN-ISSUES.md](KNOWN-ISSUES.md): what is off by default, not built, not

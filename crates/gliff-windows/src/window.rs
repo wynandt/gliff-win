@@ -370,6 +370,9 @@ pub struct App {
     stats_out: Option<PathBuf>,
     show_stats: bool,
     gpu_share: SharedGpu,
+    frame_report: Option<PathBuf>,
+    exit_after_frames: Option<u64>,
+    decoded: crate::e2e_report::FrameReport,
 }
 
 /// What `App::new` needs.
@@ -386,6 +389,8 @@ pub struct AppParts {
     pub rules: Rc<Rules>,
     pub chords: ChordsInfo,
     pub stats_out: Option<PathBuf>,
+    pub frame_report: Option<PathBuf>,
+    pub exit_after_frames: Option<u64>,
     pub started: Instant,
     pub input: WindowInput,
     pub strip: StripWin,
@@ -435,6 +440,9 @@ impl App {
             show_stats: false,
             gpu_share: parts.gpu_share,
             screen: RefCell::new((MonitorInfo::default(), (0, 0, 0, 0))),
+            frame_report: parts.frame_report,
+            exit_after_frames: parts.exit_after_frames,
+            decoded: crate::e2e_report::FrameReport::default(),
         }
     }
 
@@ -783,6 +791,11 @@ impl App {
             },
             None => return false,
         };
+        let observed = if repeat {
+            None
+        } else {
+            Some(crate::e2e_report::sample(&picture))
+        };
         view.repeat = false;
         let shown_view = picture.geometry.view;
         let (viewport, filter) = placement(shown_view, client, dpi, top);
@@ -818,7 +831,29 @@ impl App {
         if let Some(modal) = &mut self.modal {
             modal.shown += 1;
         }
+        if let Some(observed) = observed {
+            self.note_decoded(&observed);
+        }
         true
+    }
+
+    /// Counts a decoded picture, rewrites `--frame-report`, and closes
+    /// after `--exit-after-frames`.
+    fn note_decoded(&mut self, observed: &crate::e2e_report::Sample) {
+        if self.frame_report.is_none() && self.exit_after_frames.is_none() {
+            return;
+        }
+        self.decoded = self.decoded.push(observed);
+        if let Some(path) = &self.frame_report
+            && let Err(error) = self.decoded.write(path)
+        {
+            crate::logging::line(&format!("frame report: {error}"));
+        }
+        if !self.closing
+            && crate::e2e_report::exit_reached(self.decoded.frames, self.exit_after_frames)
+        {
+            self.on_close();
+        }
     }
 
     /// Show the last picture again (or black): paint, resize, drag.

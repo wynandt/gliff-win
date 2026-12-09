@@ -131,6 +131,21 @@ pub struct Args {
     /// second and at exit; `gwin-verify present` reads it.
     #[arg(long)]
     pub stats_out: Option<PathBuf>,
+    /// Test only: rewrite this JSON file as decoded pictures arrive (count,
+    /// size, sampling, SHA-256 of the planes). `scripts/e2e.ps1` reads it.
+    #[arg(long, hide = true)]
+    pub frame_report: Option<PathBuf>,
+    /// Test only: close the window after this many decoded pictures.
+    #[arg(long, hide = true)]
+    pub exit_after_frames: Option<u64>,
+    /// Test only: share the clipboard through files in this directory
+    /// instead of the Windows clipboard, and send `type.txt` there as keys
+    /// without the keyboard hook. The window handle is written to `hwnd.txt`.
+    #[arg(long, hide = true)]
+    pub e2e_dir: Option<PathBuf>,
+    /// Test only: show the window without activating it.
+    #[arg(long, hide = true)]
+    pub no_activate: bool,
     /// Where the client log and ssh's stderr go; default
     /// `%LOCALAPPDATA%\gliff-windows\logs`.
     #[arg(long)]
@@ -550,6 +565,28 @@ mod tests {
             Args::try_parse_from(["gliff-windows", "h", "--adapter", "discrete"]).is_err(),
             "unknown adapters are refused"
         );
+    }
+
+    #[test]
+    fn the_e2e_flags_parse_and_stay_off_unless_given() {
+        let plain = args(&[]);
+        assert!(plain.frame_report.is_none());
+        assert!(plain.exit_after_frames.is_none());
+        assert!(plain.e2e_dir.is_none());
+        assert!(!plain.no_activate);
+        let args = args(&[
+            "--frame-report",
+            "frames.json",
+            "--exit-after-frames",
+            "8",
+            "--e2e-dir",
+            "e2e",
+            "--no-activate",
+        ]);
+        assert_eq!(args.frame_report, Some(PathBuf::from("frames.json")));
+        assert_eq!(args.exit_after_frames, Some(8));
+        assert_eq!(args.e2e_dir, Some(PathBuf::from("e2e")));
+        assert!(args.no_activate);
     }
 
     #[test]
