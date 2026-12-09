@@ -161,7 +161,9 @@ jobs:
       # a fake Hyprland) and run on the Linux job. This runs the Windows-only
       # code that compiles on Windows alone, such as the registry code of
       # lockreg.rs. It cannot test the hook, the window or the clipboard
-      # thread, which need a desktop session.
+      # thread, which need a desktop session, nor the hardware GPU shader test
+      # (windows-latest has no GPU; run with GLIFF_REQUIRE_GPU_TEST=1 on real
+      # hardware to verify zero-copy GPU decode and shaders).
       - name: test
         run: cargo test -p gliff-windows --locked
 

@@ -103,10 +103,18 @@ fn dual_nv12_shader_indexing_matches_cpu_recombine_with_padded_height() {
     let aux_planes =
         crate::decode::Planes::from_slices((w, h), &aux_y, &au, &av, (pitch, w / 2, w / 2));
     let cpu = crate::decode::recombine(&pool, &main_planes, &aux_planes).expect("recombine");
+    let dual = super::DualNv12 {
+        main_y: &main_y,
+        main_uv: &main_uv,
+        aux_y: &aux_y,
+        aux_uv: &aux_uv,
+        pitch,
+        height: h,
+    };
     for y in 0..h {
         for x in 0..w {
             let idx = y * w + x;
-            let got = super::dual_nv12_sample(&main_y, &main_uv, &aux_y, &aux_uv, pitch, h, x, y);
+            let got = super::dual_nv12_sample(&dual, x, y);
             let want = (cpu.y()[idx], cpu.u()[idx], cpu.v()[idx]);
             assert_eq!(got, want, "mismatch at ({x}, {y})");
             assert_eq!(

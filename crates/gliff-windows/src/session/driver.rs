@@ -377,8 +377,6 @@ enum DecodeDone {
     },
 }
 
-/// Runs [`VideoDecoder`] on its own OS thread so decoding never blocks
-/// `read_loop`, `write_loop`, or input forwarding on the session loop.
 struct DecodeWorker {
     req_tx: Option<std::sync::mpsc::Sender<DecodeReq>>,
     done_rx: mpsc::UnboundedReceiver<DecodeDone>,
