@@ -578,9 +578,10 @@ What is proven, and where. Numbers are from this repository's records.
   journeys that have not been run are marked unexecuted there.
 - **Live round trip:** [scripts/e2e.ps1](scripts/e2e.ps1) runs this client
   against `gliff-server --headless` on a Linux Hyprland host (frames, resize,
-  clipboard both ways, keymap, reconnect, sharp colour, GPU decode). It prints
-  one PASS, FAIL or SKIP line per check. What it changes, and what it refuses
-  to touch, is in [docs/e2e.md](docs/e2e.md).
+  clipboard both ways, keymap, reconnect, sharp colour, GPU decode). Pass
+  `-HyprlandSignature` when the host has more than one live Hyprland session.
+  It prints one PASS, FAIL or SKIP line per check. What it changes, and what
+  it refuses to touch, is in [docs/e2e.md](docs/e2e.md).
 
 To run the checks yourself:
 

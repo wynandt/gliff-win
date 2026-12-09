@@ -1,18 +1,20 @@
 # Live round trip
 
 `scripts/e2e.ps1` runs the Windows client against a live `gliff-server --headless`
-on a Linux host and prints one `PASS`, `FAIL` or `SKIP` line per check. It
-exits non-zero on the first failure. The list follows upstream `scripts/e2e.sh`
-where the check is something a client can do. Checks that belong to the Linux
-server, `gliff-probe`, or the Linux `gliff` client are printed as `SKIP` with
-the reason, and do not fail the run.
+on a Linux host and prints one `PASS`, `FAIL` or `SKIP` line per check. A
+`FAIL` line is written to the console even when the failing helper's output
+is assigned, and that line carries the check name. The script exits 1 on the
+first failure. The list follows upstream `scripts/e2e.sh` where the check is
+something a client can do. Checks that belong to the Linux server,
+`gliff-probe`, or the Linux `gliff` client are printed as `SKIP` with the
+reason, and do not fail the run.
 
 ## What it checks
 
 | Line | What a pass means |
 | --- | --- |
 | `probe`, `pipeline`, `low-bandwidth`, `server-video-cpu`, `sensitive-clipboard`, `rotated-output`, `odd-output`, `mirror-fallback`, `keymap-input-method`, `shortcut-inhibit` | Skipped. The client cannot run `gliff-probe`, cannot pass `--low-bandwidth` or `--video` to the server, and does not drive fcitx5 or the Linux client's shortcut inhibit. Sharp colour off is the client's Single420 session (`frames-cpu`). |
-| `remote-ready` | Non-interactive SSH reaches a Hyprland session. `python3`, `hyprctl`, `wl-copy`, `wl-paste` and `gliff-server` are usable. The Wayland text clipboard is saved. |
+| `remote-ready` | Non-interactive SSH reaches a Hyprland instance that answers `hyprctl`. `python3`, `hyprctl`, `wl-copy`, `wl-paste` and `gliff-server` are usable. The Wayland text clipboard is saved before anything is written. |
 | `frames-cpu` | At least `-Frames` pictures (default 8) decoded on the CPU, sampling `420`, with a SHA-256 of the Y, U and V planes. One new headless monitor appeared. The stats video label ends in a CPU decode (`GPU→CPU` or `CPU→CPU`). |
 | `resize` | The client window this script opened grows by 80 by 64 pixels, without activating it. The applied resize and that headless monitor both grow by the same amount. |
 | `clipboard-text` | The host's `e2e-from-host` arrives in the run directory, and the client's `e2e-from-client` arrives on the Wayland clipboard. |
@@ -37,9 +39,15 @@ exit after `-Frames` pictures.
   `wl-copy`, `wl-paste`, and `gliff-server` on the non-interactive SSH `PATH`
   (or pass `-ServerPath` with an absolute path). `foot` or `kitty` is required
   only for `-IncludeTyping`.
-- The script picks the newest Hyprland socket under `XDG_RUNTIME_DIR` (default
-  `/run/user/<uid>`), the same idea as `scripts/remote/hypr-instance.sh`, and
-  reads `WAYLAND_DISPLAY` from that instance's `hyprland.lock`.
+- Hyprland instance. `-HyprlandSignature <signature>` uses that instance and
+  fails if it does not answer `hyprctl`. Otherwise, when
+  `HYPRLAND_INSTANCE_SIGNATURE` is already set and that instance answers, it
+  is used. Otherwise each socket under `$XDG_RUNTIME_DIR/hypr` (default
+  `/run/user/<uid>/hypr`) is probed with `hyprctl monitors -j`. An instance
+  whose `hyprland.lock` names a running Hyprland pid is probed first. The
+  first one that returns JSON is used, and `WAYLAND_DISPLAY` is read from
+  that lock file. A newer socket from a dead session is not enough. When
+  several live sessions answer, pass `-HyprlandSignature`.
 
 ## How to run
 
@@ -58,6 +66,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\e2e.ps1 -Host user@l
 - `-IncludeTyping` for the typing check. The positions are the US set-1 scan
   codes, and the client sends the layout this machine is using, so that layout
   must be US. The characters will differ on another layout.
+- `-HyprlandSignature <signature>` when the host has more than one live
+  Hyprland session, or the one that should be used is not the one the probe
+  finds first. The signature is the directory name under `$XDG_RUNTIME_DIR/hypr`.
+- `-SelfTest` checks that FAIL lines reach the console and that the remote
+  helper is sent as UTF-8 without a BOM or CR. It does not SSH.
 
 Evidence stays in `%LOCALAPPDATA%\gliff-windows\e2e\<run id>\` (`cpu-stats.json`,
 `cpu-frames.json`, `bridge\`, logs, `remote-err.log`). The script does not
@@ -85,17 +98,21 @@ On the Linux host:
 - The client starts `gliff-server --stdio --headless`, which adds one headless
   output to the existing Hyprland session. The script does not start a nested
   compositor and does not resize your monitors.
-- It replaces the Wayland text clipboard for the duration of the run, then
-  restores the previous text when that text was non-empty and at most 2 MiB.
-  If there was no text, it clears the clipboard. Images, other binary items
-  and file lists are not restored.
+- It reads the Wayland text clipboard before any write. A failed read stops
+  the run and does not overwrite or clear the clipboard. Text up to 2 MiB is
+  saved and put back at the end, including when a later check fails or times
+  out. Empty text, or nothing offered, is cleared at the end. A clipboard
+  larger than 2 MiB stops the run and is left as it was. Images, other binary
+  items and file lists are not restored. Each `wl-copy` is started in its own
+  session with stdin, stdout and stderr detached, so the clipboard owner does
+  not keep the SSH channel open.
 - It kills only `gliff-server --stdio --headless` processes that appeared
   after the run started, and only after checking `/proc/<pid>/cmdline`.
 - With `-IncludeTyping` it starts `foot` (or `kitty`) titled `gliff-e2e-type`,
   focuses that window, moves the pointer onto it, types, then kills that
   terminal and puts the previous focus and pointer position back.
 - Scratch files live in `$HOME/.cache/gliff-win-e2e/<run id>` and are removed
-  at the end.
+  at the end. The parent directory is removed when that leaves it empty.
 
 ## What it does not do
 

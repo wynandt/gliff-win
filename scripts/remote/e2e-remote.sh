@@ -1,9 +1,14 @@
 #!/bin/bash
 # Remote half of scripts/e2e.ps1. The Windows script pipes this file to
 # `ssh -T -o BatchMode=yes -- HOST bash -s -- <command> ...`.
-# It uses the newest Hyprland socket for this user, talks to that session
+# It picks a Hyprland instance that answers hyprctl, talks to that session
 # with wl-copy, wl-paste and hyprctl, and removes its scratch directory
 # on cleanup. It does not start a nested compositor.
+#
+# GLIFF_E2E_HYPR_SIG, when set, is the only instance used. Otherwise an
+# already-set HYPRLAND_INSTANCE_SIGNATURE is used when it answers, and
+# otherwise each socket under $XDG_RUNTIME_DIR/hypr is probed. A lock file
+# whose first line is a running Hyprland pid is probed before the rest.
 set -euo pipefail
 
 die() {
@@ -11,19 +16,106 @@ die() {
   exit 1
 }
 
+with_timeout() {
+  if command -v timeout >/dev/null 2>&1; then
+    timeout 2 "$@"
+  else
+    "$@"
+  fi
+}
+
+list_signatures() {
+  local dir entry base nullglob_was=0
+  dir=$XDG_RUNTIME_DIR/hypr
+  [ -d "$dir" ] || return 0
+  if shopt -q nullglob; then
+    nullglob_was=1
+  fi
+  shopt -s nullglob
+  for entry in "$dir"/*/.socket.sock; do
+    [ -S "$entry" ] || continue
+    base=$(basename "$(dirname "$entry")")
+    printf '%s\n' "$base"
+  done
+  if [ "$nullglob_was" -eq 0 ]; then
+    shopt -u nullglob
+  fi
+}
+
+hypr_pid_live() {
+  local sig=$1 lock pid cmd
+  lock=$XDG_RUNTIME_DIR/hypr/$sig/hyprland.lock
+  [ -f "$lock" ] || return 1
+  pid=$(sed -n '1p' "$lock" | tr -cd '0-9')
+  [ -n "$pid" ] || return 1
+  [ -r "/proc/$pid/cmdline" ] || return 1
+  cmd=$(cmdline_of "$pid")
+  case $cmd in
+    *[Hh]yprland*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+instance_responds() {
+  local sig=$1 out
+  out=$(HYPRLAND_INSTANCE_SIGNATURE=$sig with_timeout hyprctl monitors -j 2>/dev/null) || return 1
+  printf '%s' "$out" | python3 -c 'import json, sys
+json.load(sys.stdin)
+' >/dev/null 2>&1
+}
+
+probe_signatures() {
+  local candidate
+  for candidate in "$@"; do
+    if instance_responds "$candidate"; then
+      HYPRLAND_INSTANCE_SIGNATURE=$candidate
+      export HYPRLAND_INSTANCE_SIGNATURE
+      return 0
+    fi
+  done
+  return 1
+}
+
+choose_signature() {
+  local candidate live=() rest=()
+  case ${GLIFF_E2E_HYPR_SIG:-} in
+    "") ;;
+    *[!A-Za-z0-9._-]*) die "bad Hyprland signature" ;;
+    *)
+      instance_responds "$GLIFF_E2E_HYPR_SIG" \
+        || die "Hyprland instance $GLIFF_E2E_HYPR_SIG does not respond"
+      HYPRLAND_INSTANCE_SIGNATURE=$GLIFF_E2E_HYPR_SIG
+      export HYPRLAND_INSTANCE_SIGNATURE
+      return 0
+      ;;
+  esac
+  if [ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ] && instance_responds "$HYPRLAND_INSTANCE_SIGNATURE"; then
+    export HYPRLAND_INSTANCE_SIGNATURE
+    return 0
+  fi
+  while IFS= read -r candidate; do
+    [ -n "$candidate" ] || continue
+    if hypr_pid_live "$candidate"; then
+      live+=("$candidate")
+    else
+      rest+=("$candidate")
+    fi
+  done < <(list_signatures | sort)
+  if [ "${#live[@]}" -gt 0 ] && probe_signatures "${live[@]}"; then
+    return 0
+  fi
+  if [ "${#rest[@]}" -gt 0 ] && probe_signatures "${rest[@]}"; then
+    return 0
+  fi
+  die "no Hyprland instance under $XDG_RUNTIME_DIR/hypr answered hyprctl"
+}
+
 enter_session() {
-  local uid dir sock lock
+  local uid lock
   uid=$(id -u)
   XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$uid}
   export XDG_RUNTIME_DIR
-  if [ -z "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]; then
-    dir=$XDG_RUNTIME_DIR/hypr
-    # shellcheck disable=SC2012
-    sock=$(ls -td "$dir"/*/.socket.sock 2>/dev/null | head -n 1 || true)
-    [ -n "$sock" ] || die "no Hyprland socket under $dir"
-    HYPRLAND_INSTANCE_SIGNATURE=$(basename "$(dirname "$sock")")
-    export HYPRLAND_INSTANCE_SIGNATURE
-  fi
+  choose_signature
   lock=$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/hyprland.lock
   [ -f "$lock" ] || die "no hyprland.lock for $HYPRLAND_INSTANCE_SIGNATURE"
   WAYLAND_DISPLAY=$(sed -n '2p' "$lock")
@@ -77,35 +169,66 @@ is_headless_server() {
   esac
 }
 
-with_timeout() {
-  if command -v timeout >/dev/null 2>&1; then
-    timeout 2 "$@"
+# wl-copy forks a clipboard owner that inherits the caller's stdout. Over
+# SSH that owner keeps the channel open until the clipboard changes. Close
+# the standard streams, and wait for wl-copy itself (it exits once the owner
+# has the bytes) without waiting for the owner. setsid -f -w does that fork
+# and wait. Without those options this shell is not a process-group leader,
+# so setsid runs wl-copy in place and the shell waits only for that process.
+run_detached() {
+  # The probe must not read the payload stdin that the caller redirected.
+  if setsid -f -w true </dev/null >/dev/null 2>&1; then
+    setsid -f -w "$@"
   else
-    "$@"
+    setsid "$@"
   fi
 }
 
-save_text() {
-  local tmp size
-  tmp=$scratch/saved-text
-  rm -f "$tmp" "$scratch/restore-text"
-  if with_timeout wl-paste -n --type text/plain >"$tmp" 2>/dev/null; then
-    size=$(wc -c <"$tmp")
-    if [ "$size" -gt 0 ] && [ "$size" -le 2097152 ]; then
-      : >"$scratch/restore-text"
-    else
-      rm -f "$tmp"
-    fi
+copy_detached() {
+  local mime=$1 file=$2
+  if [ -n "$mime" ]; then
+    run_detached wl-copy --type "$mime" <"$file" >/dev/null 2>&1
   else
-    rm -f "$tmp"
+    run_detached wl-copy <"$file" >/dev/null 2>&1
   fi
+}
+
+clear_detached() {
+  run_detached wl-copy --clear </dev/null >/dev/null 2>&1
+}
+
+save_text() {
+  local tmp=$scratch/saved-text status=0 size
+  rm -f "$tmp" "$scratch/restore-text" "$scratch/saved-empty"
+  with_timeout wl-paste -n --type text/plain >"$tmp" 2>"$scratch/paste.err" || status=$?
+  if [ "$status" -eq 0 ]; then
+    size=$(wc -c <"$tmp" | tr -d ' ')
+    if [ "$size" -gt 2097152 ]; then
+      rm -f "$tmp"
+      die "Wayland text clipboard is larger than 2 MiB; refusing to overwrite it"
+    fi
+    if [ "$size" -eq 0 ]; then
+      : >"$scratch/saved-empty"
+      rm -f "$tmp"
+    else
+      : >"$scratch/restore-text"
+    fi
+    return 0
+  fi
+  if [ "$status" -eq 1 ]; then
+    : >"$scratch/saved-empty"
+    rm -f "$tmp"
+    return 0
+  fi
+  rm -f "$tmp"
+  die "could not read the Wayland text clipboard (wl-paste status $status); refusing to overwrite it"
 }
 
 restore_text() {
   if [ -f "$scratch/restore-text" ] && [ -f "$scratch/saved-text" ]; then
-    wl-copy <"$scratch/saved-text" || true
-  else
-    wl-copy --clear >/dev/null 2>&1 || true
+    copy_detached "" "$scratch/saved-text"
+  elif [ -f "$scratch/saved-empty" ]; then
+    clear_detached
   fi
 }
 
@@ -160,7 +283,11 @@ for board in data.get("keyboards") or []:
 }
 
 cmd_clip_set_text() {
-  printf '%s' "$1" | wl-copy
+  local file
+  file=$(mktemp)
+  printf '%s' "$1" >"$file"
+  copy_detached "" "$file"
+  rm -f "$file"
   printf 'OK\n'
 }
 
@@ -184,7 +311,7 @@ cmd_clip_set_octet() {
   python3 -c 'import os, sys
 open(sys.argv[1], "wb").write(os.urandom(1048576))' "$file"
   hash=$(hash_file "$file")
-  wl-copy --type application/octet-stream <"$file"
+  copy_detached application/octet-stream "$file"
   printf 'HASH %s octet\n' "$hash"
 }
 
@@ -227,7 +354,8 @@ for dirpath, dirs, names in os.walk(root):
   {
     printf 'file://%s\r\n' "$root/photos"
     printf 'file://%s\r\n' "$root/solo.txt"
-  } | wl-copy --type text/uri-list
+  } >"$scratch/uri-list"
+  copy_detached text/uri-list "$scratch/uri-list"
 }
 
 cmd_hash_uris() {
@@ -389,13 +517,19 @@ cmd_cleanup() {
     if [ "$#" -gt 0 ]; then
       cmd_kill "$@" || true
     fi
-    restore_text || true
+    restore_text || printf 'ERR restore failed\n' >&2
     rm -rf "$scratch"
   elif [ "$#" -gt 0 ]; then
     cmd_kill "$@" || true
   fi
+  rmdir "$HOME/.cache/gliff-win-e2e" 2>/dev/null || true
   printf 'OK\n'
 }
+
+if [ "${GLIFF_E2E_SOURCE_ONLY:-}" = 1 ]; then
+  # shellcheck disable=SC2317
+  return 0 2>/dev/null || exit 0
+fi
 
 enter_session
 cmd=${1:-}

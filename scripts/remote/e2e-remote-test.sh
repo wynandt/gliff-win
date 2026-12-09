@@ -1,0 +1,239 @@
+#!/bin/bash
+# Instance selection and detached wl-copy, with stand-ins. No Hyprland session.
+set -euo pipefail
+
+fail() {
+  printf 'FAIL %s\n' "$*" >&2
+  exit 1
+}
+
+wait_trace() {
+  local want=$1
+  local _
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    if grep -qx -- "$want" "$TRACE"; then
+      return 0
+    fi
+    sleep 0.05
+  done
+  return 1
+}
+
+root=$(cd "$(dirname "$0")/../.." && pwd)
+helper=$root/scripts/remote/e2e-remote.sh
+[ -f "$helper" ] || fail "missing $helper"
+command -v timeout >/dev/null 2>&1 || fail "timeout is not installed"
+command -v python3 >/dev/null 2>&1 || fail "python3 is not installed"
+
+tmp=$(mktemp -d)
+live_pid=
+cleanup() {
+  if [ -n "${live_pid:-}" ]; then
+    kill "$live_pid" 2>/dev/null || true
+    wait "$live_pid" 2>/dev/null || true
+  fi
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
+
+sleep_bin=$(command -v sleep)
+python3 -c 'import os, sys; os.execv(sys.argv[1], ["Hyprland", "120"])' "$sleep_bin" &
+live_pid=$!
+cmd=$(tr '\0' ' ' </proc/"$live_pid"/cmdline || true)
+case $cmd in
+  *Hyprland*) ;;
+  *) fail "could not start a process whose cmdline contains Hyprland ($cmd)" ;;
+esac
+
+xdg=$tmp/run
+export XDG_RUNTIME_DIR=$xdg
+export HOME=$tmp/home
+export PATH="$tmp/bin:$PATH"
+export TRACE=$tmp/trace
+export OK_FILE=$tmp/ok
+export PASTE_TEXT='user clipboard'
+export PASTE_STATUS=0
+mkdir -p "$xdg/hypr" "$HOME" "$tmp/bin"
+: >"$TRACE"
+: >"$OK_FILE"
+
+make_instance() {
+  local sig=$1 pidline=$2
+  local dir=$xdg/hypr/$sig
+  mkdir -p "$dir"
+  python3 -c 'import socket, sys
+s = socket.socket(socket.AF_UNIX)
+s.bind(sys.argv[1])
+' "$dir/.socket.sock"
+  printf '%s\nwayland-test\n' "$pidline" >"$dir/hyprland.lock"
+}
+
+make_instance aaa-stale 999999
+make_instance zzz-live "$live_pid"
+# Newer than the live socket on purpose. Selection must not follow mtime.
+touch "$xdg/hypr/aaa-stale/.socket.sock"
+
+cat >"$tmp/bin/hyprctl" <<'EOF'
+#!/bin/bash
+sig=${HYPRLAND_INSTANCE_SIGNATURE:-}
+if [ -n "${OK_FILE:-}" ] && grep -qxF -- "$sig" "$OK_FILE"; then
+  printf '[]\n'
+  exit 0
+fi
+printf 'not live\n' >&2
+exit 1
+EOF
+
+cat >"$tmp/bin/wl-copy" <<'EOF'
+#!/bin/bash
+trace=${TRACE:?}
+if [ "${1:-}" = "--clear" ]; then
+  printf 'CLEAR\n' >>"$trace"
+  exit 0
+fi
+# A command substitution replaces fd 1, so duplicate the real stdout first.
+exec 3>&1
+dest=$(readlink -f /proc/self/fd/3 || true)
+exec 3>&-
+if [ "$dest" != /dev/null ]; then
+  sleep 8
+fi
+data=$(cat)
+printf 'COPY %s\n' "$data" >>"$trace"
+EOF
+
+cat >"$tmp/bin/wl-paste" <<'EOF'
+#!/bin/bash
+trace=${TRACE:?}
+printf 'PASTE\n' >>"$trace"
+if [ "${PASTE_STATUS:-0}" -ne 0 ]; then
+  exit "$PASTE_STATUS"
+fi
+printf '%s' "${PASTE_TEXT:-}"
+exit 0
+EOF
+chmod +x "$tmp/bin/hyprctl" "$tmp/bin/wl-copy" "$tmp/bin/wl-paste"
+
+export GLIFF_E2E_SOURCE_ONLY=1
+# shellcheck disable=SC1090
+source "$helper"
+
+printf '%s\n' zzz-live >"$OK_FILE"
+unset HYPRLAND_INSTANCE_SIGNATURE
+unset GLIFF_E2E_HYPR_SIG
+enter_session
+[ "$HYPRLAND_INSTANCE_SIGNATURE" = zzz-live ] \
+  || fail "newest stale socket was chosen ($HYPRLAND_INSTANCE_SIGNATURE)"
+[ "$WAYLAND_DISPLAY" = wayland-test ] \
+  || fail "WAYLAND_DISPLAY was not read from the lock file"
+
+printf '%s\n' aaa-stale zzz-live >"$OK_FILE"
+unset HYPRLAND_INSTANCE_SIGNATURE
+unset GLIFF_E2E_HYPR_SIG
+enter_session
+[ "$HYPRLAND_INSTANCE_SIGNATURE" = zzz-live ] \
+  || fail "answered in sort order ($HYPRLAND_INSTANCE_SIGNATURE); the running Hyprland pid should be preferred"
+
+printf '%s\n' aaa-stale zzz-live >"$OK_FILE"
+HYPRLAND_INSTANCE_SIGNATURE=aaa-stale
+unset GLIFF_E2E_HYPR_SIG
+enter_session
+[ "$HYPRLAND_INSTANCE_SIGNATURE" = aaa-stale ] \
+  || fail "an answering HYPRLAND_INSTANCE_SIGNATURE was ignored"
+
+printf '%s\n' zzz-live >"$OK_FILE"
+HYPRLAND_INSTANCE_SIGNATURE=aaa-stale
+unset GLIFF_E2E_HYPR_SIG
+enter_session
+[ "$HYPRLAND_INSTANCE_SIGNATURE" = zzz-live ] \
+  || fail "a silent HYPRLAND_INSTANCE_SIGNATURE was kept ($HYPRLAND_INSTANCE_SIGNATURE)"
+
+printf '%s\n' zzz-live >"$OK_FILE"
+export GLIFF_E2E_HYPR_SIG=zzz-live
+HYPRLAND_INSTANCE_SIGNATURE=aaa-stale
+enter_session
+[ "$HYPRLAND_INSTANCE_SIGNATURE" = zzz-live ] \
+  || fail "GLIFF_E2E_HYPR_SIG was not used"
+unset GLIFF_E2E_HYPR_SIG
+unset HYPRLAND_INSTANCE_SIGNATURE
+
+if bash -c '
+  set -euo pipefail
+  export GLIFF_E2E_SOURCE_ONLY=1
+  # shellcheck disable=SC1090
+  source "$1"
+  export GLIFF_E2E_HYPR_SIG=aaa-stale
+  unset HYPRLAND_INSTANCE_SIGNATURE
+  enter_session
+' bash "$helper" >/dev/null 2>&1; then
+  fail "an explicit signature that does not answer must fail"
+fi
+
+payload=$tmp/payload
+printf 'hello' >"$payload"
+if timeout 2 "$tmp/bin/wl-copy" <"$payload" >"$tmp/held-out" 2>/dev/null; then
+  fail "the stand-in wl-copy should hold a live stdout"
+fi
+: >"$TRACE"
+start=$(date +%s)
+copy_detached "" "$payload"
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+  if grep -qx 'COPY hello' "$TRACE"; then
+    break
+  fi
+  sleep 0.05
+done
+end=$(date +%s)
+grep -qx 'COPY hello' "$TRACE" || fail "detached wl-copy did not record stdin"
+[ $((end - start)) -le 2 ] || fail "copy_detached did not return before the stand-in sleep"
+
+printf '%s\n' zzz-live >"$OK_FILE"
+unset HYPRLAND_INSTANCE_SIGNATURE
+unset GLIFF_E2E_HYPR_SIG
+export PASTE_TEXT='user clipboard'
+export PASTE_STATUS=0
+: >"$TRACE"
+enter_session >/dev/null
+cmd_begin testrun /bin/true >/dev/null
+cmd_clip_set_text 'e2e-from-host' >/dev/null
+cmd_cleanup testrun >/dev/null
+wait_trace 'COPY user clipboard' || fail "the saved clipboard was not restored"
+expected=$'PASTE\nCOPY e2e-from-host\nCOPY user clipboard'
+actual=$(cat "$TRACE")
+[ "$actual" = "$expected" ] \
+  || fail "clipboard was not saved before the write and restored after: [$actual]"
+[ ! -e "$HOME/.cache/gliff-win-e2e" ] || fail "empty cache parent was left behind"
+
+export PASTE_STATUS=1
+: >"$TRACE"
+cmd_begin emptyrun /bin/true >/dev/null
+cmd_clip_set_text 'e2e-from-host' >/dev/null
+cmd_cleanup emptyrun >/dev/null
+wait_trace 'CLEAR' || fail "an empty clipboard was not cleared on restore"
+expected=$'PASTE\nCOPY e2e-from-host\nCLEAR'
+actual=$(cat "$TRACE")
+[ "$actual" = "$expected" ] \
+  || fail "an empty clipboard should be cleared on restore: [$actual]"
+[ ! -e "$HOME/.cache/gliff-win-e2e" ] || fail "empty cache parent was left behind after the empty restore"
+
+export PASTE_STATUS=2
+: >"$TRACE"
+err=$(
+  bash -c '
+    set -euo pipefail
+    export GLIFF_E2E_SOURCE_ONLY=1
+    # shellcheck disable=SC1090
+    source "$1"
+    enter_session
+    cmd_begin failrun /bin/true
+  ' bash "$helper" 2>&1 || true
+)
+case $err in
+  *refusing\ to\ overwrite*) ;;
+  *) fail "a failed clipboard read should refuse to overwrite, got: $err" ;;
+esac
+if grep -q '^COPY ' "$TRACE"; then
+  fail "a failed clipboard read wrote the clipboard"
+fi
+
+printf 'PASS e2e-remote\n'

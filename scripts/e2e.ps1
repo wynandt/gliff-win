@@ -31,10 +31,19 @@
   focuses that terminal and moves that pointer. The injected positions are
   US scan codes, and the client sends this machine's current keymap, so
   the layout in use on this machine must be US. Off by default.
+
+.PARAMETER HyprlandSignature
+  Use this Hyprland instance and no other. The signature is the directory
+  name under $XDG_RUNTIME_DIR/hypr. When omitted, an instance that answers
+  hyprctl is chosen. A signature that does not answer fails the run.
+
+.PARAMETER SelfTest
+  Check the console FAIL line and the remote-script bytes, then exit.
+  Does not SSH and does not need -Host.
 #>
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = 'Run')]
 param(
-  [Parameter(Mandatory = $true)]
+  [Parameter(Mandatory = $true, ParameterSetName = 'Run')]
   [Alias('Host')]
   [string]$SshHost,
   [string]$Client = '',
@@ -42,7 +51,10 @@ param(
   [string]$Ssh = 'ssh',
   [ValidateRange(1, 200)]
   [int]$Frames = 8,
-  [switch]$IncludeTyping
+  [switch]$IncludeTyping,
+  [string]$HyprlandSignature = '',
+  [Parameter(Mandatory = $true, ParameterSetName = 'SelfTest')]
+  [switch]$SelfTest
 )
 
 $ErrorActionPreference = 'Stop'
@@ -61,16 +73,19 @@ $script:Hwnd = [IntPtr]::Zero
 $script:ServerPids = @()
 $script:RunId = ''
 $script:Run = ''
-$script:Helper = ''
+$script:HelperBytes = $null
 $script:RemoteLog = ''
 $script:Utf8 = New-Object System.Text.UTF8Encoding $false
+$script:HyprSig = ''
 
 function Write-Result([string]$Word, [string]$Name, [string]$Detail) {
-  if ($Detail) {
-    Write-Output ("{0} {1}: {2}" -f $Word, $Name, $Detail)
+  $line = if ($Detail) {
+    "{0} {1}: {2}" -f $Word, $Name, $Detail
   } else {
-    Write-Output ("{0} {1}" -f $Word, $Name)
+    "{0} {1}" -f $Word, $Name
   }
+  [Console]::Out.WriteLine($line)
+  [Console]::Out.Flush()
 }
 
 function Write-Failure([string]$Name, [string]$Detail) {
@@ -78,7 +93,86 @@ function Write-Failure([string]$Name, [string]$Detail) {
     Write-Result 'FAIL' $Name $Detail
     $script:Failed = $true
   }
-  throw 'failed'
+  throw ("FAIL {0}: {1}" -f $Name, $Detail)
+}
+
+function ConvertTo-RemoteScript([string]$Text) {
+  $clean = $Text.TrimStart([char]0xFEFF) -replace "`r", ''
+  if (-not $clean.EndsWith("`n")) { $clean += "`n" }
+  $encoding = New-Object System.Text.UTF8Encoding $false
+  $bytes = $encoding.GetBytes($clean)
+  if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
+    $stripped = New-Object byte[] ($bytes.Length - 3)
+    [Array]::Copy($bytes, 3, $stripped, 0, $stripped.Length)
+    $bytes = $stripped
+  }
+  return ,$bytes
+}
+
+function Invoke-SelfTest {
+  $dirty = [char]0xFEFF + "#!/bin/bash`r`necho hi`r`n"
+  $bytes = ConvertTo-RemoteScript $dirty
+  if ($bytes -isnot [byte[]]) {
+    Write-Result 'FAIL' 'self-test' 'remote script bytes were split into the pipeline'
+    exit 1
+  }
+  if ($bytes.Length -lt 2 -or $bytes[0] -ne 0x23 -or $bytes[1] -ne 0x21) {
+    Write-Result 'FAIL' 'self-test' 'remote script bytes do not start with a shebang'
+    exit 1
+  }
+  foreach ($one in $bytes) {
+    if ($one -eq 0x0D -or $one -eq 0xFE -or $one -eq 0xFF) {
+      Write-Result 'FAIL' 'self-test' 'remote script bytes still contain a BOM or CR'
+      exit 1
+    }
+  }
+  $helperPath = Join-Path $PSScriptRoot 'remote\e2e-remote.sh'
+  $real = ConvertTo-RemoteScript ([IO.File]::ReadAllText($helperPath))
+  if ($real.Length -lt 2 -or $real[0] -ne 0x23 -or $real[1] -ne 0x21) {
+    Write-Result 'FAIL' 'self-test' 'e2e-remote.sh does not start with #! after normalisation'
+    exit 1
+  }
+  foreach ($one in $real) {
+    if ($one -eq 0x0D) {
+      Write-Result 'FAIL' 'self-test' 'e2e-remote.sh still contains CR after normalisation'
+      exit 1
+    }
+  }
+
+  function Get-Sample {
+    Write-Result 'FAIL' 'sample' 'boom'
+    return 'payload'
+  }
+  $buffer = New-Object System.IO.StringWriter
+  $previous = [Console]::Out
+  [Console]::SetOut($buffer)
+  try {
+    $captured = Get-Sample
+  } finally {
+    [Console]::SetOut($previous)
+  }
+  $capturedText = if ($null -eq $captured) { '' } else { [string]$captured }
+  if ($capturedText -ne 'payload') {
+    Write-Result 'FAIL' 'self-test' 'a FAIL line was captured by an assignment'
+    exit 1
+  }
+  if ($buffer.ToString() -notmatch 'FAIL sample: boom') {
+    Write-Result 'FAIL' 'self-test' 'the FAIL line did not reach the console writer'
+    exit 1
+  }
+  $script:HyprSig = 'zzz-live'
+  $withSig = (Get-RemoteCommand begin run) -join ' '
+  $script:HyprSig = ''
+  $withoutSig = (Get-RemoteCommand pids) -join ' '
+  if ($withSig -ne 'GLIFF_E2E_HYPR_SIG=zzz-live bash -s -- begin run') {
+    Write-Result 'FAIL' 'self-test' 'the Hyprland signature is not set on the remote command'
+    exit 1
+  }
+  if ($withoutSig -ne 'bash -s -- pids') {
+    Write-Result 'FAIL' 'self-test' 'the remote command gained an unexpected prefix'
+    exit 1
+  }
+  Write-Result 'PASS' 'self-test' 'FAIL lines stay on the console, and the remote script has no BOM or CR'
 }
 
 function Get-Field($Obj, [string]$Name) {
@@ -108,11 +202,23 @@ function Format-WinArgument([string[]]$Words) {
   return ($quoted -join ' ')
 }
 
+function Get-RemoteCommand {
+  param([Parameter(ValueFromRemainingArguments = $true)][string[]]$RemoteArgs)
+  # OpenSSH does not forward a local environment variable. The signature is
+  # restricted to a shell-safe charset and is set on the remote command.
+  $remote = @('bash', '-s', '--')
+  if ($RemoteArgs) { $remote += $RemoteArgs }
+  if ($script:HyprSig) {
+    $remote = @("GLIFF_E2E_HYPR_SIG=$($script:HyprSig)") + $remote
+  }
+  return ,$remote
+}
+
 function Invoke-Remote {
   param([Parameter(ValueFromRemainingArguments = $true)][string[]]$RemoteArgs)
   $psi = New-Object System.Diagnostics.ProcessStartInfo
   $psi.FileName = $script:Ssh
-  $all = @('-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', '--', $script:SshHost, 'bash', '-s', '--') + $RemoteArgs
+  $all = @('-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', '--', $script:SshHost) + (Get-RemoteCommand @RemoteArgs)
   $psi.Arguments = Format-WinArgument $all
   $psi.UseShellExecute = $false
   $psi.RedirectStandardInput = $true
@@ -124,9 +230,10 @@ function Invoke-Remote {
   [void]$proc.Start()
   $outTask = $proc.StandardOutput.ReadToEndAsync()
   $errTask = $proc.StandardError.ReadToEndAsync()
-  $writer = New-Object System.IO.StreamWriter($proc.StandardInput.BaseStream, $script:Utf8)
-  $writer.Write($script:Helper)
-  $writer.Close()
+  $stdin = $proc.StandardInput.BaseStream
+  $stdin.Write($script:HelperBytes, 0, $script:HelperBytes.Length)
+  $stdin.Flush()
+  $stdin.Close()
   if (-not $proc.WaitForExit(30000)) {
     try { $proc.Kill() } catch { $null = $_ }
     Write-Failure $script:Check ("timed out: " + ($RemoteArgs -join ' '))
@@ -400,6 +507,17 @@ function Add-TrackedServer($Before) {
   return ,$fresh
 }
 
+if ($PSBoundParameters.ContainsKey('SelfTest') -and $SelfTest) {
+  Invoke-SelfTest
+  exit 0
+}
+
+if ($HyprlandSignature -and $HyprlandSignature -notmatch '^[A-Za-z0-9._-]+$') {
+  Write-Result 'FAIL' 'hyprland' '-HyprlandSignature may contain only letters, digits, dot, underscore and hyphen.'
+  exit 1
+}
+$script:HyprSig = $HyprlandSignature
+
 if ($SshHost -notmatch '^[A-Za-z0-9._+-]+@[A-Za-z0-9._-]+$') {
   Write-Result 'FAIL' 'host' '-Host must look like user@linux-host, with key auth already set up. Passwords are not accepted.'
   exit 1
@@ -428,8 +546,7 @@ if (-not (Test-Path -LiteralPath $helperPath)) {
   Write-Result 'FAIL' 'script' "Missing $helperPath"
   exit 1
 }
-$script:Helper = [IO.File]::ReadAllText($helperPath) -replace "`r", ''
-if (-not $script:Helper.EndsWith("`n")) { $script:Helper += "`n" }
+$script:HelperBytes = ConvertTo-RemoteScript ([IO.File]::ReadAllText($helperPath))
 
 if (-not $env:LOCALAPPDATA) {
   Write-Result 'FAIL' 'localappdata' '%LOCALAPPDATA% is not set. The script keeps its files only there.'
@@ -475,9 +592,11 @@ public static class E2eWindow {
 
   $pidsBefore = Get-RemotePid
   $monBefore = Get-Monitor
-  Invoke-Remote 'begin' $script:RunId $ServerPath | Out-Null
   $script:Began = $true
-  Write-Result 'PASS' 'remote-ready' 'Hyprland session, wl-clipboard, hyprctl and gliff-server are usable. The Wayland text clipboard was saved.'
+  $ready = Invoke-Remote 'begin' $script:RunId $ServerPath
+  $sig = 'unknown'
+  if ([string]$ready -match 'sig=([A-Za-z0-9._-]+)') { $sig = $Matches[1] }
+  Write-Result 'PASS' 'remote-ready' "Hyprland instance $sig is answering. wl-clipboard, hyprctl and gliff-server are usable. The Wayland text clipboard was saved before any write."
   $script:Check = 'remote'
 
   $bridge = Join-Path $script:Run 'bridge'
@@ -860,5 +979,6 @@ public static class E2eWindow {
 }
 
 if ($script:Failed) { exit 1 }
-Write-Output 'E2E PASS'
+[Console]::Out.WriteLine('E2E PASS')
+[Console]::Out.Flush()
 exit 0
