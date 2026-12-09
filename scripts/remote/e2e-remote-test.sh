@@ -76,7 +76,15 @@ touch "$xdg/hypr/aaa-stale/.socket.sock"
 cat >"$tmp/bin/hyprctl" <<'EOF'
 #!/bin/bash
 sig=${HYPRLAND_INSTANCE_SIGNATURE:-}
+if [ "${1:-}" = output ] && [ "${2:-}" = remove ]; then
+  printf 'REMOVE %s\n' "${3:-}" >>"${TRACE:?}"
+  exit 0
+fi
 if [ -n "${OK_FILE:-}" ] && grep -qxF -- "$sig" "$OK_FILE"; then
+  if [ "${1:-}" = monitors ] && [ -n "${MONITORS_JSON:-}" ] && [ -f "$MONITORS_JSON" ]; then
+    cat "$MONITORS_JSON"
+    exit 0
+  fi
   printf '[]\n'
   exit 0
 fi
@@ -238,5 +246,38 @@ fi
 
 noise=$(cmdline_of 999999999 2>&1 || true)
 [ -z "$noise" ] || fail "cmdline_of was noisy for a missing pid: $noise"
+
+export PASTE_STATUS=0
+export PASTE_TEXT='user clipboard'
+printf '%s\n' zzz-live >"$OK_FILE"
+unset HYPRLAND_INSTANCE_SIGNATURE
+unset GLIFF_E2E_HYPR_SIG
+monitors=$tmp/monitors.json
+cat >"$monitors" <<'EOF'
+[
+  {"name": "DP-1", "width": 1920, "height": 1080},
+  {"name": "gliff-0", "width": 800, "height": 600},
+  {"name": "gliff-1", "width": 2960, "height": 1864},
+  {"name": "gliff-2", "width": 2960, "height": 1864},
+  {"name": "HDMI-A-1", "width": 1280, "height": 720},
+  {"name": "gliff-bad name", "width": 1, "height": 1}
+]
+EOF
+export MONITORS_JSON=$monitors
+: >"$TRACE"
+enter_session >/dev/null
+cmd_begin outputs /bin/true >/dev/null
+cmd_cleanup outputs -- DP-1 gliff-0 >/dev/null
+removes=$(grep '^REMOVE ' "$TRACE" || true)
+expected=$'REMOVE gliff-1\nREMOVE gliff-2'
+[ "$removes" = "$expected" ] \
+  || fail "cleanup removed the wrong outputs: [$removes]"
+: >"$TRACE"
+cmd_begin outputs2 /bin/true >/dev/null
+cmd_cleanup outputs2 >/dev/null
+if grep -q '^REMOVE ' "$TRACE"; then
+  fail "cleanup without a before-list removed an output"
+fi
+unset MONITORS_JSON
 
 printf 'PASS e2e-remote\n'

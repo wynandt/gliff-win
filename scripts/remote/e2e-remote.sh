@@ -511,19 +511,65 @@ cmd_type_end() {
   printf 'OK\n'
 }
 
+# Headless outputs this run added. Names that were already on the session
+# are left alone, and so is anything that is not a gliff-* output.
+remove_new_outputs() {
+  hyprctl monitors -j 2>/dev/null | python3 -c 'import json, sys
+before = set(sys.argv[1:])
+safe = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-")
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    data = []
+for mon in data or []:
+    name = str((mon or {}).get("name") or "")
+    if not name.startswith("gliff-"):
+        continue
+    rest = name[6:]
+    if not rest or any(c not in safe for c in rest):
+        continue
+    if name in before:
+        continue
+    print(name)
+' _ "$@" | while IFS= read -r name; do
+    [ -n "$name" ] || continue
+    hyprctl output remove "$name" >/dev/null 2>&1 || true
+  done
+}
+
 cmd_cleanup() {
   local run=$1
   shift
   need_run "$run"
+  local pids=() before=() seen=0 arg
+  for arg in "$@"; do
+    if [ "$arg" = "--" ]; then
+      seen=1
+      continue
+    fi
+    if [ "$seen" -eq 1 ]; then
+      before+=("$arg")
+    else
+      pids+=("$arg")
+    fi
+  done
   if [ -d "$scratch" ]; then
     cmd_type_end "$run" >/dev/null || true
-    if [ "$#" -gt 0 ]; then
-      cmd_kill "$@" || true
+    if [ "${#pids[@]}" -gt 0 ]; then
+      cmd_kill "${pids[@]}" || true
+    fi
+    if [ "$seen" -eq 1 ]; then
+      remove_new_outputs "${before[@]}" || true
     fi
     restore_text || printf 'ERR restore failed\n' >&2
     rm -rf "$scratch"
-  elif [ "$#" -gt 0 ]; then
-    cmd_kill "$@" || true
+  else
+    if [ "${#pids[@]}" -gt 0 ]; then
+      cmd_kill "${pids[@]}" || true
+    fi
+    if [ "$seen" -eq 1 ]; then
+      remove_new_outputs "${before[@]}" || true
+    fi
   fi
   rmdir "$HOME/.cache/gliff-win-e2e" 2>/dev/null || true
   printf 'OK\n'

@@ -16,7 +16,9 @@ use crate::settings::Settings;
 use crate::tabs::Status;
 use crate::tabs::Tabs;
 
-/// The whole file.
+/// The whole file. The copy written at exit (`complete: true`) includes
+/// sessions that have already ended. Each of those has [`SessionEntry::video`]
+/// once a decoder was chosen, even when no one-second stream sample exists.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ClientStats {
     pub version: String,
@@ -53,6 +55,12 @@ pub struct SessionEntry {
     /// The same completed interval displayed over this session, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream: Option<crate::stream_stats::StreamSample>,
+    /// `server→decoder` (`GPU→CPU`, `CPU→GPU`, ...) once a decoder is known.
+    /// Set even when [`Self::stream`] is absent, which is the whole file for
+    /// a session that ends before the one-second stats tick. Absent in files
+    /// from before this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video: Option<String>,
     /// The session's number in this run (the id the tab model gave it).
     pub id: u32,
     pub target: String,
@@ -118,6 +126,7 @@ pub fn session_entries(
             let tab = tabs.tab_of(report.session)?;
             Some(SessionEntry {
                 stream: sample(report.session),
+                video: video_of(&report.stats),
                 id: report.session.get(),
                 target: report.target.to_string(),
                 shown: shown == Some(report.session),
@@ -130,6 +139,56 @@ pub fn session_entries(
             })
         })
         .collect()
+}
+
+/// `server→decoder` once `stats` has a decoder, else nothing. A one-second
+/// stream sample is not required.
+pub fn video_of(stats: &SessionStats) -> Option<String> {
+    stats.decoder?;
+    Some(crate::stream_stats::video_label(stats))
+}
+
+/// One session that has already ended, for the stats copy written at exit.
+/// `sample` is the last one-second interval, if the session lived long
+/// enough to take one.
+pub fn closed_entry(
+    id: u32,
+    target: &str,
+    shown: bool,
+    status: &str,
+    retries: u32,
+    stats: &SessionStats,
+    sample: Option<crate::stream_stats::StreamSample>,
+) -> SessionEntry {
+    let video = video_of(stats).or_else(|| sample.as_ref().map(|sample| sample.video.clone()));
+    SessionEntry {
+        stream: sample,
+        video,
+        id,
+        target: target.to_owned(),
+        shown,
+        status: status.to_owned(),
+        retries,
+        frames: stats.frames,
+        acks: stats.acks,
+        keys_down: stats.keys_down,
+        buttons_down: stats.buttons_down,
+    }
+}
+
+/// Live lines first, then ended sessions whose id is not already listed.
+pub fn merge_sessions(
+    mut live: Vec<SessionEntry>,
+    closed: impl IntoIterator<Item = SessionEntry>,
+) -> Vec<SessionEntry> {
+    for entry in closed {
+        if live.iter().any(|have| have.id == entry.id) {
+            continue;
+        }
+        live.push(entry);
+    }
+    live.sort_by_key(|entry| entry.id);
+    live
 }
 
 /// A tab's [`Status`] as the stats file spells it.

@@ -322,6 +322,17 @@ function Invoke-SelfTest {
     Write-Result 'FAIL' 'self-test' 'the stats poll returned before keymap_sent and session retries were written'
     exit 1
   }
+  $gpuLabel = 'GPU' + $arrow + 'GPU'
+  $script:PollSnaps = @(
+    '{"sessions":[]}',
+    ('{"complete":true,"sessions":[{"shown":false,"status":"stopped","frames":8,"video":"' + $gpuLabel + '"}]}')
+  )
+  $script:PollAt = 0
+  $closed = Wait-ForValue 5 0 $readSnap { param($Snap) Test-Decoder (Get-VideoLabel $Snap) 'GPU' }
+  if ($script:PollAt -lt 2 -or -not (Test-Decoder (Get-VideoLabel $closed) 'GPU')) {
+    Write-Result 'FAIL' 'self-test' 'a session video label with no stream sample was not a GPU decode'
+    exit 1
+  }
   Write-Result 'PASS' 'self-test' 'FAIL lines stay on the console, stdin has no BOM, a 200% resize grows by 80x64 physical pixels, a clipboard client offer waits for the host item, and stats are polled until the video label is written'
 }
 
@@ -682,6 +693,10 @@ function Wait-ForValue([int]$Seconds, [int]$PauseMs, [scriptblock]$Read, [script
 
 function Get-VideoLabel($Stats) {
   $shown = Get-ShownSession $Stats
+  # The exit write puts the decoder on the session itself. A one-second
+  # stream sample is not required, and a short session has none.
+  $direct = [string](Get-Field $shown 'video')
+  if ($direct) { return $direct }
   return [string](Get-Field (Get-Field $shown 'stream') 'video')
 }
 
@@ -778,6 +793,15 @@ function Clear-Run {
     $words = @('cleanup', $script:RunId)
     foreach ($procId in (Get-List $script:ServerPids)) {
       if ($procId) { $words += [string]$procId }
+    }
+    # Names present before this run. Cleanup removes gliff-* outputs that
+    # are not in this list, including ones a killed headless server left
+    # behind. Without the snapshot, nothing is removed.
+    if ($script:MonCaptured) {
+      $words += '--'
+      foreach ($name in (Get-List $script:MonBefore)) {
+        if ($name) { $words += [string]$name }
+      }
     }
     Invoke-Remote @words | Out-Null
   } catch {
@@ -892,6 +916,8 @@ public static class E2eWindow {
 '@
   }
 
+  $script:MonCaptured = $false
+  $script:MonBefore = @()
   $script:RunId = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ')
   $root = Join-Path $env:LOCALAPPDATA 'gliff-windows\e2e'
   $script:Run = Join-Path $root $script:RunId
@@ -902,6 +928,9 @@ public static class E2eWindow {
 
   $pidsBefore = Get-RemotePid
   $monBefore = Get-Monitor
+  $script:MonBefore = @()
+  foreach ($mon in (Get-List $monBefore)) { $script:MonBefore += [string]$mon.Name }
+  $script:MonCaptured = $true
   $script:Began = $true
   $ready = Invoke-Remote 'begin' $script:RunId $ServerPath
   $sig = 'unknown'
@@ -1253,16 +1282,21 @@ public static class E2eWindow {
   $script:Hwnd = Read-OwnedHwnd $sharpBridge
   $sharpReport = Wait-FrameReport $sharpFrames $false 45
   if ($null -ne $script:Proc -and -not $script:Proc.HasExited) {
-    if (-not $script:Proc.WaitForExit(15000)) { Close-GliffClient }
+    if (-not $script:Proc.WaitForExit(20000)) { Close-GliffClient }
   }
+  $sharpStatsObj = Wait-ForValue 15 250 { Read-JsonFile $sharpStats } { param($Snap) [bool](Get-VideoLabel $Snap) }
   Close-GliffClient
   $null = Add-TrackedServer $beforeSharp
   $sharpCount = Get-Field $sharpReport 'frames'
   $sharpSampling = [string](Get-Field $sharpReport 'sampling')
+  $sharpVideo = Get-VideoLabel $sharpStatsObj
+  if (-not (Test-Decoder $sharpVideo 'CPU')) {
+    Write-Failure 'frames-sharp' "the stats video label is not a CPU decode. See $sharpStats"
+  }
   if ($null -eq $sharpCount -or [int64]$sharpCount -lt $script:Frames -or $sharpSampling -ne '444') {
     Write-Failure 'frames-sharp' "wanted sampling 444. See $sharpFrames"
   }
-  Write-Result 'PASS' 'frames-sharp' 'sharp colour, sampling 444 (Dual420)'
+  Write-Result 'PASS' 'frames-sharp' "sharp colour, sampling 444 (Dual420), video $sharpVideo"
 
   $gpuConfig = Join-Path $script:Run 'gpu-config'
   $gpuLogs = Join-Path $script:Run 'gpu-logs'
@@ -1286,8 +1320,10 @@ public static class E2eWindow {
   )
   $script:Hwnd = Read-OwnedHwnd $gpuBridge
   $gpuReport = Wait-FrameReport $gpuFrames $false 45
-  $gpuStatsObj = Wait-ForValue 20 250 { Read-JsonFile $gpuStats } { param($Snap) [bool](Get-VideoLabel $Snap) }
-  if ($null -ne $script:Proc -and -not $script:Proc.HasExited) { Close-GliffClient }
+  if ($null -ne $script:Proc -and -not $script:Proc.HasExited) {
+    if (-not $script:Proc.WaitForExit(20000)) { Close-GliffClient }
+  }
+  $gpuStatsObj = Wait-ForValue 15 250 { Read-JsonFile $gpuStats } { param($Snap) [bool](Get-VideoLabel $Snap) }
   Close-GliffClient
   $null = Add-TrackedServer $beforeGpu
   $gpuCount = Get-Field $gpuReport 'frames'

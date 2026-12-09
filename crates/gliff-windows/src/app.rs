@@ -399,6 +399,7 @@ fn starter(
             launch.session,
             Launched {
                 initial,
+                target: launch.target.to_string(),
                 waker,
                 running: connection.running(monitor_refresh_hz),
             },

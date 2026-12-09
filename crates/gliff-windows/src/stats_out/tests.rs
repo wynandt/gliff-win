@@ -91,6 +91,7 @@ fn sample() -> ClientStats {
         },
         sessions: vec![SessionEntry {
             stream: None,
+            video: None,
             id: 1,
             target: "user@host".into(),
             shown: true,
@@ -336,6 +337,48 @@ mod entries {
         );
         let (other, _) = Tabs::start_up(&TabSet::default(), &[]);
         assert!(session_entries(&reports, &other, |_| None).is_empty());
+    }
+
+    #[test]
+    fn a_decoder_with_no_one_second_sample_still_names_the_video() {
+        use crate::decode::DecoderKind;
+        use crate::session::DecoderChange;
+        use crate::session::Geometry;
+        use crate::session::StreamInfo;
+        use gliff_proto::msg::ChromaMode;
+        use gliff_proto::msg::VideoPipeline;
+
+        let (tabs, _) = Tabs::start_up(&TabSet::default(), &[host("a@one")]);
+        let mut report = report(&tabs, "a@one", 8, 0);
+        report.stats.decoder = Some(DecoderKind::Gpu);
+        report.stats.stream_info = Some(StreamInfo {
+            geometry: Geometry {
+                stream: (2880, 1800),
+                view: (2880, 1800),
+                scale_milli: 2000,
+            },
+            fps_cap: 60,
+            chroma: ChromaMode::Single420,
+            pipeline: Some(VideoPipeline::Gpu),
+            decoder: DecoderChange::Reset,
+        });
+        let lines = session_entries(std::slice::from_ref(&report), &tabs, |_| None);
+        assert!(lines[0].stream.is_none(), "no one-second sample");
+        assert_eq!(lines[0].video.as_deref(), Some("GPU→GPU"));
+        let closed = super::super::closed_entry(
+            lines[0].id,
+            "a@one",
+            false,
+            "stopped",
+            0,
+            &report.stats,
+            None,
+        );
+        let merged = super::super::merge_sessions(Vec::new(), [closed]);
+        assert_eq!(merged.len(), 1);
+        assert_eq!(merged[0].video.as_deref(), Some("GPU→GPU"));
+        assert_eq!(merged[0].frames, 8);
+        assert!(merged[0].stream.is_none());
     }
 
     #[test]
