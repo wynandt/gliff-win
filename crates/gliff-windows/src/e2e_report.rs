@@ -4,6 +4,7 @@
 //! A GPU picture that never left the device has no planes here. `sha256` is
 //! then empty and `frames` still counts.
 
+use std::fmt::Write;
 use std::io;
 use std::path::Path;
 
@@ -115,11 +116,9 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 fn hex(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
-        out.push(HEX[(byte >> 4) as usize] as char);
-        out.push(HEX[(byte & 0xf) as usize] as char);
+        write!(out, "{byte:02x}").expect("a string accepts formatted text");
     }
     out
 }
