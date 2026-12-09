@@ -8,6 +8,8 @@
 #   upstream-cite: scripts/lint-upstream-cite (only the pinned upstream revision is cited)
 #   line-cite: scripts/lint-line-cite (no file:line citations; name the symbol)
 #   docs: scripts/lint-docs (relative markdown links exist; every lint-* is wired)
+#   ps-vars: scripts/lint-ps-vars (case-insensitive variable aliases in e2e.ps1)
+#   e2e remote: scripts/remote/e2e-remote-test.sh (instance selection and detached wl-copy)
 #   held-keys: formal/held-keys/run (TLA+ model of holding and releasing keys)
 #   host:  cargo fmt --check, clippy -D warnings, tests
 #   workflows: scripts/lint-workflows (zizmor and actionlint; installs pinned copies under target/)
@@ -60,6 +62,13 @@ scripts/lint-line-cite
 step "lint-docs"
 scripts/lint-docs --self-test
 scripts/lint-docs
+
+step "lint-ps-vars"
+scripts/lint-ps-vars --self-test
+scripts/lint-ps-vars
+
+step "e2e remote"
+scripts/remote/e2e-remote-test.sh
 
 step "held-keys"
 formal/held-keys/run

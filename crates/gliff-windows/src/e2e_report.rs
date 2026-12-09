@@ -1,0 +1,250 @@
+//! The `--frame-report` file: one decoded picture's size and the SHA-256 of
+//! its planes, rewritten as pictures arrive. `scripts/e2e.ps1` reads it.
+//!
+//! A GPU picture that never left the device has no planes here. `sha256` is
+//! then empty and `frames` still counts.
+
+use std::fmt::Write;
+use std::io;
+use std::path::Path;
+
+use sha2::Digest;
+use sha2::Sha256;
+
+use crate::session::Picture;
+use crate::yuv::Sampling;
+use crate::yuv::YuvFrame;
+
+/// What one run has decoded so far.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FrameReport {
+    pub frames: u64,
+    pub stream: (u32, u32),
+    pub view: (u32, u32),
+    /// `"420"` or `"444"`.
+    pub sampling: String,
+    /// Lower-case hex of the Y, U and V planes in that order, or empty when
+    /// the picture stayed on the GPU.
+    pub sha256: String,
+}
+
+/// The fields of one decoded picture that the report keeps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sample {
+    pub stream: (u32, u32),
+    pub view: (u32, u32),
+    pub sampling: &'static str,
+    pub sha256: Option<String>,
+}
+
+impl FrameReport {
+    /// The report after one more decoded picture. A picture with no CPU
+    /// planes keeps the hash already recorded.
+    pub fn push(&self, sample: &Sample) -> Self {
+        Self {
+            frames: self.frames.saturating_add(1),
+            stream: sample.stream,
+            view: sample.view,
+            sampling: sample.sampling.to_owned(),
+            sha256: sample.sha256.clone().unwrap_or_else(|| self.sha256.clone()),
+        }
+    }
+
+    pub fn to_json(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string_pretty(self)
+    }
+
+    pub fn from_json(text: &str) -> Result<Self, serde_json::Error> {
+        serde_json::from_str(text)
+    }
+
+    /// Writes `path` through a temporary sibling. A reader never sees half a
+    /// file, and a later write replaces the earlier one.
+    pub fn write(&self, path: &Path) -> io::Result<()> {
+        let text = self
+            .to_json()
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        write_atomic(path, text.as_bytes())
+    }
+}
+
+/// True once `frames` has reached a positive `--exit-after-frames`.
+pub fn exit_reached(frames: u64, after: Option<u64>) -> bool {
+    after.is_some_and(|n| n > 0 && frames >= n)
+}
+
+/// The report's view of one decoded picture.
+pub fn sample(picture: &Picture) -> Sample {
+    Sample {
+        stream: picture.geometry.stream,
+        view: picture.geometry.view,
+        sampling: sampling_name(picture.frame.sampling()),
+        sha256: hash_planes(&picture.frame),
+    }
+}
+
+/// `"420"` or `"444"`.
+pub fn sampling_name(sampling: Sampling) -> &'static str {
+    match sampling {
+        Sampling::Half => "420",
+        Sampling::Full => "444",
+    }
+}
+
+/// SHA-256 of the tight planes, when they are all present.
+pub fn hash_planes(frame: &YuvFrame) -> Option<String> {
+    let (width, height) = frame.size();
+    let luma = width as usize * height as usize;
+    let (cw, ch) = frame.sampling().chroma_size((width, height));
+    let chroma = cw as usize * ch as usize;
+    if frame.y().len() != luma || frame.u().len() != chroma || frame.v().len() != chroma {
+        return None;
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(frame.y());
+    hasher.update(frame.u());
+    hasher.update(frame.v());
+    Some(hex(&hasher.finalize()))
+}
+
+/// SHA-256 of `bytes`, lower-case hex. The clipboard bridge fingerprints an
+/// offer with this, and the tests check the known answer for `abc`.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hex(&hasher.finalize())
+}
+
+fn hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        write!(out, "{byte:02x}").expect("a string accepts formatted text");
+    }
+    out
+}
+
+/// Writes `bytes` to `path` by renaming a sibling into place.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    std::fs::write(&tmp, bytes)?;
+    if std::fs::rename(&tmp, path).is_err() {
+        let _ = std::fs::remove_file(path);
+        std::fs::rename(&tmp, path)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use super::FrameReport;
+    use super::exit_reached;
+    use super::hash_planes;
+    use super::sample;
+    use super::sampling_name;
+    use super::sha256_hex;
+    use crate::session::Geometry;
+    use crate::session::Picture;
+    use crate::yuv::Sampling;
+    use crate::yuv::YuvFrame;
+
+    #[test]
+    fn sha256_of_abc_matches_the_test_vector() {
+        assert_eq!(
+            sha256_hex(b"abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
+
+    #[test]
+    fn a_cpu_picture_is_hashed_and_a_gpu_picture_is_not() {
+        let frame = YuvFrame::solid((2, 2), [1, 2, 3]).expect("solid");
+        let hash = hash_planes(&frame).expect("planes");
+        assert_eq!(hash.len(), 64);
+        assert_eq!(sampling_name(frame.sampling()), "420");
+        let wide = YuvFrame::sampled(
+            Sampling::Full,
+            (2, 2),
+            crate::yuv::PooledBuf::detached(vec![9; 4]),
+            crate::yuv::PooledBuf::detached(vec![8; 4]),
+            crate::yuv::PooledBuf::detached(vec![7; 4]),
+            Instant::now(),
+        )
+        .expect("full");
+        assert_eq!(sampling_name(wide.sampling()), "444");
+        assert!(hash_planes(&wide).is_some());
+    }
+
+    #[test]
+    fn push_counts_and_keeps_a_hash_when_the_next_picture_has_none() {
+        let frame = YuvFrame::solid((2, 2), [4, 5, 6]).expect("solid");
+        let picture = Picture {
+            frame,
+            geometry: Geometry {
+                stream: (8, 6),
+                view: (8, 6),
+                scale_milli: 1000,
+            },
+            frame_id: 1,
+        };
+        let first = sample(&picture);
+        let report = FrameReport::default().push(&first);
+        assert_eq!(report.frames, 1);
+        assert_eq!(report.stream, (8, 6));
+        assert_eq!(report.sampling, "420");
+        assert_eq!(report.sha256.len(), 64);
+        let again = report.push(&super::Sample {
+            stream: (4, 4),
+            view: (4, 4),
+            sampling: "420",
+            sha256: None,
+        });
+        assert_eq!(again.frames, 2);
+        assert_eq!(again.sha256, report.sha256);
+        assert_eq!(again.stream, (4, 4));
+        let text = again.to_json().expect("json");
+        assert_eq!(FrameReport::from_json(&text).expect("parse"), again);
+    }
+
+    #[test]
+    fn exit_reached_needs_a_positive_count() {
+        assert!(!exit_reached(3, None));
+        assert!(!exit_reached(3, Some(0)));
+        assert!(!exit_reached(3, Some(4)));
+        assert!(exit_reached(4, Some(4)));
+    }
+
+    #[test]
+    fn write_replaces_the_previous_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "gliff-windows-e2e-report-{}-{}",
+            std::process::id(),
+            sha256_hex(b"dir")
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("frames.json");
+        let first = FrameReport {
+            frames: 1,
+            ..FrameReport::default()
+        };
+        first.write(&path).expect("first");
+        let second = FrameReport {
+            frames: 2,
+            sha256: "ab".to_owned(),
+            ..FrameReport::default()
+        };
+        second.write(&path).expect("second");
+        let got =
+            FrameReport::from_json(&std::fs::read_to_string(&path).expect("read")).expect("parse");
+        assert_eq!(got, second);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -1,6 +1,6 @@
 # CI for gliff-win. It mirrors the local gate in scripts/check:
 #   host job : lint-terms, lint-ssh, lint-registry, lint-clip-log, lint-comments,
-#              lint-upstream-cite, lint-line-cite, lint-docs, fmt,
+#              lint-upstream-cite, lint-line-cite, lint-docs, lint-ps-vars, fmt,
 #              clippy -D warnings, tests
 #              (Linux, like `scripts/check --host-only` without held-keys)
 #   held-keys job : formal/held-keys/run (Linux; its own job so it can start
@@ -89,6 +89,11 @@ jobs:
         run: |
           scripts/lint-docs --self-test
           scripts/lint-docs
+
+      - name: lint-ps-vars
+        run: |
+          scripts/lint-ps-vars --self-test
+          scripts/lint-ps-vars
 
       - name: fmt
         run: cargo fmt --all --check

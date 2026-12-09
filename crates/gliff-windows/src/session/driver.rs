@@ -311,10 +311,15 @@ impl Out {
         self.waker.event();
     }
 
-    fn publish(&self, stats: &SessionStats, decoder: DecoderKind) {
+    /// Stores `stats` with `decoder` set, and returns that copy. The copy
+    /// written into [`SessionEnd`] has to carry the decoder: the core's own
+    /// counters never do, and a session that ends before the one-second
+    /// stats tick would otherwise leave no video label.
+    fn publish(&self, stats: &SessionStats, decoder: DecoderKind) -> SessionStats {
         let mut stats = stats.clone();
         stats.decoder = Some(decoder);
-        *crate::sync::lock(&self.stats) = stats;
+        *crate::sync::lock(&self.stats) = stats.clone();
+        stats
     }
 
     /// A session that never reached the protocol: tell the UI it ended.
@@ -694,8 +699,9 @@ async fn run(
         }
     };
     reader.abort();
-    let stats = session.core.stats().clone();
-    session.out.publish(&stats, final_decoder_kind);
+    let stats = session
+        .out
+        .publish(session.core.stats(), final_decoder_kind);
     session.out.waker.event();
     SessionEnd {
         reason: session.reason,

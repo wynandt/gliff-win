@@ -225,6 +225,9 @@ enum Deferred {
 pub struct Launched {
     /// The request the session starts with, logged at `Connected`.
     pub initial: ResizeReq,
+    /// The machine this session was opened to, kept for the stats line
+    /// written after the session has ended.
+    pub target: String,
     pub waker: Arc<PostWaker>,
     /// The connection choices the session started with, so the tab menu can
     /// tell when the saved choice has changed since.
@@ -245,6 +248,8 @@ pub struct Files {
 /// one session into the next.
 struct SessionView {
     stream: crate::stream_stats::StreamSampler,
+    /// The machine this session was opened to.
+    target: String,
     waker: Arc<PostWaker>,
     gate: ResizeGate,
     cursor: RemoteCursor,
@@ -278,6 +283,7 @@ impl SessionView {
     fn new(launched: Launched) -> Self {
         Self {
             stream: crate::stream_stats::StreamSampler::new(Instant::now()),
+            target: launched.target,
             waker: launched.waker,
             gate: ResizeGate::new(launched.initial, launched.running.effective_scale()),
             cursor: RemoteCursor::new(),
@@ -333,6 +339,10 @@ pub struct App {
     shown: Option<SessionId>,
     /// Sessions that are over, with how they ended.
     finals: Vec<(SessionId, SessionEnd)>,
+    /// Stats lines for those sessions. The live list drops a session as
+    /// soon as it ends, which is before the exit write for a run that
+    /// closed after a handful of frames.
+    closed_sessions: Vec<crate::stats_out::SessionEntry>,
     /// Sessions that never started.
     start_failures: u32,
     stages: Stages,
@@ -370,6 +380,9 @@ pub struct App {
     stats_out: Option<PathBuf>,
     show_stats: bool,
     gpu_share: SharedGpu,
+    frame_report: Option<PathBuf>,
+    exit_after_frames: Option<u64>,
+    decoded: crate::e2e_report::FrameReport,
 }
 
 /// What `App::new` needs.
@@ -386,6 +399,8 @@ pub struct AppParts {
     pub rules: Rc<Rules>,
     pub chords: ChordsInfo,
     pub stats_out: Option<PathBuf>,
+    pub frame_report: Option<PathBuf>,
+    pub exit_after_frames: Option<u64>,
     pub started: Instant,
     pub input: WindowInput,
     pub strip: StripWin,
@@ -408,6 +423,7 @@ impl App {
             views: BTreeMap::new(),
             shown: None,
             finals: Vec::new(),
+            closed_sessions: Vec::new(),
             start_failures: 0,
             stages: Stages::new(),
             log: PresentLog::new(parts.started),
@@ -435,6 +451,9 @@ impl App {
             show_stats: false,
             gpu_share: parts.gpu_share,
             screen: RefCell::new((MonitorInfo::default(), (0, 0, 0, 0))),
+            frame_report: parts.frame_report,
+            exit_after_frames: parts.exit_after_frames,
+            decoded: crate::e2e_report::FrameReport::default(),
         }
     }
 
@@ -625,6 +644,31 @@ impl App {
 
     /// A session is over and joined: keep how it ended, drop its view.
     fn on_session_over(&mut self, session: SessionId, end: SessionEnd) {
+        let target = self
+            .views
+            .get(&session)
+            .map(|view| view.target.clone())
+            .unwrap_or_default();
+        let sample = self
+            .views
+            .get(&session)
+            .and_then(|view| view.stream.latest().cloned());
+        let (status, retries) = match self.tabs.tab_of(session) {
+            Some(tab) => (
+                crate::stats_out::status_name(tab.status()).to_owned(),
+                u32::from(tab.retries()),
+            ),
+            None => ("stopped".to_owned(), 0),
+        };
+        self.closed_sessions.push(crate::stats_out::closed_entry(
+            session.get(),
+            &target,
+            self.shown == Some(session),
+            &status,
+            retries,
+            &end.stats,
+            sample,
+        ));
         self.views.remove(&session);
         if self.shown == Some(session) {
             self.shown = None;
@@ -783,6 +827,11 @@ impl App {
             },
             None => return false,
         };
+        let observed = if repeat {
+            None
+        } else {
+            Some(crate::e2e_report::sample(&picture))
+        };
         view.repeat = false;
         let shown_view = picture.geometry.view;
         let (viewport, filter) = placement(shown_view, client, dpi, top);
@@ -818,7 +867,29 @@ impl App {
         if let Some(modal) = &mut self.modal {
             modal.shown += 1;
         }
+        if let Some(observed) = observed {
+            self.note_decoded(&observed);
+        }
         true
+    }
+
+    /// Counts a decoded picture, rewrites `--frame-report`, and closes
+    /// after `--exit-after-frames`.
+    fn note_decoded(&mut self, observed: &crate::e2e_report::Sample) {
+        if self.frame_report.is_none() && self.exit_after_frames.is_none() {
+            return;
+        }
+        self.decoded = self.decoded.push(observed);
+        if let Some(path) = &self.frame_report
+            && let Err(error) = self.decoded.write(path)
+        {
+            crate::logging::line(&format!("frame report: {error}"));
+        }
+        if !self.closing
+            && crate::e2e_report::exit_reached(self.decoded.frames, self.exit_after_frames)
+        {
+            self.on_close();
+        }
     }
 
     /// Show the last picture again (or black): paint, resize, drag.
@@ -1709,14 +1780,15 @@ impl App {
     /// every session ended with Bye and ssh exit 0, and none failed to start).
     pub fn finish(mut self) -> std::process::ExitCode {
         self.begin_closing();
-        let sessions = session_entries(&self.set.reports(), &self.tabs, |id| {
-            self.views.get(&id).and_then(|v| v.stream.latest()).cloned()
-        });
         for (session, end) in self.set.shutdown() {
             self.on_session_over(session, end);
         }
         let mut stats = self.stats(Completion::Done);
-        stats.sessions = sessions;
+        let live = session_entries(&self.set.reports(), &self.tabs, |id| {
+            self.views.get(&id).and_then(|v| v.stream.latest()).cloned()
+        });
+        stats.sessions =
+            crate::stats_out::merge_sessions(live, std::mem::take(&mut self.closed_sessions));
         if let Some(path) = &self.stats_out
             && let Err(e) = stats.write(path)
         {
