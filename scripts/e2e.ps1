@@ -279,7 +279,50 @@ function Invoke-SelfTest {
   } finally {
     Remove-Item -LiteralPath $orderDir -Recurse -Force -ErrorAction SilentlyContinue
   }
-  Write-Result 'PASS' 'self-test' 'FAIL lines stay on the console, stdin has no BOM, a 200% resize grows by 80x64 physical pixels, and a clipboard client offer waits for the host item'
+
+  # The stats file can still be the startup snapshot when the frame report
+  # is already complete. The waiter must skip that snapshot.
+  $arrow = [string][char]0x2192
+  $cpuLabel = 'H264' + $arrow + 'CPU'
+  $readSnap = {
+    $i = [int]$script:PollAt
+    if ($i -ge $script:PollSnaps.Count) { $i = $script:PollSnaps.Count - 1 }
+    else { $script:PollAt = $i + 1 }
+    return ($script:PollSnaps[$i] | ConvertFrom-Json)
+  }
+  $script:PollSnaps = @(
+    '{"sessions":[]}',
+    '{"sessions":[{"shown":true,"stream":{"video":""}}]}',
+    ('{"sessions":[{"shown":true,"status":"streaming","retries":0,"frames":11,"stream":{"video":"' + $cpuLabel + '"}}]}')
+  )
+  $script:PollAt = 0
+  $polled = Wait-ForValue 5 0 $readSnap { param($Snap) Test-Decoder (Get-VideoLabel $Snap) 'CPU' }
+  if ($script:PollAt -lt 3 -or -not (Test-Decoder (Get-VideoLabel $polled) 'CPU')) {
+    Write-Result 'FAIL' 'self-test' 'the stats poll returned before the CPU video label was written'
+    exit 1
+  }
+  $script:PollSnaps = @('{"sessions":[]}')
+  $script:PollAt = 0
+  $early = Wait-ForValue 0 0 $readSnap { param($Snap) Test-Decoder (Get-VideoLabel $Snap) 'CPU' }
+  if (Test-Decoder (Get-VideoLabel $early) 'CPU' -or $script:PollAt -lt 1) {
+    Write-Result 'FAIL' 'self-test' 'an empty stats snapshot counted as a CPU decode'
+    exit 1
+  }
+  $script:PollSnaps = @(
+    '{"input":{"keymap_sent":[]}}',
+    '{"sessions":[{"shown":true,"status":"streaming","retries":1,"frames":11}],"input":{"keymap_sent":["keymap_sent klid=00000409 layout=us variant=- bytes=1 reason=start"]}}'
+  )
+  $script:PollAt = 0
+  $keyed = Wait-ForValue 5 0 $readSnap {
+    param($Snap)
+    $live = Get-ShownSession $Snap
+    return ((Get-KeymapSent $Snap).Count -ge 1 -and $null -ne $live -and $null -ne (Get-Field $live 'retries'))
+  }
+  if ($script:PollAt -lt 2 -or (Get-KeymapSent $keyed).Count -lt 1 -or [int](Get-Field (Get-ShownSession $keyed) 'retries') -ne 1) {
+    Write-Result 'FAIL' 'self-test' 'the stats poll returned before keymap_sent and session retries were written'
+    exit 1
+  }
+  Write-Result 'PASS' 'self-test' 'FAIL lines stay on the console, stdin has no BOM, a 200% resize grows by 80x64 physical pixels, a clipboard client offer waits for the host item, and stats are polled until the video label is written'
 }
 
 function Get-Field($Obj, [string]$Name) {
@@ -623,6 +666,29 @@ function Wait-UntilReady([string]$Name, [int]$Seconds, [int]$PauseMs, [string]$D
   Write-Failure $Name $Detail
 }
 
+# The stats file is rewritten about once a second, and once more at exit.
+# A read in the gap after the frame report still has no session. Keep the
+# last value when the wait ends so the caller can say what was missing.
+function Wait-ForValue([int]$Seconds, [int]$PauseMs, [scriptblock]$Read, [scriptblock]$Ready) {
+  $deadline = (Get-Date).AddSeconds($Seconds)
+  $last = $null
+  while ($true) {
+    $last = & $Read
+    if (& $Ready $last) { return $last }
+    if ((Get-Date) -ge $deadline) { return $last }
+    if ($PauseMs -gt 0) { Start-Sleep -Milliseconds $PauseMs }
+  }
+}
+
+function Get-VideoLabel($Stats) {
+  $shown = Get-ShownSession $Stats
+  return [string](Get-Field (Get-Field $shown 'stream') 'video')
+}
+
+function Get-KeymapSent($Stats) {
+  return Get-List (Get-Field (Get-Field $Stats 'input') 'keymap_sent')
+}
+
 function Test-Decoder([string]$Label, [string]$Kind) {
   if ([string]::IsNullOrEmpty($Label)) { return $false }
   $suffix = ([string][char]0x2192) + $Kind
@@ -723,6 +789,9 @@ function Clear-Run {
 
 function Wait-FrameReport([string]$Path, [bool]$NeedHash, [int]$Seconds) {
   $deadline = (Get-Date).AddSeconds($Seconds)
+  # The last report is written as the process finishes. Returning on the
+  # exit itself can observe the file from before that write.
+  $exitGrace = $null
   while ((Get-Date) -lt $deadline) {
     $report = Read-JsonFile $Path
     $count = Get-Field $report 'frames'
@@ -730,7 +799,10 @@ function Wait-FrameReport([string]$Path, [bool]$NeedHash, [int]$Seconds) {
     if ($null -ne $count -and [int64]$count -ge $Frames) {
       if (-not $NeedHash -or $hash -match '^[0-9a-f]{64}$') { return $report }
     }
-    if ($null -ne $script:Proc -and $script:Proc.HasExited) { return $report }
+    if ($null -ne $script:Proc -and $script:Proc.HasExited) {
+      if ($null -eq $exitGrace) { $exitGrace = (Get-Date).AddSeconds(3) }
+      if ((Get-Date) -ge $exitGrace) { return $report }
+    }
     Start-Sleep -Milliseconds 250
   }
   return (Read-JsonFile $Path)
@@ -872,9 +944,8 @@ public static class E2eWindow {
   if ($null -eq $count -or [int64]$count -lt $script:Frames -or $hash -notmatch '^[0-9a-f]{64}$' -or $sampling -ne '420') {
     Write-Failure 'frames-cpu' "wanted at least $script:Frames frames, sampling 420 and a sha256. See $cpuFrames"
   }
-  $stats = Read-JsonFile $cpuStats
-  $shown = Get-ShownSession $stats
-  $video = [string](Get-Field (Get-Field $shown 'stream') 'video')
+  $stats = Wait-ForValue 20 250 { Read-JsonFile $cpuStats } { param($Snap) Test-Decoder (Get-VideoLabel $Snap) 'CPU' }
+  $video = Get-VideoLabel $stats
   if (-not (Test-Decoder $video 'CPU')) {
     Write-Failure 'frames-cpu' "the stats video label is not a CPU decode. See $cpuStats"
   }
@@ -1073,18 +1144,17 @@ public static class E2eWindow {
   Write-Result 'PASS' 'clipboard-files' 'photos/a.bin (64 KiB), photos/sub/b.txt and solo.txt, host to client then client to host'
 
   $script:Check = 'keymap'
-  $stats = Read-JsonFile $cpuStats
-  $sent = Get-List (Get-Field (Get-Field $stats 'input') 'keymap_sent')
+  $stats = Wait-ForValue 15 250 { Read-JsonFile $cpuStats } { param($Snap) (Get-KeymapSent $Snap).Count -ge 1 }
+  $sent = Get-KeymapSent $stats
   if ($sent.Count -lt 1) {
     Write-Failure 'keymap' 'input.keymap_sent is empty'
   }
-  $devices = Invoke-Remote 'devices'
-  $sawKeyboard = $false
-  foreach ($line in ($devices -split "`n")) {
-    if ($line.ToLower().Contains('gliff')) { $sawKeyboard = $true }
-  }
-  if (-not $sawKeyboard) {
-    Write-Failure 'keymap' 'hyprctl devices lists no keyboard whose name contains gliff'
+  Wait-UntilReady 'keymap' 15 1000 'hyprctl devices lists no keyboard whose name contains gliff' {
+    $devices = Invoke-Remote 'devices'
+    foreach ($line in ($devices -split "`n")) {
+      if ($line.ToLower().Contains('gliff')) { return $true }
+    }
+    return $false
   }
   Write-Result 'PASS' 'keymap' 'a keymap was sent and a gliff virtual keyboard is present'
 
@@ -1114,10 +1184,16 @@ public static class E2eWindow {
   }
 
   $script:Check = 'reconnect'
-  $stats = Read-JsonFile $cpuStats
+  $stats = Wait-ForValue 15 250 { Read-JsonFile $cpuStats } {
+    param($Snap)
+    $live = Get-ShownSession $Snap
+    return ($null -ne $live -and $null -ne (Get-Field $live 'retries'))
+  }
   $shown = Get-ShownSession $stats
-  $retriesBefore = 0
-  if ($null -ne (Get-Field $shown 'retries')) { $retriesBefore = [int](Get-Field $shown 'retries') }
+  if ($null -eq $shown -or $null -eq (Get-Field $shown 'retries')) {
+    Write-Failure 'reconnect' "no session retries in $cpuStats"
+  }
+  $retriesBefore = [int](Get-Field $shown 'retries')
   $pidsAtDrop = Get-RemotePid
   Invoke-Remote 'kill' $ownServer | Out-Null
   $resumed = $false
@@ -1210,16 +1286,7 @@ public static class E2eWindow {
   )
   $script:Hwnd = Read-OwnedHwnd $gpuBridge
   $gpuReport = Wait-FrameReport $gpuFrames $false 45
-  $gpuStatsObj = $null
-  $deadline = (Get-Date).AddSeconds(20)
-  while ((Get-Date) -lt $deadline) {
-    $gpuStatsObj = Read-JsonFile $gpuStats
-    $gpuShown = Get-ShownSession $gpuStatsObj
-    $gpuVideo = [string](Get-Field (Get-Field $gpuShown 'stream') 'video')
-    if ($gpuVideo) { break }
-    if ($null -ne $script:Proc -and $script:Proc.HasExited) { break }
-    Start-Sleep -Milliseconds 250
-  }
+  $gpuStatsObj = Wait-ForValue 20 250 { Read-JsonFile $gpuStats } { param($Snap) [bool](Get-VideoLabel $Snap) }
   if ($null -ne $script:Proc -and -not $script:Proc.HasExited) { Close-GliffClient }
   Close-GliffClient
   $null = Add-TrackedServer $beforeGpu
@@ -1227,8 +1294,7 @@ public static class E2eWindow {
   if ($null -eq $gpuCount -or [int64]$gpuCount -lt $script:Frames) {
     Write-Failure 'frames-gpu' "no decoded frames. See $gpuFrames"
   }
-  $gpuShown = Get-ShownSession $gpuStatsObj
-  $gpuVideo = [string](Get-Field (Get-Field $gpuShown 'stream') 'video')
+  $gpuVideo = Get-VideoLabel $gpuStatsObj
   if (Test-Decoder $gpuVideo 'GPU') {
     Write-Result 'PASS' 'frames-gpu' "video $gpuVideo"
   } elseif (Test-Decoder $gpuVideo 'CPU') {

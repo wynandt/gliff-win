@@ -15,16 +15,16 @@ reason, and do not fail the run.
 | --- | --- |
 | `probe`, `pipeline`, `low-bandwidth`, `server-video-cpu`, `sensitive-clipboard`, `rotated-output`, `odd-output`, `mirror-fallback`, `keymap-input-method`, `shortcut-inhibit` | Skipped. The client cannot run `gliff-probe`, cannot pass `--low-bandwidth` or `--video` to the server, and does not drive fcitx5 or the Linux client's shortcut inhibit. Sharp colour off is the client's Single420 session (`frames-cpu`). |
 | `remote-ready` | Non-interactive SSH reaches a Hyprland instance that answers `hyprctl`. `python3`, `hyprctl`, `wl-copy`, `wl-paste` and `gliff-server` are usable. The Wayland text clipboard is saved before anything is written. |
-| `frames-cpu` | At least `-Frames` pictures (default 8) decoded on the CPU, sampling `420`, with a SHA-256 of the Y, U and V planes. One new headless monitor appeared. The stats video label ends in a CPU decode (`GPU→CPU` or `CPU→CPU`). |
+| `frames-cpu` | At least `-Frames` pictures (default 8) decoded on the CPU, sampling `420`, with a SHA-256 of the Y, U and V planes. One new headless monitor appeared. The stats video label ends in a CPU decode (`GPU→CPU` or `CPU→CPU`). The stats file is rewritten about once a second, so the check waits for that label instead of reading the startup snapshot. |
 | `resize` | The client window grows by 80 by 64 physical pixels, without activating it. The script's thread is per-monitor DPI aware for that call, so a 200% display does not turn the growth into 160 by 128. The newest applied view (a size that was sent and not applied does not count) and that headless monitor both become the previous applied view plus that growth. At 100% the same 80 by 64 is the whole change. |
 | `clipboard-text` | The host's `e2e-from-host-<run id>` is copied first and must arrive in the run directory before `offer-text` is written. The client's `e2e-from-client-<run id>` is then the latest offer and must arrive on the Wayland clipboard. The run id keeps this run's text distinct from whatever the clipboard already held. |
 | `clipboard-binary` | A 1 MiB `application/octet-stream` item. The host item must arrive before `offer-octet` is written, then the host clipboard must match the client item. This is the chunked transfer. |
 | `clipboard-files` | A tree: `photos/a.bin` (64 KiB), `photos/sub/b.txt`, `solo.txt`. The host tree must arrive before `offer-files` is published, then the host's file list must match the client tree. Upstream uses a 300000-byte file; the octet-stream check is the large transfer. |
-| `keymap` | `input.keymap_sent` is non-empty, and `hyprctl devices` lists a keyboard whose name contains `gliff` (the server's virtual keyboard). |
+| `keymap` | `input.keymap_sent` is non-empty, and `hyprctl devices` lists a keyboard whose name contains `gliff` (the server's virtual keyboard). Both are polled; the stats file is not read once. |
 | `typing` | Skipped unless `-IncludeTyping`. Then `gliffe2e` is injected as US scan codes into the session and must show up in a terminal the script started. |
-| `reconnect` | The new `gliff-server --stdio --headless` process is killed. The client leaves streaming and comes back, with a higher retry count and new frames, and one new headless server. |
-| `frames-sharp` | A second session with sharp colour on decodes sampling `444` (Dual420). |
-| `frames-gpu` | A third session with GPU decode on. Pass when the video label ends in a GPU decode. Skip when frames arrived but this machine stayed on the CPU. Fail when no frames arrived. |
+| `reconnect` | The new `gliff-server --stdio --headless` process is killed. The retry count is taken from a stats snapshot that already has a session, then the client must leave streaming and come back, with a higher retry count and new frames, and one new headless server. |
+| `frames-sharp` | A second session with sharp colour on decodes sampling `444` (Dual420). Sampling is read from the frame report, which is polled, including a short wait after the process exits so the last write is the one that is judged. |
+| `frames-gpu` | A third session with GPU decode on. The check waits for a stats video label, including the copy written at exit. Pass when that label ends in a GPU decode. Skip when frames arrived but this machine stayed on the CPU. Fail when no frames arrived, or when the label never appears. |
 
 The long session is one process: frames, resize, clipboard, keymap, the optional
 typing check and reconnect. Sharp colour and GPU decode are short sessions that
@@ -71,8 +71,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\e2e.ps1 -Host user@l
   finds first. The signature is the directory name under `$XDG_RUNTIME_DIR/hypr`.
 - `-SelfTest` checks that FAIL lines reach the console, that the remote
   helper is sent as UTF-8 without a BOM or CR, that a 200% display still
-  expects an 80 by 64 physical resize, and that a clipboard client offer is
-  refused until the host item has arrived. It does not SSH.
+  expects an 80 by 64 physical resize, that a clipboard client offer is
+  refused until the host item has arrived, and that a stats read skips a
+  startup snapshot that has no video label. It does not SSH.
 
 Evidence stays in `%LOCALAPPDATA%\gliff-windows\e2e\<run id>\` (`cpu-stats.json`,
 `cpu-frames.json`, `bridge\`, logs, `remote-err.log`). The script does not
