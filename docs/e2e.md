@@ -17,9 +17,9 @@ reason, and do not fail the run.
 | `remote-ready` | Non-interactive SSH reaches a Hyprland instance that answers `hyprctl`. `python3`, `hyprctl`, `wl-copy`, `wl-paste` and `gliff-server` are usable. The Wayland text clipboard is saved before anything is written. |
 | `frames-cpu` | At least `-Frames` pictures (default 8) decoded on the CPU, sampling `420`, with a SHA-256 of the Y, U and V planes. One new headless monitor appeared. The stats video label ends in a CPU decode (`GPU→CPU` or `CPU→CPU`). |
 | `resize` | The client window grows by 80 by 64 physical pixels, without activating it. The script's thread is per-monitor DPI aware for that call, so a 200% display does not turn the growth into 160 by 128. The newest applied view (a size that was sent and not applied does not count) and that headless monitor both become the previous applied view plus that growth. At 100% the same 80 by 64 is the whole change. |
-| `clipboard-text` | The host's `e2e-from-host-<run id>` arrives in the run directory, and the client's `e2e-from-client-<run id>` arrives on the Wayland clipboard. The run id keeps this run's text distinct from whatever the clipboard already held. |
-| `clipboard-binary` | A 1 MiB `application/octet-stream` item both ways. This is the chunked transfer. |
-| `clipboard-files` | A tree both ways: `photos/a.bin` (64 KiB), `photos/sub/b.txt`, `solo.txt`. Upstream uses a 300000-byte file; the octet-stream check is the large transfer. |
+| `clipboard-text` | The host's `e2e-from-host-<run id>` is copied first and must arrive in the run directory before `offer-text` is written. The client's `e2e-from-client-<run id>` is then the latest offer and must arrive on the Wayland clipboard. The run id keeps this run's text distinct from whatever the clipboard already held. |
+| `clipboard-binary` | A 1 MiB `application/octet-stream` item. The host item must arrive before `offer-octet` is written, then the host clipboard must match the client item. This is the chunked transfer. |
+| `clipboard-files` | A tree: `photos/a.bin` (64 KiB), `photos/sub/b.txt`, `solo.txt`. The host tree must arrive before `offer-files` is published, then the host's file list must match the client tree. Upstream uses a 300000-byte file; the octet-stream check is the large transfer. |
 | `keymap` | `input.keymap_sent` is non-empty, and `hyprctl devices` lists a keyboard whose name contains `gliff` (the server's virtual keyboard). |
 | `typing` | Skipped unless `-IncludeTyping`. Then `gliffe2e` is injected as US scan codes into the session and must show up in a terminal the script started. |
 | `reconnect` | The new `gliff-server --stdio --headless` process is killed. The client leaves streaming and comes back, with a higher retry count and new frames, and one new headless server. |
@@ -70,8 +70,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\e2e.ps1 -Host user@l
   Hyprland session, or the one that should be used is not the one the probe
   finds first. The signature is the directory name under `$XDG_RUNTIME_DIR/hypr`.
 - `-SelfTest` checks that FAIL lines reach the console, that the remote
-  helper is sent as UTF-8 without a BOM or CR, and that a 200% display still
-  expects an 80 by 64 physical resize. It does not SSH.
+  helper is sent as UTF-8 without a BOM or CR, that a 200% display still
+  expects an 80 by 64 physical resize, and that a clipboard client offer is
+  refused until the host item has arrived. It does not SSH.
 
 Evidence stays in `%LOCALAPPDATA%\gliff-windows\e2e\<run id>\` (`cpu-stats.json`,
 `cpu-frames.json`, `bridge\`, logs, `remote-err.log`). The script does not
@@ -96,7 +97,9 @@ On the Windows test machine:
   server process, the sampling and the video label, which are the same at
   100% and at 200%.
 - Clipboard bytes move through files in the run directory (`--e2e-dir`), not
-  through the Windows clipboard.
+  through the Windows clipboard. Each direction is host-to-client first. The
+  client offer file is created only after that host item is stored, because
+  the later offer replaces the earlier one.
 - Typing, when opted in, is a file the client reads and sends as session keys.
   The script does not inject keys into Windows.
 
@@ -113,7 +116,9 @@ On the Linux host:
   items and file lists are not restored. Each `wl-copy` is started in its own
   session with stdin, stdout and stderr detached, so the clipboard owner does
   not keep the SSH channel open. The text it writes includes the run id.
-  The helper is written to SSH as raw UTF-8. On Windows PowerShell 5.1 the
+  For text, the 1 MiB item and the file tree, that host copy is confirmed on
+  the client before the client offers its own item. The helper is written to
+  SSH as raw UTF-8. On Windows PowerShell 5.1 the
   process input encoding is set to UTF-8 without a BOM first, because that
   host's stdin writer would otherwise emit one.
 - It kills only `gliff-server --stdio --headless` processes that appeared

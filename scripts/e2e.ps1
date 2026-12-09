@@ -77,6 +77,7 @@ $script:HelperBytes = $null
 $script:RemoteLog = ''
 $script:Utf8 = New-Object System.Text.UTF8Encoding $false
 $script:HyprSig = ''
+$script:ClipTrace = @()
 
 function Write-Result([string]$Word, [string]$Name, [string]$Detail) {
   $line = if ($Detail) {
@@ -211,7 +212,74 @@ function Invoke-SelfTest {
     Write-Result 'FAIL' 'self-test' 'stdin bytes do not start with the shebang'
     exit 1
   }
-  Write-Result 'PASS' 'self-test' 'FAIL lines stay on the console, stdin has no BOM, and a 200% resize grows by 80x64 physical pixels'
+
+  # Last offer wins. Publishing the client file before the host item has
+  # arrived is the race that revoked the client offer with serving=0.
+  $expect = @{
+    'clipboard-text'   = @('clip-set-text', 'recv-text', 'offer-text', 'clip-get-text')
+    'clipboard-binary' = @('clip-set-octet', 'recv-octet', 'offer-octet', 'clip-get-octet')
+    'clipboard-files'  = @('offer-tree', 'recv-files', 'offer-files', 'hash-uris')
+  }
+  $seen = @{}
+  foreach ($phase in (Get-ClipPhase)) {
+    $want = $expect[$phase.Name]
+    if ($null -eq $want) {
+      Write-Result 'FAIL' 'self-test' "unexpected clipboard phase $($phase.Name)"
+      exit 1
+    }
+    $seen[$phase.Name] = $true
+    $got = @($phase.HostSet, $phase.HostArrived, $phase.ClientOffer, $phase.ClientArrived)
+    if (($got -join ',') -ne ($want -join ',')) {
+      Write-Result 'FAIL' 'self-test' "$($phase.Name) order is $($got -join ',')"
+      exit 1
+    }
+    if (Test-HostBeforeClient $phase.Name @($phase.ClientOffer, $phase.HostSet, $phase.HostArrived)) {
+      Write-Result 'FAIL' 'self-test' "$($phase.Name) accepted a client offer that came first"
+      exit 1
+    }
+    if (Test-HostBeforeClient $phase.Name @($phase.HostSet, $phase.ClientOffer)) {
+      Write-Result 'FAIL' 'self-test' "$($phase.Name) accepted a client offer before the host item arrived"
+      exit 1
+    }
+    if (-not (Test-HostBeforeClient $phase.Name @($phase.HostSet, $phase.HostArrived, $phase.ClientOffer))) {
+      Write-Result 'FAIL' 'self-test' "$($phase.Name) rejected host, then arrival, then the client offer"
+      exit 1
+    }
+    $script:ClipTrace = @()
+    if (Test-PublishAllowed $phase.Name) {
+      Write-Result 'FAIL' 'self-test' "$($phase.Name) allowed a client offer before the host item arrived"
+      exit 1
+    }
+    $script:ClipTrace = @($phase.HostSet, $phase.HostArrived)
+    if (-not (Test-PublishAllowed $phase.Name)) {
+      Write-Result 'FAIL' 'self-test' "$($phase.Name) refused a client offer after the host item arrived"
+      exit 1
+    }
+  }
+  foreach ($name in $expect.Keys) {
+    if (-not $seen.ContainsKey($name)) {
+      Write-Result 'FAIL' 'self-test' "clipboard phase $name is missing"
+      exit 1
+    }
+  }
+  $orderDir = Join-Path ([IO.Path]::GetTempPath()) ('gliff-e2e-order-' + [guid]::NewGuid().ToString('n'))
+  New-Item -ItemType Directory -Force -Path $orderDir | Out-Null
+  try {
+    $script:ClipTrace = @('clip-set-text', 'recv-text')
+    $offerPath = Join-Path $orderDir 'offer-text'
+    Publish-ClientOffer 'clipboard-text' { [IO.File]::WriteAllText($offerPath, 'mark') }.GetNewClosure()
+    if (-not (Test-Path -LiteralPath $offerPath)) {
+      Write-Result 'FAIL' 'self-test' 'a sequenced client offer was not written'
+      exit 1
+    }
+    if ($script:ClipTrace[-1] -ne 'offer-text') {
+      Write-Result 'FAIL' 'self-test' 'the client offer was not recorded after it was written'
+      exit 1
+    }
+  } finally {
+    Remove-Item -LiteralPath $orderDir -Recurse -Force -ErrorAction SilentlyContinue
+  }
+  Write-Result 'PASS' 'self-test' 'FAIL lines stay on the console, stdin has no BOM, a 200% resize grows by 80x64 physical pixels, and a clipboard client offer waits for the host item'
 }
 
 function Get-Field($Obj, [string]$Name) {
@@ -490,6 +558,71 @@ function Get-ResizePlan([int]$BaseW, [int]$BaseH, [int]$Dpi, [bool]$ThreadIsDpiA
   }
 }
 
+function Get-ClipPhase {
+  # Host copy, the file that proves it arrived, then the client offer, then
+  # the host read. The client file must not exist while the host copy is the
+  # offer in flight: the later offer revokes the earlier one before it is served.
+  return ,@(
+    [pscustomobject]@{ Name = 'clipboard-text'; HostSet = 'clip-set-text'; HostArrived = 'recv-text'; ClientOffer = 'offer-text'; ClientArrived = 'clip-get-text' },
+    [pscustomobject]@{ Name = 'clipboard-binary'; HostSet = 'clip-set-octet'; HostArrived = 'recv-octet'; ClientOffer = 'offer-octet'; ClientArrived = 'clip-get-octet' },
+    [pscustomobject]@{ Name = 'clipboard-files'; HostSet = 'offer-tree'; HostArrived = 'recv-files'; ClientOffer = 'offer-files'; ClientArrived = 'hash-uris' }
+  )
+}
+
+function Get-OnePhase([string]$Name) {
+  foreach ($item in (Get-ClipPhase)) {
+    if ($item.Name -eq $Name) { return $item }
+  }
+  return $null
+}
+
+function Add-ClipMark([string]$Step) {
+  $script:ClipTrace += $Step
+}
+
+function Test-HostBeforeClient([string]$Name, [string[]]$Trace) {
+  $phase = Get-OnePhase $Name
+  if ($null -eq $phase) { return $false }
+  $seenHost = $false
+  $seenArrival = $false
+  foreach ($step in (Get-List $Trace)) {
+    if ($step -eq $phase.HostSet) { $seenHost = $true }
+    if ($seenHost -and $step -eq $phase.HostArrived) { $seenArrival = $true }
+    if ($step -eq $phase.ClientOffer) { return $seenArrival }
+  }
+  return $false
+}
+
+function Test-PublishAllowed([string]$Name) {
+  $phase = Get-OnePhase $Name
+  if ($null -eq $phase) { return $false }
+  $trial = @()
+  foreach ($step in @($script:ClipTrace)) { $trial += [string]$step }
+  $trial += $phase.ClientOffer
+  return (Test-HostBeforeClient $Name $trial)
+}
+
+function Publish-ClientOffer([string]$Name, [scriptblock]$Write) {
+  $phase = Get-OnePhase $Name
+  if ($null -eq $phase) {
+    Write-Failure $Name 'unknown clipboard check'
+  }
+  if (-not (Test-PublishAllowed $Name)) {
+    Write-Failure $Name 'client offer was published before the host item arrived'
+  }
+  & $Write
+  Add-ClipMark $phase.ClientOffer
+}
+
+function Wait-UntilReady([string]$Name, [int]$Seconds, [int]$PauseMs, [string]$Detail, [scriptblock]$Done) {
+  $deadline = (Get-Date).AddSeconds($Seconds)
+  while ((Get-Date) -lt $deadline) {
+    if (& $Done) { return }
+    Start-Sleep -Milliseconds $PauseMs
+  }
+  Write-Failure $Name $Detail
+}
+
 function Test-Decoder([string]$Label, [string]$Kind) {
   if ([string]::IsNullOrEmpty($Label)) { return $false }
   $suffix = ([string][char]0x2192) + $Kind
@@ -707,10 +840,10 @@ public static class E2eWindow {
   $bridge = Join-Path $script:Run 'bridge'
   New-Item -ItemType Directory -Force -Path $bridge | Out-Null
   # The run id makes a repeat distinguishable from the text this run wrote.
+  # The offer files are written later, after each host item has arrived.
   $script:HostMark = "e2e-from-host-$($script:RunId)"
   $script:ClientMark = "e2e-from-client-$($script:RunId)"
-  [IO.File]::WriteAllText((Join-Path $bridge 'offer-text'), $script:ClientMark, $script:Utf8)
-  Invoke-Remote 'clip-set-text' $script:HostMark | Out-Null
+  $script:ClipTrace = @()
 
   $cpuConfig = Join-Path $script:Run 'cpu-config'
   $cpuLogs = Join-Path $script:Run 'cpu-logs'
@@ -857,99 +990,89 @@ public static class E2eWindow {
   $scaleNote = if ($dpiAware) { "per-monitor dpi $dpi" } else { "logical pixels at dpi $dpi" }
   Write-Result 'PASS' 'resize' "window grew by $($plan.WindowAddW)x$($plan.WindowAddH) physical-equivalent ($scaleNote); applied view and headless monitor are ${wantW}x${wantH}"
 
-  $localText = $false
-  $remoteText = $false
-  $deadline = (Get-Date).AddSeconds(30)
-  while ((Get-Date) -lt $deadline) {
-    $recv = Join-Path $bridge 'recv-text'
-    if (-not $localText -and (Test-Path -LiteralPath $recv)) {
-      if ([IO.File]::ReadAllText($recv) -eq $script:HostMark) { $localText = $true }
-    }
-    if (-not $remoteText -and (Get-RemoteText) -eq $script:ClientMark) { $remoteText = $true }
-    if ($localText -and $remoteText) { break }
-    Start-Sleep -Seconds 1
+  # Last offer wins. Each check copies from the host and waits until that item
+  # is stored, and only then publishes the client offer so it is the latest.
+  $textPhase = Get-OnePhase 'clipboard-text'
+  $script:Check = 'clipboard-text'
+  Add-ClipMark $textPhase.HostSet
+  Invoke-Remote $textPhase.HostSet $script:HostMark | Out-Null
+  $recvText = Join-Path $bridge 'recv-text'
+  Wait-UntilReady 'clipboard-text' 30 500 "host text did not arrive. See $bridge and $script:RemoteLog" {
+    if (-not (Test-Path -LiteralPath $recvText)) { return $false }
+    try { return ([IO.File]::ReadAllText($recvText) -eq $script:HostMark) } catch { return $false }
   }
-  if (-not $localText -or -not $remoteText) {
-    Write-Failure 'clipboard-text' "text did not arrive both ways. See $bridge and $script:RemoteLog"
+  Add-ClipMark $textPhase.HostArrived
+  Publish-ClientOffer 'clipboard-text' {
+    [IO.File]::WriteAllText((Join-Path $bridge 'offer-text'), $script:ClientMark, $script:Utf8)
   }
-  Write-Result 'PASS' 'clipboard-text' 'host to client and client to host'
+  Wait-UntilReady 'clipboard-text' 30 1000 "client text did not arrive on the host. See $bridge and $script:RemoteLog" {
+    return ((Get-RemoteText) -eq $script:ClientMark)
+  }
+  Add-ClipMark $textPhase.ClientArrived
+  Write-Result 'PASS' 'clipboard-text' 'host to client, then client to host'
 
+  $octetPhase = Get-OnePhase 'clipboard-binary'
+  $script:Check = 'clipboard-binary'
   $octet = New-Object byte[] 1048576
   [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($octet)
   $offerOctet = Join-Path $bridge 'offer-octet'
-  [IO.File]::WriteAllBytes($offerOctet, $octet)
-  Remove-Item -LiteralPath (Join-Path $bridge 'offer-text') -ErrorAction SilentlyContinue
-  $localOctetHash = Get-FileSha256 $offerOctet
-  $remoteOctet = $false
-  $deadline = (Get-Date).AddSeconds(40)
-  while ((Get-Date) -lt $deadline) {
-    $pasted = Get-HashLine (Invoke-Remote 'clip-get-octet' $script:RunId)
-    if ($pasted.ContainsKey('octet') -and $pasted['octet'] -eq $localOctetHash) {
-      $remoteOctet = $true
-      break
-    }
-    Start-Sleep -Seconds 1
-  }
-  if (-not $remoteOctet) {
-    Write-Failure 'clipboard-binary' 'the host did not paste the 1 MiB client offer'
-  }
-  $hostOctet = Get-HashLine (Invoke-Remote 'clip-set-octet' $script:RunId)
+  Add-ClipMark $octetPhase.HostSet
+  $hostOctet = Get-HashLine (Invoke-Remote $octetPhase.HostSet $script:RunId)
   if (-not $hostOctet.ContainsKey('octet')) {
     Write-Failure 'clipboard-binary' 'the host did not publish its 1 MiB item'
   }
   $recvOctet = Join-Path $bridge 'recv-octet'
-  $gotHost = $false
-  $deadline = (Get-Date).AddSeconds(40)
-  while ((Get-Date) -lt $deadline) {
-    if ((Test-Path -LiteralPath $recvOctet) -and (Get-FileSha256 $recvOctet) -eq $hostOctet['octet']) {
-      $gotHost = $true
-      break
-    }
-    Start-Sleep -Milliseconds 500
+  Wait-UntilReady 'clipboard-binary' 40 500 "the client did not store the host 1 MiB item. See $bridge" {
+    if (-not (Test-Path -LiteralPath $recvOctet)) { return $false }
+    try { return ((Get-FileSha256 $recvOctet) -eq $hostOctet['octet']) } catch { return $false }
   }
-  if (-not $gotHost) {
-    Write-Failure 'clipboard-binary' "the client did not store the host 1 MiB item. See $bridge"
+  Add-ClipMark $octetPhase.HostArrived
+  Publish-ClientOffer 'clipboard-binary' {
+    Remove-Item -LiteralPath (Join-Path $bridge 'offer-text') -ErrorAction SilentlyContinue
+    [IO.File]::WriteAllBytes($offerOctet, $octet)
   }
-  Write-Result 'PASS' 'clipboard-binary' '1 MiB application/octet-stream both ways'
+  $localOctetHash = Get-FileSha256 $offerOctet
+  Wait-UntilReady 'clipboard-binary' 40 1000 'the host did not paste the 1 MiB client offer' {
+    $pasted = Get-HashLine (Invoke-Remote $octetPhase.ClientArrived $script:RunId)
+    return ($pasted.ContainsKey('octet') -and $pasted['octet'] -eq $localOctetHash)
+  }
+  Add-ClipMark $octetPhase.ClientArrived
+  Write-Result 'PASS' 'clipboard-binary' '1 MiB application/octet-stream, host to client then client to host'
 
-  Remove-Item -LiteralPath $offerOctet -ErrorAction SilentlyContinue
-  $offerFiles = Join-Path $bridge 'offer-files'
-  New-Item -ItemType Directory -Force -Path (Join-Path $offerFiles 'photos\sub') | Out-Null
+  $filePhase = Get-OnePhase 'clipboard-files'
+  $script:Check = 'clipboard-files'
+  $stageFiles = Join-Path $bridge 'stage-files'
+  New-Item -ItemType Directory -Force -Path (Join-Path $stageFiles 'photos\sub') | Out-Null
   $bin = New-Object byte[] 65536
   [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bin)
-  [IO.File]::WriteAllBytes((Join-Path $offerFiles 'photos\a.bin'), $bin)
-  [IO.File]::WriteAllText((Join-Path $offerFiles 'photos\sub\b.txt'), 'from-client', $script:Utf8)
-  [IO.File]::WriteAllText((Join-Path $offerFiles 'solo.txt'), 'solo-client', $script:Utf8)
-  $localTree = Get-TreeHash $offerFiles
-  $remoteTree = $false
-  $deadline = (Get-Date).AddSeconds(40)
-  while ((Get-Date) -lt $deadline) {
-    $pastedTree = Get-HashLine (Invoke-Remote 'hash-uris')
-    if (Test-SameHash $localTree $pastedTree) {
-      $remoteTree = $true
-      break
-    }
-    Start-Sleep -Seconds 1
-  }
-  if (-not $remoteTree) {
-    Write-Failure 'clipboard-files' 'the host did not receive the client file tree'
-  }
-  $hostTree = Get-HashLine (Invoke-Remote 'offer-tree' $script:RunId)
+  [IO.File]::WriteAllBytes((Join-Path $stageFiles 'photos\a.bin'), $bin)
+  [IO.File]::WriteAllText((Join-Path $stageFiles 'photos\sub\b.txt'), 'from-client', $script:Utf8)
+  [IO.File]::WriteAllText((Join-Path $stageFiles 'solo.txt'), 'solo-client', $script:Utf8)
+  Add-ClipMark $filePhase.HostSet
+  $hostTree = Get-HashLine (Invoke-Remote $filePhase.HostSet $script:RunId)
   $recvFiles = Join-Path $bridge 'recv-files'
-  $gotTree = $false
-  $deadline = (Get-Date).AddSeconds(40)
-  while ((Get-Date) -lt $deadline) {
-    if ((Test-Path -LiteralPath $recvFiles) -and (Test-SameHash $hostTree (Get-TreeHash $recvFiles))) {
-      $gotTree = $true
-      break
+  Wait-UntilReady 'clipboard-files' 40 500 "the client did not store the host file tree. See $recvFiles" {
+    if (-not (Test-Path -LiteralPath $recvFiles)) { return $false }
+    try { return (Test-SameHash $hostTree (Get-TreeHash $recvFiles)) } catch { return $false }
+  }
+  Add-ClipMark $filePhase.HostArrived
+  $offerFiles = Join-Path $bridge 'offer-files'
+  Publish-ClientOffer 'clipboard-files' {
+    Remove-Item -LiteralPath $offerOctet -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $offerFiles) {
+      Remove-Item -LiteralPath $offerFiles -Recurse -Force
     }
-    Start-Sleep -Milliseconds 500
+    Rename-Item -LiteralPath $stageFiles -NewName 'offer-files'
   }
-  if (-not $gotTree) {
-    Write-Failure 'clipboard-files' "the client did not store the host file tree. See $recvFiles"
+  $localTree = Get-TreeHash $offerFiles
+  Wait-UntilReady 'clipboard-files' 40 1000 'the host did not receive the client file tree' {
+    $pastedTree = Get-HashLine (Invoke-Remote $filePhase.ClientArrived)
+    return (Test-SameHash $localTree $pastedTree)
   }
-  Write-Result 'PASS' 'clipboard-files' 'photos/a.bin (64 KiB), photos/sub/b.txt and solo.txt both ways'
+  Add-ClipMark $filePhase.ClientArrived
+  Write-Result 'PASS' 'clipboard-files' 'photos/a.bin (64 KiB), photos/sub/b.txt and solo.txt, host to client then client to host'
 
+  $script:Check = 'keymap'
   $stats = Read-JsonFile $cpuStats
   $sent = Get-List (Get-Field (Get-Field $stats 'input') 'keymap_sent')
   if ($sent.Count -lt 1) {
@@ -966,6 +1089,7 @@ public static class E2eWindow {
   Write-Result 'PASS' 'keymap' 'a keymap was sent and a gliff virtual keyboard is present'
 
   if ($IncludeTyping) {
+    $script:Check = 'typing'
     Invoke-Remote 'type-begin' $script:RunId | Out-Null
     $script:Typing = $true
     [IO.File]::WriteAllText((Join-Path $bridge 'type.txt'), 'gliffe2e', $script:Utf8)
@@ -989,6 +1113,7 @@ public static class E2eWindow {
     Write-Result 'SKIP' 'typing' 'opt in with -IncludeTyping. It focuses a terminal on the Linux host and moves that pointer. Positions are US scan codes, so the layout on this machine must be US.'
   }
 
+  $script:Check = 'reconnect'
   $stats = Read-JsonFile $cpuStats
   $shown = Get-ShownSession $stats
   $retriesBefore = 0
@@ -1034,6 +1159,7 @@ public static class E2eWindow {
   $sharpStats = Join-Path $script:Run 'sharp-stats.json'
   $sharpFrames = Join-Path $script:Run 'sharp-frames.json'
   $sharpBridge = Join-Path $script:Run 'sharp-bridge'
+  $script:Check = 'frames-sharp'
   Write-MachineConfig $sharpConfig $true $false
   $beforeSharp = Get-RemotePid
   Invoke-GliffClient @(
@@ -1067,6 +1193,7 @@ public static class E2eWindow {
   $gpuStats = Join-Path $script:Run 'gpu-stats.json'
   $gpuFrames = Join-Path $script:Run 'gpu-frames.json'
   $gpuBridge = Join-Path $script:Run 'gpu-bridge'
+  $script:Check = 'frames-gpu'
   Write-MachineConfig $gpuConfig $false $true
   $beforeGpu = Get-RemotePid
   Invoke-GliffClient @(
