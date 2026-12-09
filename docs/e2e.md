@@ -16,8 +16,8 @@ reason, and do not fail the run.
 | `probe`, `pipeline`, `low-bandwidth`, `server-video-cpu`, `sensitive-clipboard`, `rotated-output`, `odd-output`, `mirror-fallback`, `keymap-input-method`, `shortcut-inhibit` | Skipped. The client cannot run `gliff-probe`, cannot pass `--low-bandwidth` or `--video` to the server, and does not drive fcitx5 or the Linux client's shortcut inhibit. Sharp colour off is the client's Single420 session (`frames-cpu`). |
 | `remote-ready` | Non-interactive SSH reaches a Hyprland instance that answers `hyprctl`. `python3`, `hyprctl`, `wl-copy`, `wl-paste` and `gliff-server` are usable. The Wayland text clipboard is saved before anything is written. |
 | `frames-cpu` | At least `-Frames` pictures (default 8) decoded on the CPU, sampling `420`, with a SHA-256 of the Y, U and V planes. One new headless monitor appeared. The stats video label ends in a CPU decode (`GPU→CPU` or `CPU→CPU`). |
-| `resize` | The client window this script opened grows by 80 by 64 pixels, without activating it. The applied resize and that headless monitor both grow by the same amount. |
-| `clipboard-text` | The host's `e2e-from-host` arrives in the run directory, and the client's `e2e-from-client` arrives on the Wayland clipboard. |
+| `resize` | The client window grows by 80 by 64 physical pixels, without activating it. The script's thread is per-monitor DPI aware for that call, so a 200% display does not turn the growth into 160 by 128. The newest applied view (a size that was sent and not applied does not count) and that headless monitor both become the previous applied view plus that growth. At 100% the same 80 by 64 is the whole change. |
+| `clipboard-text` | The host's `e2e-from-host-<run id>` arrives in the run directory, and the client's `e2e-from-client-<run id>` arrives on the Wayland clipboard. The run id keeps this run's text distinct from whatever the clipboard already held. |
 | `clipboard-binary` | A 1 MiB `application/octet-stream` item both ways. This is the chunked transfer. |
 | `clipboard-files` | A tree both ways: `photos/a.bin` (64 KiB), `photos/sub/b.txt`, `solo.txt`. Upstream uses a 300000-byte file; the octet-stream check is the large transfer. |
 | `keymap` | `input.keymap_sent` is non-empty, and `hyprctl devices` lists a keyboard whose name contains `gliff` (the server's virtual keyboard). |
@@ -69,8 +69,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\e2e.ps1 -Host user@l
 - `-HyprlandSignature <signature>` when the host has more than one live
   Hyprland session, or the one that should be used is not the one the probe
   finds first. The signature is the directory name under `$XDG_RUNTIME_DIR/hypr`.
-- `-SelfTest` checks that FAIL lines reach the console and that the remote
-  helper is sent as UTF-8 without a BOM or CR. It does not SSH.
+- `-SelfTest` checks that FAIL lines reach the console, that the remote
+  helper is sent as UTF-8 without a BOM or CR, and that a 200% display still
+  expects an 80 by 64 physical resize. It does not SSH.
 
 Evidence stays in `%LOCALAPPDATA%\gliff-windows\e2e\<run id>\` (`cpu-stats.json`,
 `cpu-frames.json`, `bridge\`, logs, `remote-err.log`). The script does not
@@ -86,8 +87,14 @@ On the Windows test machine:
   clipboard of a client you already have open.
 - Shows the client window with `--no-activate`. The script resizes and closes
   only that window, and only after `GetWindowThreadProcessId` matches the
-  process it started. It does not enumerate windows, call `SetForegroundWindow`
-  or `SendInput`, or change the theme, the registry, or the environment.
+  process it started. For the resize it sets this thread to per-monitor DPI
+  awareness so `GetWindowRect` and `SetWindowPos` use physical pixels, then
+  puts the thread back. It does not enumerate windows, call
+  `SetForegroundWindow` or `SendInput`, or change the theme, the registry, or
+  the environment. Clipboard, keymap, reconnect, sharp colour and GPU decode
+  do not read window pixels; they compare clipboard bytes, the keymap, the
+  server process, the sampling and the video label, which are the same at
+  100% and at 200%.
 - Clipboard bytes move through files in the run directory (`--e2e-dir`), not
   through the Windows clipboard.
 - Typing, when opted in, is a file the client reads and sends as session keys.
@@ -105,7 +112,10 @@ On the Linux host:
   larger than 2 MiB stops the run and is left as it was. Images, other binary
   items and file lists are not restored. Each `wl-copy` is started in its own
   session with stdin, stdout and stderr detached, so the clipboard owner does
-  not keep the SSH channel open.
+  not keep the SSH channel open. The text it writes includes the run id.
+  The helper is written to SSH as raw UTF-8. On Windows PowerShell 5.1 the
+  process input encoding is set to UTF-8 without a BOM first, because that
+  host's stdin writer would otherwise emit one.
 - It kills only `gliff-server --stdio --headless` processes that appeared
   after the run started, and only after checking `/proc/<pid>/cmdline`.
 - With `-IncludeTyping` it starts `foot` (or `kitty`) titled `gliff-e2e-type`,

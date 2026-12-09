@@ -172,7 +172,46 @@ function Invoke-SelfTest {
     Write-Result 'FAIL' 'self-test' 'the remote command gained an unexpected prefix'
     exit 1
   }
-  Write-Result 'PASS' 'self-test' 'FAIL lines stay on the console, and the remote script has no BOM or CR'
+  function Assert-Plan([int]$Dpi, [bool]$Aware, [int]$BaseW, [int]$BaseH, [int]$ExpW, [int]$ExpH, [int]$AddW, [int]$AddH, [string]$Label) {
+    $plan = Get-ResizePlan $BaseW $BaseH $Dpi $Aware
+    if ($plan.ExpectedW -ne $ExpW -or $plan.ExpectedH -ne $ExpH -or $plan.WindowAddW -ne $AddW -or $plan.WindowAddH -ne $AddH) {
+      Write-Result 'FAIL' 'self-test' "$Label produced window +$($plan.WindowAddW)x$($plan.WindowAddH) and view $($plan.ExpectedW)x$($plan.ExpectedH)"
+      exit 1
+    }
+  }
+  # Blade at 200%: unaware +80 logical became 3040x1928. The plan must ask for
+  # 80 physical pixels, which is +40 logical when the thread stays unaware.
+  Assert-Plan 192 $true 2880 1800 2960 1864 80 64 '200% per-monitor'
+  Assert-Plan 192 $false 2880 1800 2960 1864 40 32 '200% unaware'
+  Assert-Plan 96 $true 1920 1080 2000 1144 80 64 '100% per-monitor'
+  Assert-Plan 96 $false 1920 1080 2000 1144 80 64 '100% unaware'
+  Assert-Plan 120 $false 1000 800 1080 864 64 51 '125% unaware'
+  Assert-Plan 144 $false 2880 1800 2960 1864 53 43 '150% unaware'
+
+  $mem = New-Object System.IO.MemoryStream
+  $bomWriter = New-Object System.IO.StreamWriter($mem, [Text.Encoding]::UTF8)
+  $bomWriter.Flush()
+  $preamble = $mem.ToArray()
+  if ($preamble.Length -lt 3 -or $preamble[0] -ne 0xEF -or $preamble[1] -ne 0xBB -or $preamble[2] -ne 0xBF) {
+    Write-Result 'FAIL' 'self-test' 'UTF-8 StreamWriter did not show the BOM Windows PowerShell writes'
+    exit 1
+  }
+  $clean = New-Object System.IO.MemoryStream
+  $noBom = New-Object System.Text.UTF8Encoding $false
+  $safeWriter = New-Object System.IO.StreamWriter($clean, $noBom)
+  $safeWriter.Flush()
+  if ($clean.Length -ne 0) {
+    Write-Result 'FAIL' 'self-test' 'a no-BOM writer still wrote a preamble'
+    exit 1
+  }
+  $payload = ConvertTo-RemoteScript "#!/bin/bash`n"
+  Write-RawByte $clean $payload
+  $sent = $clean.ToArray()
+  if ($sent.Length -lt 2 -or $sent[0] -ne 0x23 -or $sent[1] -ne 0x21) {
+    Write-Result 'FAIL' 'self-test' 'stdin bytes do not start with the shebang'
+    exit 1
+  }
+  Write-Result 'PASS' 'self-test' 'FAIL lines stay on the console, stdin has no BOM, and a 200% resize grows by 80x64 physical pixels'
 }
 
 function Get-Field($Obj, [string]$Name) {
@@ -214,8 +253,21 @@ function Get-RemoteCommand {
   return ,$remote
 }
 
+function Write-RawByte([IO.Stream]$Stream, [byte[]]$Bytes) {
+  # Invoke so Windows PowerShell does not unroll the byte array into arguments.
+  $write = [IO.Stream].GetMethod('Write', [type[]]@([byte[]], [int], [int]))
+  $argv = New-Object object[] 3
+  $argv[0] = $Bytes
+  $argv[1] = 0
+  $argv[2] = $Bytes.Length
+  [void]$write.Invoke($Stream, $argv)
+}
+
 function Invoke-Remote {
   param([Parameter(ValueFromRemainingArguments = $true)][string[]]$RemoteArgs)
+  if ($null -eq $script:HelperBytes -or $script:HelperBytes.Length -lt 2 -or $script:HelperBytes[0] -ne 0x23 -or $script:HelperBytes[1] -ne 0x21) {
+    Write-Failure $script:Check 'the remote script does not start with a shebang'
+  }
   $psi = New-Object System.Diagnostics.ProcessStartInfo
   $psi.FileName = $script:Ssh
   $all = @('-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', '--', $script:SshHost) + (Get-RemoteCommand @RemoteArgs)
@@ -225,15 +277,31 @@ function Invoke-Remote {
   $psi.RedirectStandardOutput = $true
   $psi.RedirectStandardError = $true
   $psi.CreateNoWindow = $true
+  # Windows PowerShell 5.1 builds the stdin StreamWriter from
+  # Console.InputEncoding. UTF-8 code page 65001 is a BOM encoding, and the
+  # writer emits EF BB BF as soon as it is constructed, which bash then tries
+  # to execute as the first line. UTF-8 with no preamble does not.
+  $noBom = New-Object System.Text.UTF8Encoding $false
+  if ($psi.PSObject.Properties['StandardInputEncoding']) {
+    $psi.StandardInputEncoding = $noBom
+  }
   $proc = New-Object System.Diagnostics.Process
   $proc.StartInfo = $psi
-  [void]$proc.Start()
-  $outTask = $proc.StandardOutput.ReadToEndAsync()
-  $errTask = $proc.StandardError.ReadToEndAsync()
-  $stdin = $proc.StandardInput.BaseStream
-  $stdin.Write($script:HelperBytes, 0, $script:HelperBytes.Length)
-  $stdin.Flush()
-  $stdin.Close()
+  $savedInput = $null
+  try { $savedInput = [Console]::InputEncoding; [Console]::InputEncoding = $noBom } catch { $null = $_ }
+  try {
+    [void]$proc.Start()
+    $outTask = $proc.StandardOutput.ReadToEndAsync()
+    $errTask = $proc.StandardError.ReadToEndAsync()
+    $stdin = $proc.StandardInput.BaseStream
+    Write-RawByte $stdin $script:HelperBytes
+    $stdin.Flush()
+    $stdin.Close()
+  } finally {
+    if ($null -ne $savedInput) {
+      try { [Console]::InputEncoding = $savedInput } catch { $null = $_ }
+    }
+  }
   if (-not $proc.WaitForExit(30000)) {
     try { $proc.Kill() } catch { $null = $_ }
     Write-Failure $script:Check ("timed out: " + ($RemoteArgs -join ' '))
@@ -379,12 +447,47 @@ function Get-ShownSession($Stats) {
   return $null
 }
 
-function Get-AppliedResize($Stats) {
-  $last = $null
+function Get-FinalApplied($Stats) {
+  # The newest record the server actually applied. A sent size with no
+  # applied_ms is still in flight and is not the view.
+  $best = $null
+  $bestMs = [int64]-1
   foreach ($record in (Get-List (Get-Field $Stats 'resizes'))) {
-    if ($null -ne (Get-Field $record 'applied_ms')) { $last = $record }
+    $ms = Get-Field $record 'applied_ms'
+    if ($null -eq $ms) { continue }
+    $value = [int64]$ms
+    if ($value -ge $bestMs) {
+      $best = $record
+      $bestMs = $value
+    }
   }
-  return $last
+  return $best
+}
+
+function Get-ResizePlan([int]$BaseW, [int]$BaseH, [int]$Dpi, [bool]$ThreadIsDpiAware) {
+  # The client records physical client pixels and evens each side. The view
+  # should grow by 80 by 64 of those pixels at every scale. Windows PowerShell
+  # 5.1 is DPI-unaware, so a raw +80 there is 80 logical pixels and the
+  # physical window grows by 80 * (dpi/96) (160 at 200%). A per-monitor thread
+  # passes physical pixels. Without that, pass the logical delta that scales
+  # back to 80 by 64 physical.
+  if ($Dpi -lt 96) { $Dpi = 96 }
+  $windowW = 80
+  $windowH = 64
+  $physicalW = 80
+  $physicalH = 64
+  if (-not $ThreadIsDpiAware -and $Dpi -ne 96) {
+    $windowW = [int][Math]::Round((80 * 96.0) / $Dpi)
+    $windowH = [int][Math]::Round((64 * 96.0) / $Dpi)
+    $physicalW = [int][Math]::Round(($windowW * $Dpi) / 96.0)
+    $physicalH = [int][Math]::Round(($windowH * $Dpi) / 96.0)
+  }
+  return [pscustomobject]@{
+    WindowAddW = $windowW
+    WindowAddH = $windowH
+    ExpectedW  = ($BaseW + $physicalW) -band -2
+    ExpectedH  = ($BaseH + $physicalH) -band -2
+  }
 }
 
 function Test-Decoder([string]$Label, [string]$Kind) {
@@ -578,6 +681,8 @@ public static class E2eWindow {
   [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr insertAfter, int x, int y, int cx, int cy, uint flags);
   [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr dpiContext);
+  [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
 }
 '@
   }
@@ -601,8 +706,11 @@ public static class E2eWindow {
 
   $bridge = Join-Path $script:Run 'bridge'
   New-Item -ItemType Directory -Force -Path $bridge | Out-Null
-  [IO.File]::WriteAllText((Join-Path $bridge 'offer-text'), 'e2e-from-client', $script:Utf8)
-  Invoke-Remote 'clip-set-text' 'e2e-from-host' | Out-Null
+  # The run id makes a repeat distinguishable from the text this run wrote.
+  $script:HostMark = "e2e-from-host-$($script:RunId)"
+  $script:ClientMark = "e2e-from-client-$($script:RunId)"
+  [IO.File]::WriteAllText((Join-Path $bridge 'offer-text'), $script:ClientMark, $script:Utf8)
+  Invoke-Remote 'clip-set-text' $script:HostMark | Out-Null
 
   $cpuConfig = Join-Path $script:Run 'cpu-config'
   $cpuLogs = Join-Path $script:Run 'cpu-logs'
@@ -661,7 +769,7 @@ public static class E2eWindow {
   $baseline = $null
   $deadline = (Get-Date).AddSeconds(15)
   while ((Get-Date) -lt $deadline) {
-    $baseline = Get-AppliedResize (Read-JsonFile $cpuStats)
+    $baseline = Get-FinalApplied (Read-JsonFile $cpuStats)
     if ($null -ne $baseline) { break }
     Start-Sleep -Milliseconds 250
   }
@@ -670,34 +778,67 @@ public static class E2eWindow {
   }
   $baseW = [int](Get-Field $baseline 'width')
   $baseH = [int](Get-Field $baseline 'height')
+  $baselineMs = [int64](Get-Field $baseline 'applied_ms')
   $owner = [uint32]0
   [void][E2eWindow]::GetWindowThreadProcessId($script:Hwnd, [ref]$owner)
   if ($owner -ne [uint32]$script:Proc.Id) {
     Write-Failure 'resize' 'the hwnd file is not this client process'
   }
-  $rect = New-Object E2eWindow+RECT
-  [void][E2eWindow]::GetWindowRect($script:Hwnd, [ref]$rect)
-  $flags = [uint32]0x0016
-  $grownW = ($rect.Right - $rect.Left) + 80
-  $grownH = ($rect.Bottom - $rect.Top) + 64
-  $moved = [E2eWindow]::SetWindowPos($script:Hwnd, [IntPtr]::Zero, 0, 0, $grownW, $grownH, $flags)
+  # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2. Windows PowerShell 5.1 is not
+  # DPI-aware, so GetWindowRect and SetWindowPos would otherwise use logical
+  # pixels and a 200% display would double the 80 by 64 growth.
+  $prevDpi = [IntPtr]::Zero
+  $dpiAware = $false
+  try {
+    $prevDpi = [E2eWindow]::SetThreadDpiAwarenessContext([IntPtr](-4))
+    $dpiAware = ($prevDpi -ne [IntPtr]::Zero)
+  } catch {
+    $null = $_
+  }
+  $moved = $false
+  try {
+    $dpi = 96
+    try {
+      $read = [int][E2eWindow]::GetDpiForWindow($script:Hwnd)
+      if ($read -gt 0) { $dpi = $read }
+    } catch {
+      $null = $_
+    }
+    $plan = Get-ResizePlan $baseW $baseH $dpi $dpiAware
+    $rect = New-Object E2eWindow+RECT
+    [void][E2eWindow]::GetWindowRect($script:Hwnd, [ref]$rect)
+    $flags = [uint32]0x0016
+    $grownW = ($rect.Right - $rect.Left) + $plan.WindowAddW
+    $grownH = ($rect.Bottom - $rect.Top) + $plan.WindowAddH
+    $moved = [E2eWindow]::SetWindowPos($script:Hwnd, [IntPtr]::Zero, 0, 0, $grownW, $grownH, $flags)
+  } finally {
+    if ($dpiAware) {
+      try { [void][E2eWindow]::SetThreadDpiAwarenessContext($prevDpi) } catch { $null = $_ }
+    }
+  }
   if (-not $moved) {
     Write-Failure 'resize' 'SetWindowPos failed on the client window'
   }
-  $wantW = $baseW + 80
-  $wantH = $baseH + 64
+  $wantW = [int]$plan.ExpectedW
+  $wantH = [int]$plan.ExpectedH
   $applied = $null
   $deadline = (Get-Date).AddSeconds(20)
   while ((Get-Date) -lt $deadline) {
-    $record = Get-AppliedResize (Read-JsonFile $cpuStats)
-    if ($null -ne $record -and [int](Get-Field $record 'width') -eq $wantW -and [int](Get-Field $record 'height') -eq $wantH) {
+    $record = Get-FinalApplied (Read-JsonFile $cpuStats)
+    $appliedMs = Get-Field $record 'applied_ms'
+    if ($null -ne $record -and $null -ne $appliedMs -and [int64]$appliedMs -gt $baselineMs -and [int](Get-Field $record 'width') -eq $wantW -and [int](Get-Field $record 'height') -eq $wantH) {
       $applied = $record
       break
     }
     Start-Sleep -Milliseconds 250
   }
   if ($null -eq $applied) {
-    Write-Failure 'resize' "stats did not record an applied ${wantW}x${wantH} resize. See $cpuStats"
+    $saw = 'none'
+    $final = Get-FinalApplied (Read-JsonFile $cpuStats)
+    if ($null -ne $final) {
+      $saw = "{0}x{1}" -f (Get-Field $final 'width'), (Get-Field $final 'height')
+    }
+    Write-Failure 'resize' "wanted a newer applied ${wantW}x${wantH}; last applied was $saw. See $cpuStats"
   }
   $sized = $false
   $deadline = (Get-Date).AddSeconds(15)
@@ -713,7 +854,8 @@ public static class E2eWindow {
   if (-not $sized) {
     Write-Failure 'resize' "monitor $monitorName did not become ${wantW}x${wantH}"
   }
-  Write-Result 'PASS' 'resize' "client window grew by 80x64; applied view and headless monitor are ${wantW}x${wantH}"
+  $scaleNote = if ($dpiAware) { "per-monitor dpi $dpi" } else { "logical pixels at dpi $dpi" }
+  Write-Result 'PASS' 'resize' "window grew by $($plan.WindowAddW)x$($plan.WindowAddH) physical-equivalent ($scaleNote); applied view and headless monitor are ${wantW}x${wantH}"
 
   $localText = $false
   $remoteText = $false
@@ -721,9 +863,9 @@ public static class E2eWindow {
   while ((Get-Date) -lt $deadline) {
     $recv = Join-Path $bridge 'recv-text'
     if (-not $localText -and (Test-Path -LiteralPath $recv)) {
-      if ([IO.File]::ReadAllText($recv) -eq 'e2e-from-host') { $localText = $true }
+      if ([IO.File]::ReadAllText($recv) -eq $script:HostMark) { $localText = $true }
     }
-    if (-not $remoteText -and (Get-RemoteText) -eq 'e2e-from-client') { $remoteText = $true }
+    if (-not $remoteText -and (Get-RemoteText) -eq $script:ClientMark) { $remoteText = $true }
     if ($localText -and $remoteText) { break }
     Start-Sleep -Seconds 1
   }

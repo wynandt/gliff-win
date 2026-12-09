@@ -236,4 +236,7 @@ if grep -q '^COPY ' "$TRACE"; then
   fail "a failed clipboard read wrote the clipboard"
 fi
 
+noise=$(cmdline_of 999999999 2>&1 || true)
+[ -z "$noise" ] || fail "cmdline_of was noisy for a missing pid: $noise"
+
 printf 'PASS e2e-remote\n'

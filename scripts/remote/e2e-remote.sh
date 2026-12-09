@@ -157,7 +157,10 @@ server_ok() {
 }
 
 cmdline_of() {
-  tr '\0' ' ' <"/proc/$1/cmdline" 2>/dev/null || true
+  # Redirect stderr before the open. A pid that exits between the check and
+  # the read otherwise prints "No such file or directory" on the shell's
+  # original stderr, which ssh logs.
+  tr '\0' ' ' 2>/dev/null <"/proc/$1/cmdline" || true
 }
 
 is_headless_server() {
