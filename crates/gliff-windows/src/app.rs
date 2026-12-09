@@ -375,7 +375,7 @@ fn starter(
             Launched {
                 initial,
                 waker,
-                running: connection.running(),
+                running: connection.running(monitor_refresh_hz),
             },
         );
         Ok(handle)

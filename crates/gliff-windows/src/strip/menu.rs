@@ -115,9 +115,11 @@ pub fn tab_menu(
     connection: &Connection,
     live: Option<&Running>,
     win_l_unusable: Option<&str>,
+    monitor_refresh_hz: f64,
 ) -> Vec<Entry> {
     let pending = live.is_some_and(|live| {
-        matches!(status, Status::Connecting | Status::Streaming) && connection.pending(live)
+        matches!(status, Status::Connecting | Status::Streaming)
+            && connection.pending(live, monitor_refresh_hz)
     });
     let mut entries = match status {
         Status::Stopped => vec![item(Command::Connect, "Connect")],

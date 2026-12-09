@@ -54,7 +54,7 @@ fn plain() -> Connection {
 }
 
 fn labels(status: &Status) -> Vec<&'static str> {
-    tab_menu(status, &plain(), None, None)
+    tab_menu(status, &plain(), None, None, 60.0)
         .into_iter()
         .map(|e| match e {
             Entry::Item { label, .. } | Entry::Submenu { label, .. } => label,
@@ -65,7 +65,7 @@ fn labels(status: &Status) -> Vec<&'static str> {
 }
 
 fn commands(status: &Status) -> Vec<Command> {
-    tab_menu(status, &plain(), None, None)
+    tab_menu(status, &plain(), None, None, 60.0)
         .into_iter()
         .filter_map(|e| match e {
             Entry::Item { command, .. } => Some(command),
@@ -79,11 +79,26 @@ fn connection_rows(connection: &Connection) -> Vec<String> {
 }
 
 fn rows_unusable(connection: &Connection, reason: &str) -> Vec<String> {
-    rows_from(tab_menu(&Status::Streaming, connection, None, Some(reason)))
+    rows_from(tab_menu(
+        &Status::Streaming,
+        connection,
+        None,
+        Some(reason),
+        60.0,
+    ))
 }
 
 fn rows_for(status: &Status, connection: &Connection, live: Option<&Running>) -> Vec<String> {
-    rows_from(tab_menu(status, connection, live, None))
+    rows_for_hz(status, connection, live, 60.0)
+}
+
+fn rows_for_hz(
+    status: &Status,
+    connection: &Connection,
+    live: Option<&Running>,
+    refresh_hz: f64,
+) -> Vec<String> {
+    rows_from(tab_menu(status, connection, live, None, refresh_hz))
 }
 
 fn rows_from(entries: Vec<Entry>) -> Vec<String> {
@@ -123,7 +138,7 @@ fn rows_from(entries: Vec<Entry>) -> Vec<String> {
 }
 
 fn choice_commands(connection: &Connection) -> Vec<Command> {
-    let entries = tab_menu(&Status::Streaming, connection, None, None);
+    let entries = tab_menu(&Status::Streaming, connection, None, None, 60.0);
     let rows = entries.into_iter().find_map(|e| match e {
         Entry::Submenu { rows, .. } => Some(rows),
         _ => None,
@@ -536,7 +551,7 @@ fn a_locked_row_is_greyed_and_gives_its_reason() {
 }
 
 fn started_like_plain() -> Running {
-    plain().running()
+    plain().running(60.0)
 }
 
 fn own_screen() -> Connection {
@@ -579,6 +594,7 @@ fn the_reconnect_row_does_what_the_reconnect_item_does() {
         &own_screen(),
         Some(&started_like_plain()),
         None,
+        60.0,
     );
     let rows = entries
         .iter()
@@ -612,6 +628,7 @@ fn reconnect_now_to_apply_restarts_the_running_session() {
         &own_screen(),
         Some(&started_like_plain()),
         None,
+        60.0,
     );
     let reconnect = entries
         .into_iter()
@@ -675,7 +692,7 @@ fn with_nothing_pending_the_static_line_stays() {
         rows.last().map(String::as_str),
         Some("# Applies the next time this tab connects")
     );
-    let live = own_screen().running();
+    let live = own_screen().running(60.0);
     let rows = rows_for(&Status::Streaming, &own_screen(), Some(&live));
     assert_eq!(
         rows.last().map(String::as_str),
@@ -768,7 +785,7 @@ fn scale_radios_are_enabled_in_own_screen_mode_and_greyed_out_in_mirror_mode() {
 
 #[test]
 fn a_changed_scale_offers_reconnect_in_own_screen_but_not_in_mirror() {
-    let live_own = own_screen().running();
+    let live_own = own_screen().running(60.0);
     let changed_own = Connection {
         scale: Scale::Percent160,
         scale_origin: Origin::Machine,
@@ -780,7 +797,7 @@ fn a_changed_scale_offers_reconnect_in_own_screen_but_not_in_mirror() {
         Some("=> Reconnect now to apply")
     );
 
-    let live_mirror = plain().running();
+    let live_mirror = plain().running(60.0);
     let mirror_with_saved_scale = Connection {
         scale: Scale::Percent200,
         scale_origin: Origin::Machine,
@@ -800,7 +817,7 @@ fn a_changed_scale_offers_reconnect_in_own_screen_but_not_in_mirror() {
 #[test]
 fn radio_groups_identifies_show_as_and_scale_independently() {
     let submenu_rows = |connection: &Connection| -> Vec<Entry> {
-        tab_menu(&Status::Streaming, connection, None, None)
+        tab_menu(&Status::Streaming, connection, None, None, 60.0)
             .into_iter()
             .find_map(|e| match e {
                 Entry::Submenu {
@@ -854,7 +871,7 @@ fn radio_groups_identifies_show_as_and_scale_independently() {
 
 #[test]
 fn a_changed_max_fps_offers_reconnect_in_both_modes() {
-    let live_mirror = plain().running();
+    let live_mirror = plain().running(60.0);
     let changed_mirror = Connection {
         max_fps: MaxFps::Fixed(120),
         max_fps_origin: Origin::Machine,
@@ -867,14 +884,20 @@ fn a_changed_max_fps_offers_reconnect_in_both_modes() {
         Some("=> Reconnect now to apply")
     );
 
-    let live_own = own_screen().running();
+    let live_own = own_screen().running(60.0);
     let changed_own = Connection {
         max_fps: MaxFps::Monitor,
         max_fps_origin: Origin::Machine,
         ..own_screen()
     };
     assert_eq!(
-        rows_for(&Status::Streaming, &changed_own, Some(&live_own))
+        rows_for_hz(&Status::Streaming, &changed_own, Some(&live_own), 60.0)
+            .last()
+            .map(String::as_str),
+        Some("# Applies the next time this tab connects")
+    );
+    assert_eq!(
+        rows_for_hz(&Status::Streaming, &changed_own, Some(&live_own), 144.0)
             .last()
             .map(String::as_str),
         Some("=> Reconnect now to apply")

@@ -43,7 +43,9 @@ fn every_failure() -> Vec<SshFailure> {
 
 #[test]
 fn every_failure_has_two_plain_sentences_and_one_button() {
-    for failure in every_failure() {
+    let all = every_failure();
+    assert_eq!(all.len(), SshFailure::COUNT);
+    for failure in all {
         let m = message(&failure, &target());
         assert!(m.what.ends_with('.'), "{failure:?}: {m:?}");
         assert!(!m.to_do.is_empty(), "{failure:?}: {m:?}");
@@ -264,7 +266,12 @@ fn clap_rejecting_max_fps_is_classified_as_unsupported_max_fps() {
         m.what.contains("lab-pc") && m.what.contains("--max-fps"),
         "{m:?}"
     );
-    assert!(m.to_do.contains("60 fps"), "{m:?}");
+    assert!(
+        m.to_do.contains("60 fps")
+            && m.to_do.contains("--max-fps")
+            && m.to_do.contains("config.toml"),
+        "{m:?}"
+    );
 }
 
 #[test]

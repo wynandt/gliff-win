@@ -33,11 +33,12 @@ and `200%`. Hyprland rounds fractional scales to its own supported grid (see
 
 Caps the frame rate requested from `gliff-server` (`5` to `240` fps, or
 `monitor` to match the window's Windows monitor refresh rate, clamped to
-`5..=240`). The default is `60` fps, which omits `--max-fps` so stock
-`gliff-server` builds keep working. Selecting a non-60 ceiling in *Connection
-settings*, `[settings]` (`max_fps`), or `--max-fps` passes `--max-fps <N>` to
-`gliff-server` at the next connect (requires a server build with `--max-fps`
-support). Applies in both Mirror and Own screen modes.
+`5..=240` with 59 Hz rounded to 60 Hz for 59.94 Hz displays). The default is
+`60` fps, which omits `--max-fps` so stock `gliff-server` builds keep working.
+Selecting a non-60 ceiling in *Connection settings*, `[settings]` (`max_fps`),
+or `--max-fps` passes `--max-fps <N>` to `gliff-server` at the next connect
+(requires a server build with `--max-fps` support). Applies in both Mirror and
+Own screen modes.
 
 ## Send Win+L to this machine
 

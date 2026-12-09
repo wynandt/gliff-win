@@ -1081,7 +1081,7 @@ fn immediate_settings_take_effect_without_reconnect() {
     let locks = Locks::new(&Layer::default(), &resolved);
     let rules = Rules::new(resolved, locks, Rc::clone(&book));
     let before = rules.connection(&host("a@x"));
-    let live = before.running();
+    let live = before.running(60.0);
     assert!(!before.send_win_l);
 
     let owner = Owner { pid: 1, start: 1 };
@@ -1106,7 +1106,7 @@ fn immediate_settings_take_effect_without_reconnect() {
     let after = rules.connection(&host("a@x"));
     assert!(after.send_win_l);
     assert!(
-        !after.pending(&live),
+        !after.pending(&live, 60.0),
         "send_win_l applies live and never asks to reconnect"
     );
     assert_eq!(gate.set(after.send_win_l, Want::On, true, 10), Change::Set);

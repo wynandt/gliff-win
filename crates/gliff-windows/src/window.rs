@@ -1318,6 +1318,7 @@ impl App {
             &connection,
             live,
             self.input.grab().win_l_unusable(),
+            monitor_info(self.hwnd).refresh_hz,
         ))
     }
 

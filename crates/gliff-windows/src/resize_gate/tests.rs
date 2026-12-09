@@ -323,7 +323,7 @@ fn own(scale: Scale) -> Connection {
 }
 
 fn settings_last(connection: &Connection, live: &Running) -> String {
-    let entries = tab_menu(&Status::Streaming, connection, Some(live), None);
+    let entries = tab_menu(&Status::Streaming, connection, Some(live), None, 60.0);
     let rows = entries
         .into_iter()
         .find_map(|entry| match entry {
@@ -348,7 +348,7 @@ fn snapshot(running: Running, gate: &ResizeGate) -> (Running, Scale, ResizeReq) 
 #[test]
 fn a_shown_own_screen_scale_pick_sends_a_resize_and_does_not_restart() {
     let started = own(Scale::Auto);
-    let mut running = started.running();
+    let mut running = started.running(60.0);
     let dpi = 192;
     let client = (2881, 1801);
     let initial = request_for_scale((1920, 1200), dpi, Scale::Auto);
@@ -381,13 +381,13 @@ fn a_shown_own_screen_scale_pick_sends_a_resize_and_does_not_restart() {
         Settled::Nothing,
         "the scale pick supersedes a pending settle"
     );
-    let mut expected = started.running();
+    let mut expected = started.running(60.0);
     expected.scale = Scale::Percent160;
     assert_eq!(running, expected);
 
     let saved = own(Scale::Percent160);
     assert!(
-        !saved.pending(&running),
+        !saved.pending(&running, 60.0),
         "a Scale-only change is not pending once the session runs it"
     );
     assert_eq!(
@@ -416,7 +416,7 @@ fn a_shown_own_screen_scale_pick_sends_a_resize_and_does_not_restart() {
 
 #[test]
 fn show_as_sharp_colour_and_gpu_decode_still_offer_reconnect_after_a_live_scale() {
-    let mut running = own(Scale::Auto).running();
+    let mut running = own(Scale::Auto).running(60.0);
     let dpi = 192;
     let client = (1920, 1200);
     let mut gate = ResizeGate::new(
@@ -434,7 +434,7 @@ fn show_as_sharp_colour_and_gpu_decode_still_offer_reconnect_after_a_live_scale(
     );
     assert!(req.is_some());
     let saved = own(Scale::Percent125);
-    assert!(!saved.pending(&running));
+    assert!(!saved.pending(&running, 60.0));
 
     let show_as = Connection {
         screen: Screen::Mirror,
@@ -453,7 +453,7 @@ fn show_as_sharp_colour_and_gpu_decode_still_offer_reconnect_after_a_live_scale(
         ("sharp colour", sharp),
         ("gpu decode", gpu),
     ] {
-        assert!(changed.pending(&running), "{label}");
+        assert!(changed.pending(&running, 60.0), "{label}");
         assert_eq!(
             settings_last(&changed, &running),
             "Reconnect now to apply",
@@ -464,7 +464,7 @@ fn show_as_sharp_colour_and_gpu_decode_still_offer_reconnect_after_a_live_scale(
 
 #[test]
 fn a_hidden_own_screen_session_sends_nothing_until_its_next_resize() {
-    let mut running = own(Scale::Auto).running();
+    let mut running = own(Scale::Auto).running(60.0);
     let client = (1920, 1200);
     let dpi = 192;
     let initial = request_for_scale(client, dpi, Scale::Auto);
@@ -488,7 +488,7 @@ fn a_hidden_own_screen_session_sends_nothing_until_its_next_resize() {
         initial,
         "nothing is sent while the tab is hidden"
     );
-    assert!(!own(Scale::Percent125).pending(&running));
+    assert!(!own(Scale::Percent125).pending(&running, 60.0));
     let t0 = Instant::now();
     assert_eq!(
         gate.on_size(client, dpi, Moving::Free, t0),
@@ -505,7 +505,7 @@ fn a_mirror_session_and_a_session_that_is_not_the_tabs_are_unchanged() {
     let mut mirror = Running {
         screen: Screen::Mirror,
         scale: Scale::Auto,
-        max_fps: MaxFps::default(),
+        max_fps_arg: None,
         share_clipboard: true,
         sharp_colour: false,
         gpu_decode: true,
@@ -527,7 +527,7 @@ fn a_mirror_session_and_a_session_that_is_not_the_tabs_are_unchanged() {
     );
     assert_eq!(snapshot(mirror, &mirror_gate), before);
 
-    let mut other = own(Scale::Auto).running();
+    let mut other = own(Scale::Auto).running(60.0);
     let mut other_gate = ResizeGate::new(initial, Scale::Auto);
     let other_before = snapshot(other, &other_gate);
     assert_eq!(
@@ -548,7 +548,7 @@ fn a_mirror_session_and_a_session_that_is_not_the_tabs_are_unchanged() {
 
 #[test]
 fn picking_the_scale_the_session_already_runs_sends_nothing() {
-    let mut running = own(Scale::Percent160).running();
+    let mut running = own(Scale::Percent160).running(60.0);
     let client = (2560, 1600);
     let dpi = 144;
     let initial = request_for_scale(client, dpi, Scale::Percent160);
@@ -571,7 +571,7 @@ fn picking_the_scale_the_session_already_runs_sends_nothing() {
 
 #[test]
 fn a_two_hundred_percent_pick_at_a_matching_windows_scale_sends_nothing() {
-    let mut running = own(Scale::Auto).running();
+    let mut running = own(Scale::Auto).running(60.0);
     let client = (2560, 1600);
     let dpi = 192;
     let initial = request_for_scale(client, dpi, Scale::Auto);
@@ -593,7 +593,7 @@ fn a_two_hundred_percent_pick_at_a_matching_windows_scale_sends_nothing() {
     assert_eq!(running.scale, Scale::Percent200);
     assert_eq!(gate.scale(), Scale::Percent200);
     assert_eq!(gate.requested(), initial);
-    assert!(!own(Scale::Percent200).pending(&running));
+    assert!(!own(Scale::Percent200).pending(&running, 60.0));
     assert_eq!(
         settings_last(&own(Scale::Percent200), &running),
         "Applies the next time this tab connects"

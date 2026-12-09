@@ -556,7 +556,7 @@ What is proven, and where. Numbers are from this repository's records.
 - **Pictures of the UI:** `gwin-verify strip-shot` draws the tab strip's scenes
   at 100, 125, 150 and 200%, 104 pictures, and judges each (no overlap, dot size, the
   Failed dot's red, names whole). `gwin-verify panel-shot` draws the failure
-  panel for each of the thirteen failures at the same four scales, 52 pictures,
+  panel for each of the fourteen failures at the same four scales, 56 pictures,
   and judges them. Neither opens a window or touches input. See
   docs/gwin-verify.md.
 - **Hardware gates** on a real Windows 11 machine against a real

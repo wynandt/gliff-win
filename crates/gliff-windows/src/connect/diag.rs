@@ -205,6 +205,10 @@ pub(crate) fn hide_paths(line: &str) -> String {
 }
 
 impl SshFailure {
+    /// Number of distinct [`SshFailure`] variants, kept in lockstep with
+    /// [`Self::name`] and `gwin-verify panel-shot`.
+    pub const COUNT: usize = 14;
+
     /// A short stable name for the log and the stats file.
     pub fn name(&self) -> &'static str {
         match self {
@@ -396,8 +400,8 @@ pub fn message(failure: &SshFailure, target: &HostTarget) -> Message {
         ),
         SshFailure::UnsupportedMaxFps => make(
             format!("gliff on {host} does not support --max-fps."),
-            "Set Max frame rate back to 60 fps in Connection settings, or update gliff-server \
-             on the Linux machine.",
+            "Set Max frame rate back to 60 fps in Connection settings (or remove --max-fps \
+             and max_fps in config.toml), or update gliff-server on the Linux machine.",
             Button::TryAgain,
             None,
         ),

@@ -146,7 +146,8 @@ impl MaxFps {
     }
 
     /// Resolves to a concrete ceiling in `5..=240` fps for a monitor at
-    /// `monitor_refresh_hz`. Unknown or non-finite rates fall back to 60.
+    /// `monitor_refresh_hz`. Unknown or non-finite rates fall back to 60, and
+    /// 59 Hz (Windows' integer truncation of 59.94 Hz displays) rounds to 60.
     pub fn resolve_hz(self, monitor_refresh_hz: f64) -> u32 {
         match self {
             Self::Fixed(fps) => fps,
@@ -154,10 +155,12 @@ impl MaxFps {
                 if !monitor_refresh_hz.is_finite() || monitor_refresh_hz < f64::from(Self::MIN) {
                     Self::DEFAULT_HZ
                 } else {
-                    monitor_refresh_hz
+                    let hz = monitor_refresh_hz
                         .round()
                         .clamp(f64::from(Self::MIN), f64::from(Self::MAX))
-                        as u32
+                        as u32;
+                    // Platform: EnumDisplaySettingsW truncates 59.94 Hz panels to 59.
+                    if hz == 59 { Self::DEFAULT_HZ } else { hz }
                 }
             }
         }

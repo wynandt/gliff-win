@@ -436,7 +436,9 @@ impl Locks {
 pub struct Running {
     pub screen: Screen,
     pub scale: Scale,
-    pub max_fps: MaxFps,
+    /// The `--max-fps` argument the live session sent (`None` for the server's
+    /// 60 fps default).
+    pub max_fps_arg: Option<u32>,
     pub share_clipboard: bool,
     pub sharp_colour: bool,
     pub gpu_decode: bool,
@@ -563,12 +565,13 @@ impl Connection {
         }
     }
 
-    /// What a session started now would run with.
-    pub fn running(&self) -> Running {
+    /// What a session started now on a monitor at `monitor_refresh_hz` would
+    /// run with.
+    pub fn running(&self, monitor_refresh_hz: f64) -> Running {
         Running {
             screen: self.screen,
             scale: self.effective_scale(),
-            max_fps: self.max_fps,
+            max_fps_arg: self.max_fps.server_arg(monitor_refresh_hz),
             share_clipboard: self.share_clipboard,
             sharp_colour: self.sharp_colour,
             gpu_decode: self.gpu_decode,
@@ -590,13 +593,14 @@ impl Connection {
     }
 
     /// Whether a session that started with `live` would run differently if it
-    /// started now. A choice a flag or the file has locked never counts: it
-    /// cannot change from the menu.
-    pub fn pending(&self, live: &Running) -> bool {
+    /// started now on a monitor at `monitor_refresh_hz`. A choice a flag or
+    /// the file has locked never counts: it cannot change from the menu.
+    pub fn pending(&self, live: &Running, monitor_refresh_hz: f64) -> bool {
         let screen = self.screen_lock.is_none() && self.screen != live.screen;
         let scale =
             self.screen == Screen::Own && live.screen == Screen::Own && self.scale != live.scale;
-        let max_fps = self.max_fps_lock.is_none() && self.max_fps != live.max_fps;
+        let max_fps = self.max_fps_lock.is_none()
+            && self.max_fps.server_arg(monitor_refresh_hz) != live.max_fps_arg;
         let share = self.share_lock.is_none() && self.share_clipboard != live.share_clipboard;
         let sharp = self.sharp_colour != live.sharp_colour;
         let gpu = self.gpu_decode != live.gpu_decode;
