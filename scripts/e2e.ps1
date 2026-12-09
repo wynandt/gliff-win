@@ -58,6 +58,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# Version 2 rejects an uninitialised variable. Two spellings of one name
+# still alias; scripts/lint-ps-vars rejects that.
 Set-StrictMode -Version 2
 # Script parameters live in script scope. Name the count once so nested
 # functions and $script:Frames are the same value.
@@ -799,7 +801,7 @@ function Clear-Run {
     # behind. Without the snapshot, nothing is removed.
     if ($script:MonCaptured) {
       $words += '--'
-      foreach ($name in (Get-List $script:MonBefore)) {
+      foreach ($name in (Get-List $script:BeforeNames)) {
         if ($name) { $words += [string]$name }
       }
     }
@@ -917,7 +919,7 @@ public static class E2eWindow {
   }
 
   $script:MonCaptured = $false
-  $script:MonBefore = @()
+  $script:BeforeNames = @()
   $script:RunId = [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssZ')
   $root = Join-Path $env:LOCALAPPDATA 'gliff-windows\e2e'
   $script:Run = Join-Path $root $script:RunId
@@ -928,8 +930,8 @@ public static class E2eWindow {
 
   $pidsBefore = Get-RemotePid
   $monBefore = Get-Monitor
-  $script:MonBefore = @()
-  foreach ($mon in (Get-List $monBefore)) { $script:MonBefore += [string]$mon.Name }
+  $script:BeforeNames = @()
+  foreach ($mon in (Get-List $monBefore)) { $script:BeforeNames += [string]$mon.Name }
   $script:MonCaptured = $true
   $script:Began = $true
   $ready = Invoke-Remote 'begin' $script:RunId $ServerPath
