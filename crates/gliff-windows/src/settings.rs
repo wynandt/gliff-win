@@ -101,6 +101,105 @@ impl<T: FromStr> FromStr for Binding<T> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GrabTimeout(u32);
 
+/// Maximum frame rate ceiling for `gliff-server` (`--max-fps`): a fixed
+/// ceiling in 5 to 240 fps, or `"monitor"` to follow the window's monitor
+/// refresh rate (clamped to 5 to 240, falling back to 60 when unknown).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MaxFps {
+    /// Follow the window's monitor refresh rate, clamped to `5..=240`.
+    Monitor,
+    /// A fixed ceiling in `5..=240` fps.
+    Fixed(u32),
+}
+
+/// A frame rate outside 5 to 240, or not `"monitor"` / a whole number.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{0:?} is not \"monitor\" or a frame rate from 5 to 240")]
+pub struct MaxFpsError(String);
+
+impl Default for MaxFps {
+    fn default() -> Self {
+        Self::Fixed(Self::DEFAULT_HZ)
+    }
+}
+
+impl MaxFps {
+    pub const MIN: u32 = 5;
+    pub const MAX: u32 = 240;
+    pub const DEFAULT_HZ: u32 = 60;
+
+    /// The Connection settings menu choices, in display order.
+    pub const MENU_CHOICES: [(Self, &'static str); 5] = [
+        (Self::Fixed(60), "60 fps"),
+        (Self::Fixed(120), "120 fps"),
+        (Self::Fixed(144), "144 fps"),
+        (Self::Fixed(240), "240 fps"),
+        (Self::Monitor, "Match monitor"),
+    ];
+
+    pub fn fixed(fps: u32) -> Result<Self, MaxFpsError> {
+        if (Self::MIN..=Self::MAX).contains(&fps) {
+            Ok(Self::Fixed(fps))
+        } else {
+            Err(MaxFpsError(fps.to_string()))
+        }
+    }
+
+    /// Resolves to a concrete ceiling in `5..=240` fps for a monitor at
+    /// `monitor_refresh_hz`. Unknown or non-finite rates fall back to 60, and
+    /// 59 Hz (Windows' integer truncation of 59.94 Hz displays) rounds to 60.
+    pub fn resolve_hz(self, monitor_refresh_hz: f64) -> u32 {
+        match self {
+            Self::Fixed(fps) => fps,
+            Self::Monitor => {
+                if !monitor_refresh_hz.is_finite() || monitor_refresh_hz < f64::from(Self::MIN) {
+                    Self::DEFAULT_HZ
+                } else {
+                    let hz = monitor_refresh_hz
+                        .round()
+                        .clamp(f64::from(Self::MIN), f64::from(Self::MAX))
+                        as u32;
+                    // Platform: EnumDisplaySettingsW truncates 59.94 Hz panels to 59.
+                    if hz == 59 { Self::DEFAULT_HZ } else { hz }
+                }
+            }
+        }
+    }
+
+    /// The `--max-fps` argument to pass to `gliff-server`, or `None` when the
+    /// resolved ceiling matches the server's built-in 60 fps default so servers
+    /// without `--max-fps` keep working.
+    pub fn server_arg(self, monitor_refresh_hz: f64) -> Option<u32> {
+        let hz = self.resolve_hz(monitor_refresh_hz);
+        (hz != Self::DEFAULT_HZ).then_some(hz)
+    }
+}
+
+impl fmt::Display for MaxFps {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Monitor => f.write_str("monitor"),
+            Self::Fixed(fps) => fps.fmt(f),
+        }
+    }
+}
+
+impl FromStr for MaxFps {
+    type Err = MaxFpsError;
+
+    fn from_str(text: &str) -> Result<Self, MaxFpsError> {
+        let trimmed = text.trim();
+        if trimmed.eq_ignore_ascii_case("monitor") {
+            return Ok(Self::Monitor);
+        }
+        trimmed
+            .parse::<u32>()
+            .ok()
+            .and_then(|fps| Self::fixed(fps).ok())
+            .ok_or_else(|| MaxFpsError(text.to_owned()))
+    }
+}
+
 /// A grab timeout outside 1 to 86400, or not a number.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{0:?} is not a number of seconds from 1 to 86400")]
@@ -269,6 +368,33 @@ impl Value for GrabTimeout {
     }
     fn to_json(&self) -> serde_json::Value {
         serde_json::Value::from(self.0)
+    }
+}
+
+impl Value for MaxFps {
+    fn from_toml(value: &toml::Value) -> Result<Self, String> {
+        match value {
+            toml::Value::String(text) if text.trim().eq_ignore_ascii_case("monitor") => {
+                Ok(Self::Monitor)
+            }
+            toml::Value::Integer(fps) => u32::try_from(*fps)
+                .map_err(|_| MaxFpsError(fps.to_string()))
+                .and_then(Self::fixed)
+                .map_err(|e| e.to_string()),
+            _ => Err("expected \"monitor\" or a whole number from 5 to 240".to_owned()),
+        }
+    }
+    fn to_toml(&self) -> Option<toml::Value> {
+        Some(match self {
+            Self::Monitor => toml::Value::String("monitor".to_owned()),
+            Self::Fixed(fps) => toml::Value::Integer(i64::from(*fps)),
+        })
+    }
+    fn to_json(&self) -> serde_json::Value {
+        match self {
+            Self::Monitor => serde_json::Value::String("monitor".to_owned()),
+            Self::Fixed(fps) => serde_json::Value::from(*fps),
+        }
     }
 }
 
@@ -541,6 +667,10 @@ settings! {
     Output {
         field: output, ty: Option<String>, default: None,
         class: Reconnect, key: "output", flag: "--output",
+    }
+    MaxFps {
+        field: max_fps, ty: MaxFps, default: MaxFps::default(),
+        class: Reconnect, key: "max_fps", flag: "--max-fps",
     }
     SuperL {
         field: super_l, ty: SuperL, default: SuperL::Chord,

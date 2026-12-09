@@ -33,6 +33,7 @@ fn every_failure() -> Vec<SshFailure> {
         SshFailure::ServerOld {
             found: ServerVersion::new(0, 3, 9),
         },
+        SshFailure::UnsupportedMaxFps,
         SshFailure::ProtocolMismatch,
         SshFailure::Other {
             last_line: "something odd".into(),
@@ -42,7 +43,9 @@ fn every_failure() -> Vec<SshFailure> {
 
 #[test]
 fn every_failure_has_two_plain_sentences_and_one_button() {
-    for failure in every_failure() {
+    let all = every_failure();
+    assert_eq!(all.len(), SshFailure::COUNT);
+    for failure in all {
         let m = message(&failure, &target());
         assert!(m.what.ends_with('.'), "{failure:?}: {m:?}");
         assert!(!m.to_do.is_empty(), "{failure:?}: {m:?}");
@@ -62,6 +65,7 @@ fn a_message_names_the_machine_but_not_the_user() {
         SshFailure::KeyRefused,
         SshFailure::TooManyKeys,
         SshFailure::ServerMissing,
+        SshFailure::UnsupportedMaxFps,
         SshFailure::ProtocolMismatch,
         SshFailure::Other {
             last_line: String::new(),
@@ -245,6 +249,28 @@ fn the_windows_shell_saying_ssh_is_not_a_command_is_a_missing_client() {
     assert_eq!(
         classify(text, None, Phase::Session),
         SshFailure::ClientMissing
+    );
+}
+
+#[test]
+fn clap_rejecting_max_fps_is_classified_as_unsupported_max_fps() {
+    let text = "error: unexpected argument '--max-fps' found\n\n\
+                Usage: gliff-server [OPTIONS]\n\n\
+                For more information, try '--help'.\n";
+    assert_eq!(
+        classify(text, Some(2), Phase::Session),
+        SshFailure::UnsupportedMaxFps
+    );
+    let m = message(&SshFailure::UnsupportedMaxFps, &target());
+    assert!(
+        m.what.contains("lab-pc") && m.what.contains("--max-fps"),
+        "{m:?}"
+    );
+    assert!(
+        m.to_do.contains("60 fps")
+            && m.to_do.contains("--max-fps")
+            && m.to_do.contains("config.toml"),
+        "{m:?}"
     );
 }
 

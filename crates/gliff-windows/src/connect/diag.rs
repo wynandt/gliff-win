@@ -51,6 +51,8 @@ pub enum SshFailure {
     ServerMissing,
     /// `gliff-server --version` is older than [`MIN_SERVER`].
     ServerOld { found: ServerVersion },
+    /// The server rejected `--max-fps` because it predates that flag.
+    UnsupportedMaxFps,
     /// The server's reply speaks another protocol version.
     ProtocolMismatch,
     /// Anything else: the last line ssh printed, kept for the message.
@@ -120,6 +122,9 @@ pub fn classify(stderr: &str, exit: Option<i32>, phase: Phase) -> SshFailure {
     }
     if phase == Phase::Session && exit == Some(127) && lowered.iter().all(|l| l.trim().is_empty()) {
         return SshFailure::ServerMissing;
+    }
+    if phase == Phase::Session && has("unexpected argument") && has("--max-fps") {
+        return SshFailure::UnsupportedMaxFps;
     }
     SshFailure::Other {
         last_line: last_line(stderr),
@@ -200,6 +205,10 @@ pub(crate) fn hide_paths(line: &str) -> String {
 }
 
 impl SshFailure {
+    /// Number of distinct [`SshFailure`] variants, kept in lockstep with
+    /// [`Self::name`] and `gwin-verify panel-shot`.
+    pub const COUNT: usize = 14;
+
     /// A short stable name for the log and the stats file.
     pub fn name(&self) -> &'static str {
         match self {
@@ -214,6 +223,7 @@ impl SshFailure {
             Self::TooManyKeys => "too_many_keys",
             Self::ServerMissing => "server_missing",
             Self::ServerOld { .. } => "server_old",
+            Self::UnsupportedMaxFps => "unsupported_max_fps",
             Self::ProtocolMismatch => "protocol_mismatch",
             Self::Other { .. } => "other",
         }
@@ -386,6 +396,13 @@ pub fn message(failure: &SshFailure, target: &HostTarget) -> Message {
             format!("gliff on {host} is version {found}; this client needs {MIN_SERVER} or newer."),
             "Update it on the Linux machine.",
             Button::CheckAgain,
+            None,
+        ),
+        SshFailure::UnsupportedMaxFps => make(
+            format!("gliff on {host} does not support --max-fps."),
+            "Set Max frame rate back to 60 fps in Connection settings (or remove --max-fps \
+             and max_fps in config.toml), or update gliff-server on the Linux machine.",
+            Button::TryAgain,
             None,
         ),
         SshFailure::ProtocolMismatch => make(

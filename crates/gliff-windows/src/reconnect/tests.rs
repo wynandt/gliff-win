@@ -204,6 +204,7 @@ fn what_the_person_has_to_fix_is_not_retried() {
         End::Ssh(SshFailure::TooManyKeys),
         End::Ssh(SshFailure::ServerMissing),
         End::Ssh(SshFailure::ServerOld { found: old }),
+        End::Ssh(SshFailure::UnsupportedMaxFps),
         End::Ssh(SshFailure::ProtocolMismatch),
     ] {
         assert!(!retryable(&end), "{end:?}");

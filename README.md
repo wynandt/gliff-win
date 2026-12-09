@@ -190,11 +190,12 @@ Each tab shows the machine's full name and a dot:
   Connection settings and Forget. Forget removes the tab. Copy address puts
   `user@host` on the Windows clipboard. Connection settings is a submenu for
   that machine only: how it is shown (mirror or own screen), its Own screen
-  scale (Auto, 125%, 160% or 200%, greyed out while mirroring), whether it
-  shares the clipboard, Sharp colour, GPU decode, and whether Win+L goes to
-  it. A row that a flag or `config.toml` has decided for every machine
-  is greyed, with a line under it that says which, such as "Locked: this window was
-  started with --output, which applies to every machine." See [Options](#options).
+  scale (Auto, 125%, 160% or 200%, greyed out while mirroring), its Max frame
+  rate (60, 120, 144, 240 fps, or Match monitor), whether it shares the
+  clipboard, Sharp colour, GPU decode, and whether Win+L goes to it. A row that
+  a flag or `config.toml` has decided for every machine is greyed, with a line
+  under it that says which, such as "Locked: this window was started with
+  --output, which applies to every machine." See [Options](#options).
 - **Middle-click a tab** to stop it if it has a session or is starting one,
   and to forget it if it has none (stopped or failed). The dot does the same when you click it.
 - **Too many tabs** for the width? A chevron opens a menu of them.
@@ -353,6 +354,7 @@ rules are in [docs/clipboard.md](docs/clipboard.md).
 | `--server-path <PATH>` | The `gliff-server` to run: an absolute path, or a command name on the remote `PATH`. One word only: letters, digits and `/ . _ + -`. It cannot carry flags. Default `gliff-server`. |
 | `--headless` | A private remote screen sized to the window, instead of mirroring the focused one. Every machine; it beats the tab menu's *Show as*. |
 | `--output <NAME>` | Mirror this remote output (for example `DP-1`) instead of the focused one. Cannot be combined with `--headless`. |
+| `--max-fps <FPS>` | Maximum frame rate ceiling for `gliff-server` (`5` to `240`, or `monitor` to match the window's Windows monitor refresh rate; default `60`). Values other than `60` pass `--max-fps` to `gliff-server` (requires server support). Every machine; beats the tab menu's *Max frame rate*. |
 | `--ssh <SSH>` | The ssh client to run. Default `%SystemRoot%\System32\OpenSSH\ssh.exe`, or `ssh.exe` when that file does not exist. |
 | `--adapter <monitor\|high-performance\|minimum-power>` | Which GPU presents (and decodes when zero-copy GPU decode is active). Default `monitor`, the GPU that drives the window's monitor. Listing a GPU's outputs ends only when there are no more; any other failure stops Direct3D setup instead of choosing another GPU. |
 | `--stats-out <FILE>` | Write session and present statistics as JSON about once a second and at exit. |
@@ -381,18 +383,20 @@ The keys, the defaults and the chord rules are in
 **Connection choices for one machine.** Right-click a tab and open
 *Connection settings* to choose, for that machine only, *Show as* (mirror the
 remote screen, or its own screen), *Scale* (`Auto`, `125%`, `160%` or `200%`
-for Own screen; greyed out in Mirror mode), *Share clipboard*, *Sharp colour*
-(full-resolution colour, off by default), *GPU decode* (on by default) and *Send Win+L to
-this machine* (off by default; it applies at once). The choice is saved in
-`config.toml` at once. The screen, the colour and the decoder apply the next
-time the tab connects. *Scale* on a live Own screen tab applies at once: the
-client sends a Resize on the running session, so there is no reconnect and
-the remote output and its windows stay. A hidden tab takes the new scale when
-it is shown next. A tab with no session keeps the choice for the next connect.
-*Reconnect now to apply* is not offered for a Scale-only change. It is still
-offered when Show as, Sharp colour or GPU decode differs from the live
-session, and it reconnects that tab in one click. A flag (`--headless`,
-`--output`, `--no-clipboard`, `--super-l`) applies to every machine and beats the menu: the
+for Own screen; greyed out in Mirror mode), *Max frame rate* (`60 fps`,
+`120 fps`, `144 fps`, `240 fps`, or `Match monitor`), *Share clipboard*, *Sharp
+colour* (full-resolution colour, off by default), *GPU decode* (on by default)
+and *Send Win+L to this machine* (off by default; it applies at once). The
+choice is saved in `config.toml` at once. The screen, the max frame rate, the
+colour and the decoder apply the next time the tab connects. *Scale* on a live
+Own screen tab applies at once: the client sends a Resize on the running
+session, so there is no reconnect and the remote output and its windows stay. A
+hidden tab takes the new scale when it is shown next. A tab with no session
+keeps the choice for the next connect. *Reconnect now to apply* is not offered
+for a Scale-only change. It is still offered when Show as, Max frame rate,
+Sharp colour or GPU decode differs from the live session, and it reconnects
+that tab in one click. A flag (`--headless`, `--output`, `--max-fps`,
+`--no-clipboard`, `--super-l`) applies to every machine and beats the menu: the
 menu then shows the choice greyed, with the reason. There is no settings window
 yet. See [docs/settings.md](docs/settings.md#connection-choices-for-one-machine).
 
@@ -446,15 +450,16 @@ means no document in this repository plans it.
 4. **System tray and start with Windows.** Not in the Linux client 0.5.0
    either. Here the tray is designed, not built. Planned for a
    later release.
-5. **A settings window.** The six connection choices for one machine, "Show
+5. **A settings window.** The seven connection choices for one machine, "Show
    as" (mirror or own screen), "Scale" (Auto, 125%, 160% or 200% for Own
-   screen), "Share clipboard", "Sharp colour", "GPU decode" and "Send Win+L
-   to this machine", are in a tab's right-click menu under *Connection
-   settings*. Share clipboard and Send Win+L apply at once. Scale on a live
-   Own screen tab applies at once with a Resize on the running session (a
-   hidden tab takes it when next shown; *Reconnect now to apply* is not
-   offered for a Scale-only change). Show as, Sharp colour and GPU decode
-   apply the next time the tab connects.
+   screen), "Max frame rate" (60, 120, 144, 240 fps, or Match monitor), "Share
+   clipboard", "Sharp colour", "GPU decode" and "Send Win+L to this machine",
+   are in a tab's right-click menu under *Connection settings*. Share clipboard
+   and Send Win+L apply at once. Scale on a live Own screen tab applies at once
+   with a Resize on the running session (a hidden tab takes it when next shown;
+   *Reconnect now to apply* is not offered for a Scale-only change). Show as,
+   Max frame rate, Sharp colour and GPU decode apply the next time the tab
+   connects.
    Everything else is flags and `config.toml`; there is no window that edits
    them. The Linux client 0.5.0 has no settings window either, but its open
    pull request [omacom/gliff#98](https://github.com/omacom/gliff/pull/98) adds
@@ -551,7 +556,7 @@ What is proven, and where. Numbers are from this repository's records.
 - **Pictures of the UI:** `gwin-verify strip-shot` draws the tab strip's scenes
   at 100, 125, 150 and 200%, 104 pictures, and judges each (no overlap, dot size, the
   Failed dot's red, names whole). `gwin-verify panel-shot` draws the failure
-  panel for each of the thirteen failures at the same four scales, 52 pictures,
+  panel for each of the fourteen failures at the same four scales, 56 pictures,
   and judges them. Neither opens a window or touches input. See
   docs/gwin-verify.md.
 - **Hardware gates** on a real Windows 11 machine against a real

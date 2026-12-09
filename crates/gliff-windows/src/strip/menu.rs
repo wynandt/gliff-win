@@ -8,6 +8,7 @@ use crate::history::HostTarget;
 use crate::machine_choices::Connection;
 use crate::machine_choices::Running;
 use crate::machine_choices::Scale;
+use crate::settings::MaxFps;
 use crate::tabs::Status;
 use crate::tabs::TabId;
 use crate::tabs::Tabs;
@@ -35,6 +36,9 @@ pub enum Command {
     /// uses it the next time it is shown. A tab with no session uses it at
     /// the next connect.
     Scale(Scale),
+    /// Choose the maximum frame rate ceiling (`--max-fps`). Saved at once;
+    /// applies at the next connect.
+    MaxFps(MaxFps),
     /// Choose whether the machine's clipboard is shared. The value is the
     /// new choice.
     ShareClipboard(bool),
@@ -111,9 +115,11 @@ pub fn tab_menu(
     connection: &Connection,
     live: Option<&Running>,
     win_l_unusable: Option<&str>,
+    monitor_refresh_hz: f64,
 ) -> Vec<Entry> {
     let pending = live.is_some_and(|live| {
-        matches!(status, Status::Connecting | Status::Streaming) && connection.pending(live)
+        matches!(status, Status::Connecting | Status::Streaming)
+            && connection.pending(live, monitor_refresh_hz)
     });
     let mut entries = match status {
         Status::Stopped => vec![item(Command::Connect, "Connect")],
@@ -142,13 +148,13 @@ pub fn tab_menu(
 }
 
 /// The rows of a tab's Connection settings submenu: how the machine is
-/// shown, its Own screen scale, whether its clipboard is shared, whether it
-/// asks for sharp colour and the GPU decoder, and whether Win+L goes to it. A
-/// choice a flag has made for every machine is greyed, with the reason under
-/// it; Scale is greyed out in Mirror mode; a Win+L route this window cannot
-/// use (`win_l_unusable`) is said under its row. The last row is the Reconnect
-/// command when a change `pending` waits for the next connect, and a line that
-/// says when it applies otherwise.
+/// shown, its Own screen scale, its maximum frame rate, whether its clipboard
+/// is shared, whether it asks for sharp colour and the GPU decoder, and
+/// whether Win+L goes to it. A choice a flag has made for every machine is
+/// greyed, with the reason under it; Scale is greyed out in Mirror mode; a
+/// Win+L route this window cannot use (`win_l_unusable`) is said under its
+/// row. The last row is the Reconnect command when a change `pending` waits
+/// for the next connect, and a line that says when it applies otherwise.
 fn connection_rows(
     connection: &Connection,
     pending: bool,
@@ -180,6 +186,27 @@ fn connection_rows(
             selected: connection.scale == scale,
             enabled: connection.screen == Screen::Own,
         });
+    }
+    rows.push(Entry::Separator);
+    rows.push(Entry::Note("Max frame rate".to_owned()));
+    for (max_fps, label) in MaxFps::MENU_CHOICES {
+        rows.push(Entry::Choice {
+            command: Command::MaxFps(max_fps),
+            label,
+            mark: Mark::Radio,
+            selected: connection.max_fps == max_fps,
+            enabled: connection.max_fps_lock.is_none(),
+        });
+    }
+    if let MaxFps::Fixed(hz) = connection.max_fps
+        && !MaxFps::MENU_CHOICES
+            .iter()
+            .any(|(choice, _)| *choice == connection.max_fps)
+    {
+        rows.push(Entry::Note(format!("Current setting: {hz} fps")));
+    }
+    if let Some(reason) = &connection.max_fps_lock {
+        rows.push(Entry::Note(reason.clone()));
     }
     rows.push(Entry::Separator);
     rows.push(Entry::Choice {
@@ -245,9 +272,9 @@ pub fn dot_command(status: &Status) -> Command {
 }
 
 /// Runs a command on the tabs; the effects are for the caller to carry out.
-/// `CopyAddress`, `ShowAs`, `Scale`, `ShareClipboard`, `SharpColour`,
-/// `GpuDecode` and `SendWinL` have none: the caller saves the choice, and
-/// for Scale sends it on a live Own screen session.
+/// `CopyAddress`, `ShowAs`, `Scale`, `MaxFps`, `ShareClipboard`,
+/// `SharpColour`, `GpuDecode` and `SendWinL` have none: the caller saves the
+/// choice, and for Scale sends it on a live Own screen session.
 pub fn run(command: Command, id: TabId, tabs: &mut Tabs) -> Vec<crate::tabs::Effect> {
     match command {
         Command::Connect | Command::Reconnect => tabs.reconnect(id),
@@ -256,6 +283,7 @@ pub fn run(command: Command, id: TabId, tabs: &mut Tabs) -> Vec<crate::tabs::Eff
         Command::CopyAddress
         | Command::ShowAs(_)
         | Command::Scale(_)
+        | Command::MaxFps(_)
         | Command::ShareClipboard(_)
         | Command::SharpColour(_)
         | Command::GpuDecode(_)

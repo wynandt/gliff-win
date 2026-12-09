@@ -186,6 +186,7 @@ fn the_report_shows_each_machines_saved_choice_and_where_it_came_from() {
         serde_json::json!({
             "screen": {"value": "own", "source": "machine", "locked": false},
             "scale": {"value": "auto", "source": "default", "locked": false},
+            "max_fps": {"value": 60, "source": "default", "locked": false},
             "share_clipboard": {"value": false, "source": "machine", "locked": false},
             "sharp_colour": {"value": true, "source": "machine", "locked": false},
             "gpu_decode": {"value": true, "source": "machine", "locked": false},
@@ -197,6 +198,7 @@ fn the_report_shows_each_machines_saved_choice_and_where_it_came_from() {
         serde_json::json!({
             "screen": {"value": "mirror", "source": "default", "locked": false},
             "scale": {"value": "auto", "source": "default", "locked": false},
+            "max_fps": {"value": 60, "source": "default", "locked": false},
             "share_clipboard": {"value": true, "source": "default", "locked": false},
             "sharp_colour": {"value": false, "source": "default", "locked": false},
             "gpu_decode": {"value": true, "source": "default", "locked": false},
@@ -213,13 +215,24 @@ fn a_flag_shows_as_the_source_and_locks_the_machines_choice_in_the_report() {
     fs::write(dir.path().join("config.toml"), TWO_MACHINES).expect("write");
     let report = load(&args(
         &dir,
-        &["--print-settings", "--no-clipboard", "--output", "DP-2"],
+        &[
+            "--print-settings",
+            "--no-clipboard",
+            "--output",
+            "DP-2",
+            "--max-fps",
+            "monitor",
+        ],
     ))
     .report();
     let a = &report["connection"]["me@a"];
     assert_eq!(
         a["screen"],
         serde_json::json!({"value": "mirror", "source": "flag", "locked": true})
+    );
+    assert_eq!(
+        a["max_fps"],
+        serde_json::json!({"value": "monitor", "source": "flag", "locked": true})
     );
     assert_eq!(
         a["share_clipboard"],

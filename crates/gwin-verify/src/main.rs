@@ -727,6 +727,7 @@ fn run(check: Check, report: &mut Report) -> anyhow::Result<()> {
                 target,
                 server_path,
                 mode,
+                max_fps: None,
                 log_dir,
                 log_tag: None,
             };
@@ -818,6 +819,7 @@ fn run(check: Check, report: &mut Report) -> anyhow::Result<()> {
                     target: host,
                     server_path,
                     mode: DesktopMode::Headless,
+                    max_fps: None,
                     log_dir: std::path::absolute(&log_dir)?,
                     log_tag: None,
                 },

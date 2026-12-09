@@ -55,6 +55,7 @@ const FILE_AND_FLAG: &[(&str, &str, &str)] = &[
     ("ssh", "\"C:/ssh/ssh.exe\"", "\"D:/ssh.exe\""),
     ("screen", "\"own\"", "\"mirror\""),
     ("output", "\"DP-1\"", "\"HDMI-1\""),
+    ("max_fps", "120", "\"monitor\""),
     ("super_l", "\"registry\"", "\"off\""),
     ("log_dir", "\"C:/logs\"", "\"D:/logs\""),
     ("adapter", "\"minimum-power\"", "\"high-performance\""),
@@ -393,6 +394,7 @@ fn server_words(settings: &Settings) -> Vec<String> {
         target: "user@host".parse().expect("a target"),
         server_path: "gliff-server".to_owned(),
         mode: settings.desktop_mode(),
+        max_fps: settings.max_fps.server_arg(60.0),
         log_dir: PathBuf::from("logs"),
         log_tag: None,
     };

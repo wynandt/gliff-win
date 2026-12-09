@@ -110,6 +110,7 @@ fn session(dir: &Path, hypr: &Path) -> SessionHandle {
             target: "user@host".parse().expect("a target"),
             server_path: SERVER.to_owned(),
             mode: DesktopMode::Headless,
+            max_fps: None,
             log_dir: dir.to_path_buf(),
             log_tag: None,
         },

@@ -13,6 +13,7 @@ use crate::cli::DesktopMode;
 use crate::cli::Screen;
 use crate::history::HostTarget;
 use crate::settings::Layer;
+use crate::settings::MaxFps;
 use crate::settings::Resolved;
 use crate::settings::resolve;
 
@@ -355,6 +356,7 @@ fn started(screen: Screen, share_clipboard: bool) -> Running {
     Running {
         screen,
         scale: Scale::Auto,
+        max_fps_arg: None,
         share_clipboard,
         sharp_colour: false,
         gpu_decode: true,
@@ -364,51 +366,51 @@ fn started(screen: Screen, share_clipboard: bool) -> Running {
 #[test]
 fn nothing_is_pending_when_the_session_started_with_what_is_chosen() {
     let (c, _) = connection(&[], "", Choice::default());
-    assert!(!c.pending(&started(Screen::Mirror, true)));
+    assert!(!c.pending(&started(Screen::Mirror, true), 60.0));
     let (c, _) = connection(&[], "", own());
-    assert!(!c.pending(&started(Screen::Own, true)));
+    assert!(!c.pending(&started(Screen::Own, true), 60.0));
     let send = Choice {
         send_win_l: Some(true),
         ..Choice::default()
     };
     let (c, _) = connection(&[], "", send);
-    assert!(!c.pending(&started(Screen::Mirror, true)));
+    assert!(!c.pending(&started(Screen::Mirror, true), 60.0));
 }
 
 #[test]
 fn a_changed_screen_choice_is_pending() {
     let (c, _) = connection(&[], "", own());
-    assert!(c.pending(&started(Screen::Mirror, true)));
+    assert!(c.pending(&started(Screen::Mirror, true), 60.0));
     let (c, _) = connection(&[], "", mirror());
-    assert!(c.pending(&started(Screen::Own, true)));
+    assert!(c.pending(&started(Screen::Own, true), 60.0));
 }
 
 #[test]
 fn a_changed_clipboard_choice_is_pending() {
     let (c, _) = connection(&[], "", sharing(false));
-    assert!(c.pending(&started(Screen::Mirror, true)));
+    assert!(c.pending(&started(Screen::Mirror, true), 60.0));
     let (c, _) = connection(&[], "", sharing(true));
-    assert!(c.pending(&started(Screen::Mirror, false)));
+    assert!(c.pending(&started(Screen::Mirror, false), 60.0));
 }
 
 #[test]
 fn a_choice_that_matches_the_default_is_not_pending() {
     let (c, _) = connection(&[], "", mirror());
-    assert!(!c.pending(&started(Screen::Mirror, true)));
+    assert!(!c.pending(&started(Screen::Mirror, true), 60.0));
     let (c, _) = connection(&[], "", sharing(true));
-    assert!(!c.pending(&started(Screen::Mirror, true)));
+    assert!(!c.pending(&started(Screen::Mirror, true), 60.0));
 }
 
 #[test]
 fn a_locked_row_never_counts_as_pending() {
     let (c, _) = connection(&["--headless"], "", mirror());
     assert!(c.screen_lock.is_some());
-    assert!(!c.pending(&started(Screen::Mirror, true)));
+    assert!(!c.pending(&started(Screen::Mirror, true), 60.0));
     let (c, _) = connection(&["--no-clipboard"], "", sharing(true));
     assert!(c.share_lock.is_some());
-    assert!(!c.pending(&started(Screen::Mirror, true)));
+    assert!(!c.pending(&started(Screen::Mirror, true), 60.0));
     let (c, _) = connection(&["--headless"], "", sharing(false));
-    assert!(c.pending(&started(Screen::Own, true)));
+    assert!(c.pending(&started(Screen::Own, true), 60.0));
 }
 
 #[test]
@@ -501,8 +503,8 @@ fn scale_defaults_to_auto_applies_to_own_screen_and_is_ignored_in_mirror() {
         (Scale::Percent200, Origin::Machine)
     );
     assert_eq!(c.effective_scale(), Scale::Auto);
-    assert_eq!(c.running().scale, Scale::Auto);
-    assert!(!c.pending(&started(Screen::Mirror, true)));
+    assert_eq!(c.running(60.0).scale, Scale::Auto);
+    assert!(!c.pending(&started(Screen::Mirror, true), 60.0));
 
     let own_with_scale = Choice {
         screen: Some(Screen::Own),
@@ -511,9 +513,9 @@ fn scale_defaults_to_auto_applies_to_own_screen_and_is_ignored_in_mirror() {
     };
     let (c, _) = connection(&[], "", own_with_scale);
     assert_eq!(c.effective_scale(), Scale::Percent160);
-    assert_eq!(c.running().scale, Scale::Percent160);
-    assert!(c.pending(&started(Screen::Own, true)));
-    assert!(!c.pending(&c.running()));
+    assert_eq!(c.running(60.0).scale, Scale::Percent160);
+    assert!(c.pending(&started(Screen::Own, true), 60.0));
+    assert!(!c.pending(&c.running(60.0), 60.0));
 }
 
 #[test]
@@ -526,4 +528,99 @@ fn scale_factors_match_auto_and_fixed_percentages() {
         assert_eq!(Scale::Percent160.factor(dpi), 1.6, "dpi {dpi}");
         assert_eq!(Scale::Percent200.factor(dpi), 2.0, "dpi {dpi}");
     }
+}
+
+#[test]
+fn max_fps_round_trips_locks_and_marks_pending() {
+    let (c, _) = connection(&[], "", Choice::default());
+    assert_eq!(
+        (c.max_fps, c.max_fps_origin, &c.max_fps_lock),
+        (MaxFps::Fixed(60), Origin::Default, &None)
+    );
+
+    let (c, _) = connection(&[], "max_fps = 120", Choice::default());
+    assert_eq!(
+        (c.max_fps, c.max_fps_origin),
+        (MaxFps::Fixed(120), Origin::File)
+    );
+
+    let chosen = Choice {
+        max_fps: Some(MaxFps::Monitor),
+        ..Choice::default()
+    };
+    let (c, _) = connection(&[], "max_fps = 120", chosen);
+    assert_eq!(
+        (c.max_fps, c.max_fps_origin),
+        (MaxFps::Monitor, Origin::Machine)
+    );
+    assert!(
+        !c.pending(&started(Screen::Mirror, true), 60.0),
+        "switching 60 -> Match monitor on a 60 Hz display changes nothing"
+    );
+    assert!(
+        c.pending(&started(Screen::Mirror, true), 144.0),
+        "Match monitor on a 144 Hz display differs from a live 60 fps session"
+    );
+    let live_at_60 = c.running(60.0);
+    assert!(
+        c.pending(&live_at_60, 144.0),
+        "moving a Match monitor window from 60 Hz to 144 Hz offers reconnect"
+    );
+    assert!(!c.pending(&c.running(144.0), 144.0));
+
+    let (c, _) = connection(&["--max-fps", "240"], "max_fps = 120", chosen);
+    assert_eq!(
+        (c.max_fps, c.max_fps_origin),
+        (MaxFps::Fixed(240), Origin::Flag)
+    );
+    let why = c.max_fps_lock.clone().expect("locked");
+    assert!(why.contains("--max-fps"), "{why}");
+    assert!(!c.pending(&started(Screen::Mirror, true), 60.0));
+
+    let mut choices = Choices::default();
+    choices.set_max_fps(&host("me@a"), MaxFps::Fixed(144));
+    choices.set_max_fps(&host("me@b"), MaxFps::Monitor);
+    let table = choices.to_table();
+    let mut notes = Vec::new();
+    let back = Choices::from_table(&table, &mut notes);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(back.of(&host("me@a")).max_fps, Some(MaxFps::Fixed(144)));
+    assert_eq!(back.of(&host("me@b")).max_fps, Some(MaxFps::Monitor));
+}
+
+#[test]
+fn max_fps_invalid_override_is_noted_and_kept_until_overwritten() {
+    let table: toml::Table = "[\"me@one\"]\nmax_fps = 999\n".parse().expect("TOML");
+    let mut notes = Vec::new();
+    let mut choices = Choices::from_table(&table, &mut notes);
+    assert_eq!(notes.len(), 1);
+    assert_eq!(choices.of(&host("me@one")).max_fps, None);
+    assert_eq!(
+        choices.to_table()["me@one"]["max_fps"],
+        toml::Value::Integer(999)
+    );
+
+    choices.set_max_fps(&host("me@one"), MaxFps::Fixed(120));
+    assert_eq!(
+        choices.to_table()["me@one"]["max_fps"],
+        toml::Value::Integer(120)
+    );
+}
+
+#[test]
+fn max_fps_resolves_monitor_refresh_and_omits_default_60_on_ssh() {
+    assert_eq!(MaxFps::Fixed(60).server_arg(144.0), None);
+    assert_eq!(MaxFps::Fixed(59).server_arg(60.0), Some(59));
+    assert_eq!(MaxFps::Fixed(120).server_arg(60.0), Some(120));
+    assert_eq!(MaxFps::Fixed(30).server_arg(60.0), Some(30));
+
+    assert_eq!(MaxFps::Monitor.resolve_hz(59.0), 60);
+    assert_eq!(MaxFps::Monitor.server_arg(59.0), None);
+    assert_eq!(MaxFps::Monitor.resolve_hz(60.0), 60);
+    assert_eq!(MaxFps::Monitor.server_arg(60.0), None);
+    assert_eq!(MaxFps::Monitor.server_arg(144.0), Some(144));
+    assert_eq!(MaxFps::Monitor.server_arg(360.0), Some(240));
+    assert_eq!(MaxFps::Monitor.server_arg(0.0), None);
+    assert_eq!(MaxFps::Monitor.server_arg(1.0), None);
+    assert_eq!(MaxFps::Monitor.server_arg(f64::NAN), None);
 }

@@ -338,11 +338,13 @@ fn starter(
 ) -> Starter<SessionHandle> {
     Box::new(move |launch: SessionLaunch| {
         let connection = rules.connection(&launch.target);
+        let monitor_refresh_hz = window::monitor_info(hwnd).refresh_hz;
         let spec = SshSpec {
             ssh: settings.ssh.clone(),
             target: launch.target.clone(),
             server_path: settings.server_path.clone(),
             mode: rules.desktop_mode(&launch.target),
+            max_fps: connection.max_fps.server_arg(monitor_refresh_hz),
             log_dir: log_dir.clone(),
             log_tag: Some(launch.session.get()),
         };
@@ -373,7 +375,7 @@ fn starter(
             Launched {
                 initial,
                 waker,
-                running: connection.running(),
+                running: connection.running(monitor_refresh_hz),
             },
         );
         Ok(handle)

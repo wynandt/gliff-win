@@ -138,6 +138,7 @@ pub fn retryable(end: &End) -> bool {
             | SshFailure::TooManyKeys
             | SshFailure::ServerMissing
             | SshFailure::ServerOld { .. }
+            | SshFailure::UnsupportedMaxFps
             | SshFailure::ProtocolMismatch => false,
         },
     }

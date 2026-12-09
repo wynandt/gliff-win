@@ -59,5 +59,12 @@ fn files_are_named_by_failure_and_scale() {
 
 #[test]
 fn there_is_a_case_for_every_failure() {
-    assert_eq!(cases().len(), 13);
+    use std::collections::HashSet;
+
+    use gliff_windows::connect::SshFailure;
+
+    let all = cases();
+    let names: HashSet<&str> = all.iter().map(|c| c.failure.name()).collect();
+    assert_eq!(names.len(), all.len(), "each failure appears once");
+    assert_eq!(all.len(), SshFailure::COUNT);
 }

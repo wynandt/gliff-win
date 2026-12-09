@@ -59,6 +59,7 @@ fn session(name: &str) -> (SessionHandle, PathBuf) {
             target: "verify@loopback".parse().expect("a target"),
             server_path: "gliff-server".to_owned(),
             mode: DesktopMode::Headless,
+            max_fps: None,
             log_dir: dir,
             log_tag: None,
         },

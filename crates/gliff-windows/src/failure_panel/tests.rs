@@ -42,6 +42,7 @@ fn every_failure() -> Vec<SshFailure> {
         SshFailure::ServerOld {
             found: ServerVersion::new(0, 4, 0),
         },
+        SshFailure::UnsupportedMaxFps,
         SshFailure::ProtocolMismatch,
         SshFailure::Other {
             last_line: "Connection closed by remote host.".to_owned(),
