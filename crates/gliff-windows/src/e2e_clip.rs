@@ -262,12 +262,15 @@ impl Loop {
                 mime_types,
                 files,
             } => {
-                if serial == 0 || (mime_types.is_empty() && files.is_empty()) {
+                if serial == 0 {
                     return;
                 }
                 let _ = self
                     .input
                     .send(EngineIn::Command(Command::SawServerOffer(serial)));
+                if mime_types.is_empty() && files.is_empty() {
+                    return;
+                }
                 self.take_remote(serial, &mime_types, &files, events);
             }
             HostEventKind::Transfer => {}
