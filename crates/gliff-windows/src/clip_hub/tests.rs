@@ -539,3 +539,64 @@ fn closed_session_pending_seen_does_not_misroute_same_serial_for_next_session() 
     }
     assert_eq!(seen, ["saw-server"]);
 }
+
+#[test]
+fn e2e_clip_empty_remote_offer_drains_pending_seen_for_next_session() {
+    let dir =
+        std::env::temp_dir().join(format!("gliff-windows-clip-hub-e2e-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (hub, input) = ClipHub::new().expect("router thread");
+    let (bridge, host) = crate::e2e_clip::E2eClip::start(dir.clone(), input).expect("e2e clip");
+    hub.attach_windows(host);
+
+    let (tx1, mut rx1) = mpsc::unbounded_channel();
+    let (tx2, mut rx2) = mpsc::unbounded_channel();
+    let h1 = hub.register(SessionId::from_raw(1), tx1);
+    let h2 = hub.register(SessionId::from_raw(2), tx2);
+
+    hub.show(Some(SessionId::from_raw(1)));
+    h1.event(HostEvent::RemoteOffer {
+        serial: 1,
+        mime_types: vec!["text/plain".to_owned()],
+        files: Vec::new(),
+    });
+
+    let wait_saw = |rx: &mut mpsc::UnboundedReceiver<EngineIn>, want: u32| -> bool {
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while std::time::Instant::now() < deadline {
+            while let Ok(msg) = rx.try_recv() {
+                if matches!(msg, EngineIn::Command(Command::SawServerOffer(s)) if s == want) {
+                    return true;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    };
+
+    assert!(wait_saw(&mut rx1, 1), "session 1 got initial offer ack");
+    h1.event(HostEvent::RemoteOffer {
+        serial: 2,
+        mime_types: Vec::new(),
+        files: Vec::new(),
+    });
+    let saw_clear = wait_saw(&mut rx1, 2);
+
+    hub.session_gone(SessionId::from_raw(1));
+    hub.show(Some(SessionId::from_raw(2)));
+    h2.event(HostEvent::RemoteOffer {
+        serial: 2,
+        mime_types: vec!["text/plain".to_owned()],
+        files: Vec::new(),
+    });
+    let saw2 = wait_saw(&mut rx2, 2);
+
+    bridge.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert_eq!(
+        (saw_clear, saw2),
+        (true, true),
+        "empty remote offer must ack SawServerOffer(2) for session 1 and not leak pending_seen into session 2"
+    );
+}
