@@ -10,13 +10,17 @@ use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::io::Read as _;
-use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicU32;
-use std::sync::atomic::Ordering;
-use std::time::Duration;
 
+use crate::atomic_write::is_transient;
+use crate::atomic_write::is_transient_on;
+#[cfg(test)]
+use crate::atomic_write::rename_with_retry;
+#[cfg(test)]
+use crate::atomic_write::temporary_name;
+use crate::atomic_write::with_suffix;
+use crate::atomic_write::write_atomic_synced_checked;
 use crate::history::HostTarget;
 use crate::machine_choices::ChoiceBook;
 use crate::machine_choices::Choices;
@@ -163,27 +167,6 @@ impl FileError {
     pub fn is_transient(&self) -> bool {
         self.transient
     }
-}
-
-/// Whether `error` is the kind that goes away by itself.
-fn is_transient(error: &io::Error) -> bool {
-    is_transient_on(cfg!(windows), error)
-}
-
-/// [`is_transient`], with whether this is Windows given, so that a test on
-/// any system can use the Windows codes.
-fn is_transient_on(windows: bool, error: &io::Error) -> bool {
-    // Platform: Windows reports a file another program holds open, deleted or
-    // mapped as error 32, 33, 303 or 1224.
-    let lock = windows && matches!(error.raw_os_error(), Some(32 | 33 | 303 | 1224));
-    lock || matches!(
-        error.kind(),
-        io::ErrorKind::PermissionDenied
-            | io::ErrorKind::WouldBlock
-            | io::ErrorKind::Interrupted
-            | io::ErrorKind::TimedOut
-            | io::ErrorKind::ResourceBusy
-    )
 }
 
 /// What reading a TOML file gave.
@@ -484,50 +467,6 @@ fn same_content(a: &Path, b: &Path) -> bool {
     compare().unwrap_or(false)
 }
 
-/// `<path>` with `suffix` appended to the file name.
-fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
-    let mut name = path.as_os_str().to_owned();
-    name.push(suffix);
-    PathBuf::from(name)
-}
-
-/// How often a rename that fails with a transient error is tried, and the
-/// pause between tries. A virus scanner or an indexer can hold a file for a
-/// moment. An error that will not go away (the folder is gone, the disk is
-/// full) is not tried again.
-const RENAME_TRIES: u32 = 5;
-const RENAME_PAUSE: Duration = Duration::from_millis(50);
-
-/// `rename(from, to)` through `rename`, tried up to `tries` times, `pause`
-/// apart, while the error is transient; the last error is the result.
-fn rename_with_retry(
-    from: &Path,
-    to: &Path,
-    mut rename: impl FnMut(&Path, &Path) -> io::Result<()>,
-    tries: u32,
-    pause: Duration,
-) -> io::Result<()> {
-    let mut attempt = 1;
-    loop {
-        match rename(from, to) {
-            Ok(()) => return Ok(()),
-            Err(e) if attempt >= tries || !is_transient(&e) => return Err(e),
-            Err(_) => {
-                attempt += 1;
-                std::thread::sleep(pause);
-            }
-        }
-    }
-}
-
-/// The temporary file for one write: unique to this process and this write,
-/// so two clients, or two writes, never share one.
-fn temporary_name(path: &Path) -> PathBuf {
-    static COUNTER: AtomicU32 = AtomicU32::new(0);
-    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    with_suffix(path, &format!(".{}.{n}.tmp", std::process::id()))
-}
-
 /// A failed write. A permission that is refused is not given by waiting
 /// (the rename was tried again before this, a read-only file stays so), and
 /// a caller that tries again would loop: it is not transient here.
@@ -572,37 +511,10 @@ pub(crate) fn write_atomic_checked(
     text: &str,
     before_rename: impl FnOnce() -> Result<(), FileError>,
 ) -> Result<(), FileError> {
-    let fail = |e| write_failure(path, e);
     check_size(path, text)?;
-    if let Some(dir) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
-        fs::create_dir_all(dir).map_err(fail)?;
-    }
-    let tmp = temporary_name(path);
-    let staged = (|| {
-        let mut file = fs::File::create(&tmp)?;
-        file.write_all(text.as_bytes())?;
-        file.sync_all()
-    })();
-    if let Err(e) = staged {
-        let _ = fs::remove_file(&tmp);
-        return Err(fail(e));
-    }
-    if let Err(e) = before_rename() {
-        let _ = fs::remove_file(&tmp);
-        return Err(e);
-    }
-    let renamed = rename_with_retry(
-        &tmp,
-        path,
-        |a, b| fs::rename(a, b),
-        RENAME_TRIES,
-        RENAME_PAUSE,
-    );
-    if let Err(e) = renamed {
-        let _ = fs::remove_file(&tmp);
-        return Err(fail(e));
-    }
-    Ok(())
+    write_atomic_synced_checked(path, text.as_bytes(), before_rename, |e| {
+        write_failure(path, e)
+    })
 }
 
 /// The most copies of one kind kept side by side.

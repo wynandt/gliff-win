@@ -442,10 +442,7 @@ impl ClientStats {
     /// Writes `path` through a temporary sibling and a rename, so a reader
     /// never sees half a file.
     pub fn write(&self, path: &Path) -> io::Result<()> {
-        let mut tmp = path.as_os_str().to_owned();
-        tmp.push(".tmp");
-        std::fs::write(&tmp, self.to_json())?;
-        std::fs::rename(&tmp, path)
+        crate::atomic_write::write_atomic(path, self.to_json().as_bytes())
     }
 }
 
