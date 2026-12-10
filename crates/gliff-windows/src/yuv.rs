@@ -479,4 +479,44 @@ mod tests {
         assert!(g3 > g2, "clearing device must advance generation");
         assert!(d3.is_none(), "cleared slot holds no device");
     }
+
+    #[test]
+    fn gpu_device_slot_snapshot_never_pairs_stale_device_with_new_generation() {
+        #[derive(Debug)]
+        struct Tagged(u64);
+        impl GpuDevice for Tagged {
+            fn as_any(&self) -> &dyn Any {
+                self
+            }
+        }
+
+        let slot = GpuDeviceSlot::new(Some(Arc::new(Tagged(1))));
+        let writer_slot = slot.clone();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_writer = Arc::clone(&stop);
+
+        let writer = std::thread::spawn(move || {
+            let mut next = 2u64;
+            while !stop_writer.load(std::sync::atomic::Ordering::Relaxed) {
+                writer_slot.set(Some(Arc::new(Tagged(next))));
+                next += 1;
+            }
+        });
+
+        for _ in 0..50_000 {
+            let (gen_seen, dev) = slot.snapshot();
+            let id = dev
+                .as_ref()
+                .and_then(|d| d.as_any().downcast_ref::<Tagged>())
+                .map(|t| t.0)
+                .expect("tagged device");
+            assert_eq!(
+                gen_seen, id,
+                "snapshot returned torn pair: generation {gen_seen} paired with device {id}"
+            );
+        }
+
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        writer.join().expect("writer thread");
+    }
 }

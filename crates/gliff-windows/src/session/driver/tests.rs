@@ -647,3 +647,61 @@ fn request_keyframe_ui_cmd_requests_idr_only_while_streaming() {
         "RequestKeyframe while streaming must send ClientMsg::RequestKeyframe: {actions:?}"
     );
 }
+
+#[test]
+fn reset_rebinds_gpu_device_before_next_decode() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    runtime.block_on(async {
+        let mut encoder = Encoder::new(
+            EncoderSettings {
+                width: 64,
+                height: 64,
+                bitrate: 500_000,
+                framerate: 30,
+            },
+            false,
+        )
+        .expect("OpenH264 encoder");
+        let bgra = vec![128u8; 64 * 64 * 4];
+        let idr = encoder.encode_bgra(&bgra, true).expect("idr").main;
+
+        let gpu_slot = GpuDeviceSlot::new(None);
+        let (mut decode, _init_notes) =
+            DecodeWorker::start(true, Some(gpu_slot.clone())).expect("decode worker");
+
+        gpu_slot.set(None);
+        decode.send(DecodeReq::Reset(ChromaMode::Single420));
+        let reset_done = decode.recv().await.expect("reset done");
+        match reset_done {
+            DecodeDone::Reset { error, notes, .. } => {
+                assert!(error.is_none(), "reset succeeded: {error:?}");
+                assert!(
+                    !notes.is_empty(),
+                    "Reset after GPU device replacement must rebind immediately instead of resetting on the stale device"
+                );
+            }
+            _ => panic!("expected DecodeDone::Reset"),
+        }
+
+        decode.send(DecodeReq::Decode {
+            frame_id: 1,
+            main: Bytes::from(idr),
+            aux: Bytes::new(),
+        });
+        let decode_done = decode.recv().await.expect("decode done");
+        match decode_done {
+            DecodeDone::Decoded { result, notes, .. } => {
+                assert!(result.is_ok(), "IDR after Reset decoded cleanly: {result:?}");
+                assert!(
+                    notes.is_empty(),
+                    "Decode after a Reset that already rebound must not rebind a second time: {notes:?}"
+                );
+            }
+            _ => panic!("expected DecodeDone::Decoded"),
+        }
+        decode.stop();
+    });
+}
