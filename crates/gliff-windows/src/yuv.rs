@@ -169,6 +169,96 @@ impl Drop for PooledBuf {
     }
 }
 
+/// Recycles keyed resources (such as coded-size GPU NV12 textures) for one
+/// active key at a time. Switching to a new key evicts idle items from the
+/// previous key, and stale items dropped later are discarded.
+#[derive(Debug)]
+pub struct SizePool<K, T> {
+    inner: Arc<SizePoolInner<K, T>>,
+}
+
+impl<K, T> Clone for SizePool<K, T> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: Arc::clone(&self.inner),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct SizePoolInner<K, T> {
+    idle: Mutex<Vec<(K, T)>>,
+    keep: usize,
+}
+
+impl<K: Copy + Eq, T> SizePool<K, T> {
+    /// A pool that keeps at most `keep` idle items for the active key.
+    pub fn new(keep: usize) -> Self {
+        Self {
+            inner: Arc::new(SizePoolInner {
+                idle: Mutex::new(Vec::new()),
+                keep,
+            }),
+        }
+    }
+
+    /// Reuses an idle item for `key`, or creates one with `create`.
+    pub fn get<E>(&self, key: K, create: impl FnOnce() -> Result<T, E>) -> Result<Pooled<K, T>, E> {
+        let reused = {
+            let mut idle = crate::sync::lock(&self.inner.idle);
+            idle.retain(|(k, _)| *k == key);
+            idle.pop().map(|(_, item)| item)
+        };
+        let item = match reused {
+            Some(item) => item,
+            None => create()?,
+        };
+        Ok(Pooled {
+            item: Some(item),
+            key,
+            home: Arc::downgrade(&self.inner),
+        })
+    }
+
+    /// Idle items currently held in the pool.
+    pub fn idle(&self) -> usize {
+        crate::sync::lock(&self.inner.idle).len()
+    }
+}
+
+/// An item checked out from a [`SizePool`].
+#[derive(Debug)]
+pub struct Pooled<K: Copy + Eq, T> {
+    item: Option<T>,
+    key: K,
+    home: Weak<SizePoolInner<K, T>>,
+}
+
+impl<K: Copy + Eq, T> Pooled<K, T> {
+    /// The checked-out item.
+    pub fn inner(&self) -> &T {
+        self.item.as_ref().expect("Pooled item alive until Drop")
+    }
+}
+
+impl<K: Copy + Eq, T> Drop for Pooled<K, T> {
+    fn drop(&mut self) {
+        let Some(item) = self.item.take() else {
+            return;
+        };
+        let Some(home) = self.home.upgrade() else {
+            return;
+        };
+        let mut idle = crate::sync::lock(&home.idle);
+        if idle.first().is_some_and(|(k, _)| *k != self.key) {
+            return;
+        }
+        if idle.len() < home.keep {
+            idle.push((self.key, item));
+        }
+    }
+}
+
 /// Why a plane set cannot be a [`YuvFrame`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum FrameError {
@@ -384,6 +474,7 @@ mod tests {
     use super::GpuDevice;
     use super::GpuDeviceSlot;
     use super::PooledBuf;
+    use super::SizePool;
     use super::YuvFrame;
     use super::YuvPool;
 
@@ -530,5 +621,85 @@ mod tests {
 
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         writer.join().expect("writer thread");
+    }
+
+    #[test]
+    fn size_pool_reuses_active_key_and_evicts_stale_idle_on_switch() {
+        let pool: SizePool<(u32, u32), u32> = SizePool::new(4);
+        let mut next = 0u32;
+        let a1 = pool
+            .get((1920, 1080), || -> Result<u32, ()> {
+                next += 1;
+                Ok(next)
+            })
+            .expect("a1");
+        assert_eq!(*a1.inner(), 1);
+        drop(a1);
+        assert_eq!(pool.idle(), 1);
+
+        let a2 = pool
+            .get((1920, 1080), || -> Result<u32, ()> {
+                next += 1;
+                Ok(next)
+            })
+            .expect("a2");
+        assert_eq!(*a2.inner(), 1, "same key reuses idle item");
+        drop(a2);
+        assert_eq!(pool.idle(), 1);
+
+        let b1 = pool
+            .get((1280, 720), || -> Result<u32, ()> {
+                next += 1;
+                Ok(next)
+            })
+            .expect("b1");
+        assert_eq!(*b1.inner(), 2, "new key allocates fresh item");
+        assert_eq!(pool.idle(), 0, "stale idle item evicted on key switch");
+    }
+
+    #[test]
+    fn stale_item_dropped_into_empty_pool_does_not_poison_new_key() {
+        let pool: SizePool<(u32, u32), u32> = SizePool::new(4);
+        let mut next = 0u32;
+        let mut alloc = || -> Result<u32, ()> {
+            next += 1;
+            Ok(next)
+        };
+
+        let old_a = pool.get((1920, 1080), &mut alloc).expect("old_a");
+        let new_b = pool.get((1280, 720), &mut alloc).expect("new_b");
+        assert_eq!(pool.idle(), 0);
+
+        drop(old_a);
+        assert_eq!(
+            pool.idle(),
+            0,
+            "stale item from previous key must be discarded even when pool is empty"
+        );
+
+        drop(new_b);
+        assert_eq!(pool.idle(), 1, "active key item must return to pool");
+
+        let reused_b = pool.get((1280, 720), &mut alloc).expect("reused_b");
+        assert_eq!(
+            *reused_b.inner(),
+            2,
+            "next get for active key must reuse new_b without reallocating"
+        );
+        assert_eq!(next, 2, "no redundant third allocation");
+    }
+
+    #[test]
+    fn size_pool_bounds_idle_count_and_survives_pool_drop() {
+        let pool: SizePool<u32, u32> = SizePool::new(2);
+        let items: Vec<_> = (0..4)
+            .map(|i| pool.get(1, || -> Result<u32, ()> { Ok(i) }).expect("item"))
+            .collect();
+        drop(items);
+        assert_eq!(pool.idle(), 2, "at most `keep` idle items");
+
+        let live = pool.get(1, || -> Result<u32, ()> { Ok(99) }).expect("live");
+        drop(pool);
+        drop(live);
     }
 }
