@@ -479,7 +479,18 @@ impl DecodeWorker {
                         }
                         DecodeReq::Reset(chroma) => {
                             awaiting_idr = false;
-                            let error = decoder.reset(chroma).err().map(|e| e.to_string());
+                            let error = if gpu_decode
+                                && let Some(slot) = &gpu_slot
+                                && slot.generation() != bound_gen
+                            {
+                                let (new_gen, dev) = slot.snapshot();
+                                bound_gen = new_gen;
+                                decoder.rebind_gpu_for(dev, chroma)
+                            } else {
+                                decoder.reset(chroma)
+                            }
+                            .err()
+                            .map(|e| e.to_string());
                             DecodeDone::Reset {
                                 error,
                                 kind: decoder.kind(),

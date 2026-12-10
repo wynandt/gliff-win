@@ -35,9 +35,15 @@ pub struct GpuDeviceSlot {
 }
 
 #[derive(Debug)]
+struct SlotState {
+    generation: u64,
+    device: Option<Arc<dyn GpuDevice>>,
+}
+
+#[derive(Debug)]
 struct GpuDeviceSlotInner {
     generation: AtomicU64,
-    device: Mutex<Option<Arc<dyn GpuDevice>>>,
+    state: Mutex<SlotState>,
 }
 
 impl GpuDeviceSlot {
@@ -45,15 +51,22 @@ impl GpuDeviceSlot {
         Self {
             inner: Arc::new(GpuDeviceSlotInner {
                 generation: AtomicU64::new(1),
-                device: Mutex::new(device),
+                state: Mutex::new(SlotState {
+                    generation: 1,
+                    device,
+                }),
             }),
         }
     }
 
     /// Replaces the stored device and advances the generation counter.
     pub fn set(&self, device: Option<Arc<dyn GpuDevice>>) {
-        *crate::sync::lock(&self.inner.device) = device;
-        self.inner.generation.fetch_add(1, Ordering::Release);
+        let mut state = crate::sync::lock(&self.inner.state);
+        state.generation += 1;
+        state.device = device;
+        self.inner
+            .generation
+            .store(state.generation, Ordering::Release);
     }
 
     /// Current generation; cheap relaxed/acquire check on the decode hot path.
@@ -63,9 +76,8 @@ impl GpuDeviceSlot {
 
     /// Returns the current generation and a clone of the stored device.
     pub fn snapshot(&self) -> (u64, Option<Arc<dyn GpuDevice>>) {
-        let dev = crate::sync::lock(&self.inner.device).clone();
-        let generation = self.inner.generation.load(Ordering::Acquire);
-        (generation, dev)
+        let state = crate::sync::lock(&self.inner.state);
+        (state.generation, state.device.clone())
     }
 }
 
