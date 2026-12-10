@@ -187,8 +187,14 @@ impl<K, T> Clone for SizePool<K, T> {
 
 #[derive(Debug)]
 struct SizePoolInner<K, T> {
-    idle: Mutex<Vec<(K, T)>>,
+    state: Mutex<SizePoolState<K, T>>,
     keep: usize,
+}
+
+#[derive(Debug)]
+struct SizePoolState<K, T> {
+    active: Option<K>,
+    idle: Vec<T>,
 }
 
 impl<K: Copy + Eq, T> SizePool<K, T> {
@@ -196,18 +202,25 @@ impl<K: Copy + Eq, T> SizePool<K, T> {
     pub fn new(keep: usize) -> Self {
         Self {
             inner: Arc::new(SizePoolInner {
-                idle: Mutex::new(Vec::new()),
+                state: Mutex::new(SizePoolState {
+                    active: None,
+                    idle: Vec::new(),
+                }),
                 keep,
             }),
         }
     }
 
-    /// Reuses an idle item for `key`, or creates one with `create`.
+    /// Reuses an idle item for `key`, or creates one with `create`. Changing
+    /// `key` evicts every idle item from the previous key.
     pub fn get<E>(&self, key: K, create: impl FnOnce() -> Result<T, E>) -> Result<Pooled<K, T>, E> {
         let reused = {
-            let mut idle = crate::sync::lock(&self.inner.idle);
-            idle.retain(|(k, _)| *k == key);
-            idle.pop().map(|(_, item)| item)
+            let mut state = crate::sync::lock(&self.inner.state);
+            if state.active != Some(key) {
+                state.idle.clear();
+                state.active = Some(key);
+            }
+            state.idle.pop()
         };
         let item = match reused {
             Some(item) => item,
@@ -220,13 +233,14 @@ impl<K: Copy + Eq, T> SizePool<K, T> {
         })
     }
 
-    /// Idle items currently held in the pool.
+    /// Idle items currently held for the active key.
     pub fn idle(&self) -> usize {
-        crate::sync::lock(&self.inner.idle).len()
+        crate::sync::lock(&self.inner.state).idle.len()
     }
 }
 
-/// An item checked out from a [`SizePool`].
+/// An item checked out from a [`SizePool`]; returns to the pool on drop only
+/// while its key is still active and the pool has room.
 #[derive(Debug)]
 pub struct Pooled<K: Copy + Eq, T> {
     item: Option<T>,
@@ -249,12 +263,9 @@ impl<K: Copy + Eq, T> Drop for Pooled<K, T> {
         let Some(home) = self.home.upgrade() else {
             return;
         };
-        let mut idle = crate::sync::lock(&home.idle);
-        if idle.first().is_some_and(|(k, _)| *k != self.key) {
-            return;
-        }
-        if idle.len() < home.keep {
-            idle.push((self.key, item));
+        let mut state = crate::sync::lock(&home.state);
+        if state.active == Some(self.key) && state.idle.len() < home.keep {
+            state.idle.push(item);
         }
     }
 }
