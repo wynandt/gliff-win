@@ -247,4 +247,29 @@ mod tests {
         assert_eq!(got, second);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn failed_write_atomic_cleans_up_its_temporary_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "gliff-windows-e2e-report-fail-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let blocked = dir.join("blocked");
+        std::fs::create_dir_all(&blocked).expect("blocked dir");
+        assert!(
+            super::write_atomic(&blocked, b"payload").is_err(),
+            "renaming a file over a directory must fail"
+        );
+        let entries: Vec<_> = std::fs::read_dir(&dir)
+            .expect("read dir")
+            .map(|e| e.expect("entry").file_name())
+            .collect();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            entries,
+            vec![std::ffi::OsString::from("blocked")],
+            "failed write_atomic must not leave a .tmp sibling behind"
+        );
+    }
 }

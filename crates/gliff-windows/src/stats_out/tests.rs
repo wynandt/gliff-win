@@ -164,6 +164,37 @@ fn write_replaces_the_file_whole() {
     std::fs::remove_dir_all(&dir).expect("clean up");
 }
 
+#[test]
+fn write_creates_missing_parent_directory_and_cleans_up_on_error() {
+    let dir = std::env::temp_dir().join(format!("gwin-stats-nested-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let nested = dir.join("nested").join("present-stats.json");
+    let stats = sample();
+    stats
+        .write(&nested)
+        .expect("write creates missing parent directories");
+    assert!(nested.is_file());
+
+    let blocked = dir.join("blocked");
+    std::fs::create_dir_all(&blocked).expect("blocked dir");
+    assert!(
+        stats.write(&blocked).is_err(),
+        "renaming onto a directory must fail"
+    );
+    let leftover_tmp: Vec<_> = std::fs::read_dir(&dir)
+        .expect("read dir")
+        .filter_map(|e| {
+            let name = e.ok()?.file_name().to_string_lossy().into_owned();
+            name.ends_with(".tmp").then_some(name)
+        })
+        .collect();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        leftover_tmp.is_empty(),
+        "failed stats write must not leave .tmp files: {leftover_tmp:?}"
+    );
+}
+
 fn req(width: u32, height: u32, scale: f32) -> super::ResizeReq {
     super::ResizeReq {
         width,

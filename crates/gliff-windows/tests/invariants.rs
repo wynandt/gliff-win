@@ -321,6 +321,31 @@ fn cli_flags_and_version_match_readme() {
     );
 }
 
+#[test]
+fn atomic_writes_use_the_shared_helper() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut offenders = Vec::new();
+    for path in production_rs_files(&src) {
+        if path.file_name().and_then(|n| n.to_str()) == Some("atomic_write.rs") {
+            continue;
+        }
+        let text = fs::read_to_string(&path).expect("source");
+        let code = strip_comments(non_test_prefix(&text));
+        if code.contains("fs::rename(") {
+            offenders.push(
+                path.strip_prefix(&src)
+                    .expect("relative")
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+            );
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "production sources call fs::rename directly instead of crate::atomic_write: {offenders:?}"
+    );
+}
+
 fn all_rs_files(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
