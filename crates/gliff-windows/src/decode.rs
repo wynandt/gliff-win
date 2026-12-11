@@ -438,7 +438,6 @@ impl VideoDecoder {
         device: Option<Arc<dyn GpuDevice>>,
         chroma: ChromaMode,
     ) -> Result<(), DecodeError> {
-        self.chroma = chroma;
         let mut active = Self::start_gpu(&mut self.notes, device)?;
         match &mut active {
             Active::Cpu(d) => d.reset(chroma)?,
@@ -454,6 +453,7 @@ impl VideoDecoder {
             }
         }
         self.active = active;
+        self.chroma = chroma;
         Ok(())
     }
 

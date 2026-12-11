@@ -370,6 +370,7 @@ enum DecodeDone {
     },
     Reset {
         error: Option<String>,
+        before: DecoderKind,
         kind: DecoderKind,
         has_pending: bool,
         notes: Vec<String>,
@@ -478,6 +479,7 @@ impl DecodeWorker {
                             }
                         }
                         DecodeReq::Reset(chroma) => {
+                            let before = decoder.kind();
                             awaiting_idr = false;
                             let error = if gpu_decode
                                 && let Some(slot) = &gpu_slot
@@ -485,7 +487,11 @@ impl DecodeWorker {
                             {
                                 let (new_gen, dev) = slot.snapshot();
                                 bound_gen = new_gen;
-                                decoder.rebind_gpu_for(dev, chroma)
+                                let res = decoder.rebind_gpu_for(dev, chroma);
+                                if res.is_ok() {
+                                    awaiting_idr = true;
+                                }
+                                res
                             } else {
                                 decoder.reset(chroma)
                             }
@@ -493,6 +499,7 @@ impl DecodeWorker {
                             .map(|e| e.to_string());
                             DecodeDone::Reset {
                                 error,
+                                before,
                                 kind: decoder.kind(),
                                 has_pending: decoder.has_pending(),
                                 notes: decoder.take_notes(),
@@ -963,11 +970,20 @@ impl Session {
                 });
                 self.perform(actions);
             }
-            Some(DecodeDone::Reset { error, notes, .. }) => {
+            Some(DecodeDone::Reset {
+                error,
+                before,
+                kind,
+                notes,
+                ..
+            }) => {
                 if let Some(e) = error {
                     self.errors.push(format!("decoder reset: {e}"));
                 }
                 self.log_notes(notes);
+                if kind != before {
+                    self.report_decode_as(before);
+                }
             }
             Some(DecodeDone::Flushed { result, notes, .. }) => {
                 self.log_notes(notes);
