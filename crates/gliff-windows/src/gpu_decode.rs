@@ -18,9 +18,7 @@ use std::cell::Cell;
 use std::fmt;
 use std::mem::ManuallyDrop;
 use std::sync::Arc;
-use std::sync::Mutex;
 use std::sync::OnceLock;
-use std::sync::Weak;
 use std::time::Instant;
 
 use windows::Win32::Foundation::CloseHandle;
@@ -100,7 +98,9 @@ use gliff_proto::msg::ChromaMode;
 use crate::h264;
 use crate::yuv::GpuDevice;
 use crate::yuv::GpuSurface;
+use crate::yuv::Pooled;
 use crate::yuv::Sampling;
+use crate::yuv::SizePool;
 use crate::yuv::YuvFrame;
 use crate::yuv::YuvPool;
 
@@ -149,7 +149,6 @@ pub(crate) struct Nv12Texture {
     texture: ID3D11Texture2D,
     pub(crate) y_srv: ID3D11ShaderResourceView,
     pub(crate) uv_srv: ID3D11ShaderResourceView,
-    coded: (u32, u32),
 }
 
 // SAFETY: immutable COM references on a multithread-protected D3D11 device.
@@ -185,7 +184,6 @@ impl Nv12Texture {
             texture,
             y_srv,
             uv_srv,
-            coded: (width, height),
         })
     }
 }
@@ -212,69 +210,7 @@ fn nv12_srv(
     srv.ok_or_else(|| GpuError::new("NV12 shader view", "none"))
 }
 
-struct Nv12Pool {
-    idle: Mutex<Vec<Nv12Texture>>,
-    keep: usize,
-}
-
-impl Nv12Pool {
-    fn new(keep: usize) -> Arc<Self> {
-        Arc::new(Self {
-            idle: Mutex::new(Vec::new()),
-            keep,
-        })
-    }
-
-    fn get(
-        self: &Arc<Self>,
-        device: &ID3D11Device,
-        width: u32,
-        height: u32,
-    ) -> Result<PooledNv12, GpuError> {
-        let reused = {
-            let mut idle = crate::sync::lock(&self.idle);
-            idle.retain(|t| t.coded == (width, height));
-            idle.pop()
-        };
-        let tex = match reused {
-            Some(t) => t,
-            None => Nv12Texture::new(device, width, height)?,
-        };
-        Ok(PooledNv12 {
-            tex: Some(tex),
-            home: Arc::downgrade(self),
-        })
-    }
-}
-
-pub(crate) struct PooledNv12 {
-    tex: Option<Nv12Texture>,
-    home: Weak<Nv12Pool>,
-}
-
-impl PooledNv12 {
-    pub(crate) fn inner(&self) -> &Nv12Texture {
-        self.tex.as_ref().expect("PooledNv12 alive until Drop")
-    }
-}
-
-impl Drop for PooledNv12 {
-    fn drop(&mut self) {
-        let Some(tex) = self.tex.take() else {
-            return;
-        };
-        let Some(home) = self.home.upgrade() else {
-            return;
-        };
-        let mut idle = crate::sync::lock(&home.idle);
-        if idle.first().is_some_and(|t| t.coded != tex.coded) {
-            return;
-        }
-        if idle.len() < home.keep {
-            idle.push(tex);
-        }
-    }
-}
+pub(crate) type PooledNv12 = Pooled<(u32, u32), Nv12Texture>;
 
 pub(crate) struct Nv12Picture {
     pub(crate) generation: u64,
@@ -347,7 +283,7 @@ enum GpuMode {
 
 struct ZeroCopy {
     generation: u64,
-    pool: Arc<Nv12Pool>,
+    pool: SizePool<(u32, u32), Nv12Texture>,
 }
 
 /// A D3D11 fence and an event, to sleep until the GPU has done the work
@@ -522,7 +458,9 @@ impl GpuDecoder {
     fn finish_single(&mut self, sample: &IMFSample) -> Result<YuvFrame, GpuError> {
         let nv12 = extract_nv12(sample, self.main.display)?;
         if let GpuMode::ZeroCopy(zc) = &self.gpu.mode {
-            let dst = zc.pool.get(&self.gpu.device, nv12.coded.0, nv12.coded.1)?;
+            let dst = zc.pool.get(nv12.coded, || {
+                Nv12Texture::new(&self.gpu.device, nv12.coded.0, nv12.coded.1)
+            })?;
             // SAFETY: both textures belong to this device; dimensions match.
             unsafe {
                 self.gpu.context.CopySubresourceRegion(
@@ -608,12 +546,12 @@ impl GpuDecoder {
         }
         let (w, h) = main_nv12.display;
         if let GpuMode::ZeroCopy(zc) = &self.gpu.mode {
-            let main_dst = zc
-                .pool
-                .get(&self.gpu.device, main_nv12.coded.0, main_nv12.coded.1)?;
-            let aux_dst = zc
-                .pool
-                .get(&self.gpu.device, aux_nv12.coded.0, aux_nv12.coded.1)?;
+            let main_dst = zc.pool.get(main_nv12.coded, || {
+                Nv12Texture::new(&self.gpu.device, main_nv12.coded.0, main_nv12.coded.1)
+            })?;
+            let aux_dst = zc.pool.get(aux_nv12.coded, || {
+                Nv12Texture::new(&self.gpu.device, aux_nv12.coded.0, aux_nv12.coded.1)
+            })?;
             // SAFETY: all textures belong to this device; coded dimensions match.
             unsafe {
                 self.gpu.context.CopySubresourceRegion(
@@ -860,7 +798,7 @@ impl Gpu {
             adapter: shared.adapter.clone(),
             mode: GpuMode::ZeroCopy(ZeroCopy {
                 generation: shared.generation,
-                pool: Nv12Pool::new(NV12_POOL_KEEP),
+                pool: SizePool::new(NV12_POOL_KEEP),
             }),
         })
     }
