@@ -408,6 +408,7 @@ fn bye_while_decode_in_flight_still_acknowledges_frame_before_bye() {
                     DecodeReq::Reset(_) => {
                         let _ = done_tx.send(DecodeDone::Reset {
                             error: None,
+                            before: DecoderKind::Cpu,
                             kind: DecoderKind::Cpu,
                             has_pending: false,
                             notes: Vec::new(),
@@ -646,4 +647,142 @@ fn request_keyframe_ui_cmd_requests_idr_only_while_streaming() {
         )),
         "RequestKeyframe while streaming must send ClientMsg::RequestKeyframe: {actions:?}"
     );
+}
+
+#[test]
+fn reset_rebinds_gpu_device_before_next_decode() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    runtime.block_on(async {
+        let mut encoder = Encoder::new(
+            EncoderSettings {
+                width: 64,
+                height: 64,
+                bitrate: 500_000,
+                framerate: 30,
+            },
+            false,
+        )
+        .expect("OpenH264 encoder");
+        let bgra = vec![128u8; 64 * 64 * 4];
+        let idr = encoder.encode_bgra(&bgra, true).expect("idr").main;
+
+        let gpu_slot = GpuDeviceSlot::new(None);
+        let (mut decode, _init_notes) =
+            DecodeWorker::start(true, Some(gpu_slot.clone())).expect("decode worker");
+
+        gpu_slot.set(None);
+        decode.send(DecodeReq::Reset(ChromaMode::Single420));
+        let reset_done = decode.recv().await.expect("reset done");
+        match reset_done {
+            DecodeDone::Reset { error, notes, .. } => {
+                assert!(error.is_none(), "reset succeeded: {error:?}");
+                assert!(
+                    !notes.is_empty(),
+                    "Reset after GPU device replacement must rebind immediately instead of resetting on the stale device"
+                );
+            }
+            _ => panic!("expected DecodeDone::Reset"),
+        }
+
+        decode.send(DecodeReq::Decode {
+            frame_id: 1,
+            main: Bytes::from(idr),
+            aux: Bytes::new(),
+        });
+        let decode_done = decode.recv().await.expect("decode done");
+        match decode_done {
+            DecodeDone::Decoded { result, notes, .. } => {
+                assert!(result.is_ok(), "IDR after Reset decoded cleanly: {result:?}");
+                assert!(
+                    notes.is_empty(),
+                    "Decode after a Reset that already rebound must not rebind a second time: {notes:?}"
+                );
+            }
+            _ => panic!("expected DecodeDone::Decoded"),
+        }
+        decode.stop();
+    });
+}
+
+#[test]
+fn pframe_after_gpu_rebinding_reset_waits_for_idr() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    runtime.block_on(async {
+        let mut encoder = Encoder::new(
+            EncoderSettings {
+                width: 64,
+                height: 64,
+                bitrate: 500_000,
+                framerate: 30,
+            },
+            false,
+        )
+        .expect("OpenH264 encoder");
+        let bgra = vec![128u8; 64 * 64 * 4];
+        let _idr1 = encoder.encode_bgra(&bgra, true).expect("idr1").main;
+        let pframe = encoder.encode_bgra(&bgra, false).expect("pframe").main;
+        assert!(
+            !crate::h264::has_sps(&pframe),
+            "test fixture requires a non-SPS P-frame"
+        );
+        let idr2 = encoder.encode_bgra(&bgra, true).expect("idr2").main;
+        assert!(
+            crate::h264::has_sps(&idr2),
+            "test fixture requires an SPS-bearing IDR"
+        );
+
+        let gpu_slot = GpuDeviceSlot::new(None);
+        let (mut decode, _init_notes) =
+            DecodeWorker::start(true, Some(gpu_slot.clone())).expect("decode worker");
+
+        gpu_slot.set(None);
+        decode.send(DecodeReq::Reset(ChromaMode::Single420));
+        match decode.recv().await.expect("reset done") {
+            DecodeDone::Reset { error, .. } => {
+                assert!(error.is_none(), "reset succeeded: {error:?}");
+            }
+            _ => panic!("expected DecodeDone::Reset"),
+        }
+
+        decode.send(DecodeReq::Decode {
+            frame_id: 1,
+            main: Bytes::from(pframe),
+            aux: Bytes::new(),
+        });
+        match decode.recv().await.expect("pframe done") {
+            DecodeDone::Decoded { result, .. } => match result {
+                Err(crate::decode::DecodeError::Gpu(msg)) if msg.contains("awaiting keyframe") => {}
+                other => panic!(
+                    "P-frame after GPU-rebinding Reset must wait for an IDR keyframe, got {other:?}"
+                ),
+            },
+            _ => panic!("expected DecodeDone::Decoded"),
+        }
+
+        decode.send(DecodeReq::Decode {
+            frame_id: 2,
+            main: Bytes::from(idr2),
+            aux: Bytes::new(),
+        });
+        match decode.recv().await.expect("idr done") {
+            DecodeDone::Decoded { result, notes, .. } => {
+                assert!(
+                    matches!(result, Ok(Some(_))),
+                    "subsequent IDR after waiting must decode cleanly: {result:?}"
+                );
+                assert!(
+                    notes.is_empty(),
+                    "IDR after GPU-rebinding Reset must not rebind a second time: {notes:?}"
+                );
+            }
+            _ => panic!("expected DecodeDone::Decoded"),
+        }
+        decode.stop();
+    });
 }

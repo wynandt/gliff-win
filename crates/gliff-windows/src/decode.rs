@@ -429,8 +429,16 @@ impl VideoDecoder {
     /// Rebinds a GPU-enabled decoder to a recreated presenter device while
     /// keeping the current chroma mode.
     pub fn rebind_gpu(&mut self, device: Option<Arc<dyn GpuDevice>>) -> Result<(), DecodeError> {
+        self.rebind_gpu_for(device, self.chroma)
+    }
+
+    /// Rebinds a GPU-enabled decoder to a recreated presenter device for `chroma`.
+    pub fn rebind_gpu_for(
+        &mut self,
+        device: Option<Arc<dyn GpuDevice>>,
+        chroma: ChromaMode,
+    ) -> Result<(), DecodeError> {
         let mut active = Self::start_gpu(&mut self.notes, device)?;
-        let chroma = self.chroma;
         match &mut active {
             Active::Cpu(d) => d.reset(chroma)?,
             #[cfg(windows)]
@@ -445,6 +453,7 @@ impl VideoDecoder {
             }
         }
         self.active = active;
+        self.chroma = chroma;
         Ok(())
     }
 
