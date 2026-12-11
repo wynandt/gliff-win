@@ -58,13 +58,14 @@ impl FrameReport {
         serde_json::from_str(text)
     }
 
-    /// Writes `path` through a temporary sibling. A reader never sees half a
-    /// file, and a later write replaces the earlier one.
+    /// Writes `path` through a temporary sibling with a single rename attempt
+    /// so UI-thread frame updates never block on retry sleeps. A reader never
+    /// sees half a file, and a later write replaces the earlier one.
     pub fn write(&self, path: &Path) -> io::Result<()> {
         let text = self
             .to_json()
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        write_atomic(path, text.as_bytes())
+        crate::atomic_write::write_atomic_no_retry(path, text.as_bytes())
     }
 }
 

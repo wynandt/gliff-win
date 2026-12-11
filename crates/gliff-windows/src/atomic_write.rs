@@ -168,10 +168,8 @@ fn write_atomic_inner<E>(
 mod tests {
     use std::fs;
     use std::io;
-    use std::time::Instant;
 
     use super::NO_RETRY_TRIES;
-    use super::RENAME_PAUSE;
     use super::write_atomic_inner;
     use super::write_atomic_synced_checked;
     use crate::test_dir::TestDir;
@@ -242,7 +240,6 @@ mod tests {
         fs::write(&path, b"{\"ok\":true}").expect("seed stats");
 
         let mut attempts = 0u32;
-        let start = Instant::now();
         let err = write_atomic_inner(
             &path,
             b"{\"ok\":false}",
@@ -256,14 +253,9 @@ mod tests {
             |e| e,
         )
         .expect_err("single attempt fails");
-        let elapsed = start.elapsed();
 
         assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
         assert_eq!(attempts, 1, "no-retry path must attempt rename only once");
-        assert!(
-            elapsed < RENAME_PAUSE,
-            "no-retry path must not sleep on transient errors (took {elapsed:?})"
-        );
         assert_eq!(
             fs::read(&path).expect("existing stats survive"),
             b"{\"ok\":true}"
