@@ -58,13 +58,14 @@ impl FrameReport {
         serde_json::from_str(text)
     }
 
-    /// Writes `path` through a temporary sibling. A reader never sees half a
-    /// file, and a later write replaces the earlier one.
+    /// Writes `path` through a temporary sibling with a single rename attempt
+    /// so UI-thread frame updates never block on retry sleeps. A reader never
+    /// sees half a file, and a later write replaces the earlier one.
     pub fn write(&self, path: &Path) -> io::Result<()> {
         let text = self
             .to_json()
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        write_atomic(path, text.as_bytes())
+        crate::atomic_write::write_atomic_no_retry(path, text.as_bytes())
     }
 }
 
@@ -125,19 +126,7 @@ fn hex(bytes: &[u8]) -> String {
 
 /// Writes `bytes` to `path` by renaming a sibling into place.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent)?;
-    }
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".tmp");
-    std::fs::write(&tmp, bytes)?;
-    if std::fs::rename(&tmp, path).is_err() {
-        let _ = std::fs::remove_file(path);
-        std::fs::rename(&tmp, path)?;
-    }
-    Ok(())
+    crate::atomic_write::write_atomic(path, bytes)
 }
 
 #[cfg(test)]
@@ -246,5 +235,30 @@ mod tests {
             FrameReport::from_json(&std::fs::read_to_string(&path).expect("read")).expect("parse");
         assert_eq!(got, second);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_write_atomic_cleans_up_its_temporary_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "gliff-windows-e2e-report-fail-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let blocked = dir.join("blocked");
+        std::fs::create_dir_all(&blocked).expect("blocked dir");
+        assert!(
+            super::write_atomic(&blocked, b"payload").is_err(),
+            "renaming a file over a directory must fail"
+        );
+        let entries: Vec<_> = std::fs::read_dir(&dir)
+            .expect("read dir")
+            .map(|e| e.expect("entry").file_name())
+            .collect();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            entries,
+            vec![std::ffi::OsString::from("blocked")],
+            "failed write_atomic must not leave a .tmp sibling behind"
+        );
     }
 }

@@ -8,6 +8,7 @@ pub mod altgr;
 pub mod app;
 #[cfg(windows)]
 mod app_icon;
+pub mod atomic_write;
 pub mod bounded_wait;
 pub mod change;
 pub mod chord_watch;

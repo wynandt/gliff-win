@@ -39,22 +39,577 @@ fn production_rs_files(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-fn non_test_prefix(source: &str) -> &str {
-    let a = source.find("#[cfg(test)]");
-    let b = source.find("#[cfg(all(test,");
-    match (a, b) {
-        (Some(x), Some(y)) => &source[..x.min(y)],
-        (Some(x), None) | (None, Some(x)) => &source[..x],
-        (None, None) => source,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SpanKind {
+    Code,
+    LineComment,
+    BlockComment,
+    StringLit,
+    CharLit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Span {
+    kind: SpanKind,
+    start: usize,
+    end: usize,
+}
+
+fn is_ident_byte_or_non_ascii(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80
+}
+
+fn raw_string_open_bytes(bytes: &[u8], i: usize) -> Option<(usize, usize)> {
+    let j = if matches!(bytes[i], b'b' | b'c') && bytes.get(i + 1) == Some(&b'r') {
+        i + 1
+    } else if bytes[i] == b'r' {
+        i
+    } else {
+        return None;
+    };
+    if i > 0 && is_ident_byte_or_non_ascii(bytes[i - 1]) {
+        return None;
     }
+    let mut k = j + 1;
+    while bytes.get(k) == Some(&b'#') {
+        k += 1;
+    }
+    (bytes.get(k) == Some(&b'"')).then_some((k, k - (j + 1)))
+}
+
+fn char_lit_end_bytes(source: &str, tick_at: usize) -> Option<usize> {
+    let rest = source.get(tick_at + 1..)?;
+    if let Some(after_slash) = rest.strip_prefix('\\') {
+        let mut chars = after_slash.char_indices();
+        let (_, escaped) = chars.next()?;
+        if escaped == '\n' {
+            return None;
+        }
+        let scan_start = tick_at + 2 + escaped.len_utf8();
+        let tail = source.get(scan_start..)?;
+        for (off, ch) in tail.char_indices() {
+            if ch == '\'' {
+                return Some(scan_start + off + 1);
+            }
+            if ch == '\n' || off > 12 {
+                return None;
+            }
+        }
+        return None;
+    }
+    let ch = rest.chars().next()?;
+    if ch == '\'' || ch == '\n' {
+        return None;
+    }
+    let close_at = tick_at + 1 + ch.len_utf8();
+    (source.as_bytes().get(close_at) == Some(&b'\'')).then_some(close_at + 1)
+}
+
+fn lex_rust(source: &str) -> Vec<Span> {
+    let bytes = source.as_bytes();
+    let n = bytes.len();
+    let mut spans = Vec::new();
+    let mut code_start = 0usize;
+    let mut i = 0usize;
+
+    let flush_code = |spans: &mut Vec<Span>, code_start: &mut usize, end: usize| {
+        if end > *code_start {
+            spans.push(Span {
+                kind: SpanKind::Code,
+                start: *code_start,
+                end,
+            });
+        }
+        *code_start = end;
+    };
+
+    while i < n {
+        let b = bytes[i];
+        let nxt = bytes.get(i + 1).copied();
+        if b == b'/' && nxt == Some(b'/') {
+            flush_code(&mut spans, &mut code_start, i);
+            let start = i;
+            i += 2;
+            while i < n && bytes[i] != b'\n' {
+                i += 1;
+            }
+            spans.push(Span {
+                kind: SpanKind::LineComment,
+                start,
+                end: i,
+            });
+            code_start = i;
+        } else if b == b'/' && nxt == Some(b'*') {
+            flush_code(&mut spans, &mut code_start, i);
+            let start = i;
+            let mut depth = 0usize;
+            while i < n {
+                if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                    depth -= 1;
+                    i += 2;
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            spans.push(Span {
+                kind: SpanKind::BlockComment,
+                start,
+                end: i,
+            });
+            code_start = i;
+        } else if let Some((quote_at, hashes)) = raw_string_open_bytes(bytes, i) {
+            flush_code(&mut spans, &mut code_start, i);
+            let start = i;
+            let mut j = quote_at + 1;
+            while j < n {
+                if bytes[j] == b'"'
+                    && bytes
+                        .get(j + 1..j + 1 + hashes)
+                        .is_some_and(|s| s.iter().all(|&h| h == b'#'))
+                {
+                    j += 1 + hashes;
+                    break;
+                }
+                j += 1;
+            }
+            spans.push(Span {
+                kind: SpanKind::StringLit,
+                start,
+                end: j,
+            });
+            i = j;
+            code_start = i;
+        } else if b == b'"'
+            || (matches!(b, b'b' | b'c')
+                && nxt == Some(b'"')
+                && (i == 0 || !is_ident_byte_or_non_ascii(bytes[i - 1])))
+        {
+            flush_code(&mut spans, &mut code_start, i);
+            let start = i;
+            let mut j = if b == b'"' { i + 1 } else { i + 2 };
+            while j < n {
+                if bytes[j] == b'\\' {
+                    j = (j + 2).min(n);
+                } else if bytes[j] == b'"' {
+                    j += 1;
+                    break;
+                } else {
+                    j += 1;
+                }
+            }
+            spans.push(Span {
+                kind: SpanKind::StringLit,
+                start,
+                end: j,
+            });
+            i = j;
+            code_start = i;
+        } else if (b == b'\''
+            || (b == b'b'
+                && nxt == Some(b'\'')
+                && (i == 0 || !is_ident_byte_or_non_ascii(bytes[i - 1]))))
+            && let Some(end) = char_lit_end_bytes(source, if b == b'\'' { i } else { i + 1 })
+        {
+            flush_code(&mut spans, &mut code_start, i);
+            spans.push(Span {
+                kind: SpanKind::CharLit,
+                start: i,
+                end,
+            });
+            i = end;
+            code_start = i;
+        } else {
+            i += 1;
+        }
+    }
+    flush_code(&mut spans, &mut code_start, n);
+    spans
+}
+
+fn span_index_at(spans: &[Span], pos: usize) -> usize {
+    spans.partition_point(|s| s.end <= pos)
+}
+
+fn skip_ws_and_comments(spans: &[Span], source: &str, mut pos: usize) -> usize {
+    let bytes = source.as_bytes();
+    let mut idx = span_index_at(spans, pos);
+    while idx < spans.len() {
+        let span = spans[idx];
+        match span.kind {
+            SpanKind::LineComment | SpanKind::BlockComment => {
+                pos = span.end;
+                idx += 1;
+            }
+            SpanKind::Code => {
+                let mut i = pos.max(span.start);
+                while i < span.end && bytes[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                if i < span.end {
+                    return i;
+                }
+                pos = span.end;
+                idx += 1;
+            }
+            SpanKind::StringLit | SpanKind::CharLit => return pos.max(span.start),
+        }
+    }
+    source.len()
+}
+
+fn skip_balanced_in_spans(
+    spans: &[Span],
+    source: &str,
+    open_pos: usize,
+    open: u8,
+    close: u8,
+) -> usize {
+    let bytes = source.as_bytes();
+    let mut depth = 0usize;
+    let mut idx = span_index_at(spans, open_pos);
+    let mut pos = open_pos;
+    while idx < spans.len() {
+        let span = spans[idx];
+        if span.kind == SpanKind::Code {
+            let mut i = pos.max(span.start);
+            while i < span.end {
+                if bytes[i] == open {
+                    depth += 1;
+                } else if bytes[i] == close {
+                    depth -= 1;
+                    if depth == 0 {
+                        return i + 1;
+                    }
+                }
+                i += 1;
+            }
+        }
+        pos = span.end;
+        idx += 1;
+    }
+    source.len()
+}
+
+fn strip_outer_parens(s: &str) -> Option<&str> {
+    let trimmed = s.trim();
+    if !trimmed.starts_with('(') || !trimmed.ends_with(')') {
+        return None;
+    }
+    let spans = lex_rust(trimmed);
+    let end = skip_balanced_in_spans(&spans, trimmed, 0, b'(', b')');
+    (end == trimmed.len()).then_some(&trimmed[1..trimmed.len() - 1])
+}
+
+fn split_top_level_commas(s: &str) -> Vec<&str> {
+    let spans = lex_rust(s);
+    let bytes = s.as_bytes();
+    let mut out = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for span in spans {
+        if span.kind != SpanKind::Code {
+            continue;
+        }
+        for i in span.start..span.end {
+            match bytes[i] {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+                b',' if depth == 0 => {
+                    out.push(&s[start..i]);
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+    }
+    out.push(&s[start..]);
+    out
+}
+
+fn is_test_only_cfg_expr(expr: &str) -> bool {
+    let s = expr.trim();
+    if s == "test" {
+        return true;
+    }
+    if let Some(rest) = s.strip_prefix("all")
+        && !rest.starts_with(is_ident_char)
+        && let Some(inner) = strip_outer_parens(rest)
+    {
+        return split_top_level_commas(inner)
+            .into_iter()
+            .any(is_test_only_cfg_expr);
+    }
+    if let Some(rest) = s.strip_prefix("any")
+        && !rest.starts_with(is_ident_char)
+        && let Some(inner) = strip_outer_parens(rest)
+    {
+        let parts: Vec<_> = split_top_level_commas(inner)
+            .into_iter()
+            .filter(|p| !p.trim().is_empty())
+            .collect();
+        return !parts.is_empty() && parts.into_iter().all(is_test_only_cfg_expr);
+    }
+    false
+}
+
+fn is_test_only_cfg_attr(source: &str, attr_start: usize, attr_end: usize) -> bool {
+    let Some(body) = source.get(attr_start + 2..attr_end.saturating_sub(1)) else {
+        return false;
+    };
+    let no_comments = strip_comments(body);
+    let trimmed = no_comments.trim();
+    let Some(rest) = trimmed.strip_prefix("cfg") else {
+        return false;
+    };
+    if rest.starts_with(is_ident_char) {
+        return false;
+    }
+    let Some(inner) = strip_outer_parens(rest) else {
+        return false;
+    };
+    is_test_only_cfg_expr(inner)
+}
+
+fn read_code_ident<'a>(spans: &[Span], source: &'a str, pos: usize) -> Option<(&'a str, usize)> {
+    let idx = span_index_at(spans, pos);
+    let span = *spans.get(idx)?;
+    if span.kind != SpanKind::Code || pos < span.start || pos >= span.end {
+        return None;
+    }
+    let bytes = source.as_bytes();
+    if !(bytes[pos].is_ascii_alphabetic() || bytes[pos] == b'_') {
+        return None;
+    }
+    let mut end = pos + 1;
+    while end < span.end && is_ident_byte(bytes[end]) {
+        end += 1;
+    }
+    Some((&source[pos..end], end))
+}
+
+fn skip_to_top_level_semi(spans: &[Span], source: &str, start: usize) -> usize {
+    let bytes = source.as_bytes();
+    let mut depth = 0usize;
+    let mut idx = span_index_at(spans, start);
+    let mut pos = start;
+    while idx < spans.len() {
+        let span = spans[idx];
+        if span.kind == SpanKind::Code {
+            let mut i = pos.max(span.start);
+            while i < span.end {
+                match bytes[i] {
+                    b'(' | b'[' | b'{' => depth += 1,
+                    b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+                    b';' if depth == 0 => return i + 1,
+                    _ => {}
+                }
+                i += 1;
+            }
+        }
+        pos = span.end;
+        idx += 1;
+    }
+    source.len()
+}
+
+fn skip_brace_or_semi_item(spans: &[Span], source: &str, start: usize, allow_comma: bool) -> usize {
+    let bytes = source.as_bytes();
+    let mut paren_depth = 0usize;
+    let mut bracket_depth = 0usize;
+    let mut idx = span_index_at(spans, start);
+    let mut pos = start;
+    while idx < spans.len() {
+        let span = spans[idx];
+        if span.kind == SpanKind::Code {
+            let mut i = pos.max(span.start);
+            while i < span.end {
+                match bytes[i] {
+                    b'(' => paren_depth += 1,
+                    b')' => paren_depth = paren_depth.saturating_sub(1),
+                    b'[' => bracket_depth += 1,
+                    b']' => bracket_depth = bracket_depth.saturating_sub(1),
+                    b';' if paren_depth == 0 && bracket_depth == 0 => return i + 1,
+                    b',' if allow_comma && paren_depth == 0 && bracket_depth == 0 => return i + 1,
+                    b'}' if allow_comma && paren_depth == 0 && bracket_depth == 0 => return i,
+                    b'{' if paren_depth == 0 && bracket_depth == 0 => {
+                        return skip_balanced_in_spans(spans, source, i, b'{', b'}');
+                    }
+                    _ => {}
+                }
+                i += 1;
+            }
+        }
+        pos = span.end;
+        idx += 1;
+    }
+    source.len()
+}
+
+fn skip_item_after_attrs(spans: &[Span], source: &str, item_start: usize) -> usize {
+    let mut pos = skip_ws_and_comments(spans, source, item_start);
+    if pos >= source.len() {
+        return source.len();
+    }
+    if source.as_bytes()[pos] == b'{' {
+        return skip_balanced_in_spans(spans, source, pos, b'{', b'}');
+    }
+
+    if let Some(("pub", after_pub)) = read_code_ident(spans, source, pos) {
+        pos = skip_ws_and_comments(spans, source, after_pub);
+        if source.as_bytes().get(pos) == Some(&b'(') {
+            pos = skip_balanced_in_spans(spans, source, pos, b'(', b')');
+            pos = skip_ws_and_comments(spans, source, pos);
+        }
+    }
+
+    let mut saw_const = false;
+    let mut saw_extern = false;
+    while let Some((word, after)) = read_code_ident(spans, source, pos) {
+        match word {
+            "default" | "async" | "unsafe" => {
+                pos = skip_ws_and_comments(spans, source, after);
+            }
+            "const" => {
+                saw_const = true;
+                pos = skip_ws_and_comments(spans, source, after);
+            }
+            "extern" => {
+                saw_extern = true;
+                pos = skip_ws_and_comments(spans, source, after);
+                let idx = span_index_at(spans, pos);
+                if spans
+                    .get(idx)
+                    .is_some_and(|s| s.kind == SpanKind::StringLit)
+                {
+                    pos = skip_ws_and_comments(spans, source, spans[idx].end);
+                }
+            }
+            _ => break,
+        }
+    }
+
+    let leading = read_code_ident(spans, source, pos).map(|(w, _)| w);
+    match leading {
+        Some("use" | "type" | "static" | "let") => skip_to_top_level_semi(spans, source, pos),
+        Some("crate") if saw_extern => skip_to_top_level_semi(spans, source, pos),
+        Some("mod" | "fn" | "impl" | "struct" | "enum" | "union" | "trait" | "macro_rules") => {
+            skip_brace_or_semi_item(spans, source, pos, false)
+        }
+        _ if saw_const => skip_to_top_level_semi(spans, source, pos),
+        _ if saw_extern => skip_brace_or_semi_item(spans, source, pos, false),
+        _ => skip_brace_or_semi_item(spans, source, pos, true),
+    }
+}
+
+fn push_newlines_only(out: &mut String, skipped: &str) {
+    out.push(' ');
+    for b in skipped.bytes() {
+        if b == b'\n' {
+            out.push('\n');
+        }
+    }
+}
+
+/// Removes every Rust item or statement gated by `#[cfg(test)]` or a
+/// `#[cfg(all(...))]` / `#[cfg(any(...))]` predicate that only compiles under
+/// `cfg(test)`, keeping all remaining production code (including items after
+/// out-of-line or mid-file test modules).
+fn strip_cfg_test_items(source: &str) -> String {
+    let spans = lex_rust(source);
+    let bytes = source.as_bytes();
+    let mut out = String::with_capacity(source.len());
+    let mut pos = 0usize;
+
+    while pos < source.len() {
+        let idx = span_index_at(&spans, pos);
+        let Some(&span) = spans.get(idx) else {
+            break;
+        };
+        if span.kind != SpanKind::Code {
+            out.push_str(&source[pos..span.end]);
+            pos = span.end;
+            continue;
+        }
+        let mut found_attr = None;
+        let mut i = pos;
+        while i < span.end {
+            if bytes[i] == b'#' && bytes.get(i + 1) == Some(&b'[') {
+                found_attr = Some(i);
+                break;
+            }
+            i += 1;
+        }
+        let Some(group_start) = found_attr else {
+            out.push_str(&source[pos..span.end]);
+            pos = span.end;
+            continue;
+        };
+
+        out.push_str(&source[pos..group_start]);
+        let mut attr_cursor = group_start;
+        let mut group_end = group_start;
+        let mut is_test_gated = false;
+        while attr_cursor < source.len() {
+            let cur_idx = span_index_at(&spans, attr_cursor);
+            let is_outer_attr = spans.get(cur_idx).is_some_and(|s| s.kind == SpanKind::Code)
+                && bytes[attr_cursor] == b'#'
+                && bytes.get(attr_cursor + 1) == Some(&b'[');
+            if !is_outer_attr {
+                break;
+            }
+            let attr_end = skip_balanced_in_spans(&spans, source, attr_cursor + 1, b'[', b']');
+            if is_test_only_cfg_attr(source, attr_cursor, attr_end) {
+                is_test_gated = true;
+            }
+            group_end = attr_end;
+            attr_cursor = skip_ws_and_comments(&spans, source, attr_end);
+        }
+
+        if is_test_gated {
+            let item_end = skip_item_after_attrs(&spans, source, group_end);
+            push_newlines_only(&mut out, &source[group_start..item_end]);
+            pos = item_end;
+        } else {
+            out.push_str(&source[group_start..group_end]);
+            pos = group_end;
+        }
+    }
+    out
 }
 
 fn strip_comments(source: &str) -> String {
     let mut out = String::with_capacity(source.len());
-    for line in source.lines() {
-        let code = line.split("//").next().unwrap_or("");
-        out.push_str(code);
-        out.push('\n');
+    for span in lex_rust(source) {
+        match span.kind {
+            SpanKind::Code | SpanKind::StringLit | SpanKind::CharLit => {
+                out.push_str(&source[span.start..span.end]);
+            }
+            SpanKind::LineComment | SpanKind::BlockComment => {
+                push_newlines_only(&mut out, &source[span.start..span.end]);
+            }
+        }
+    }
+    out
+}
+
+fn strip_comments_and_strings(source: &str) -> String {
+    let mut out = String::with_capacity(source.len());
+    for span in lex_rust(source) {
+        match span.kind {
+            SpanKind::Code => out.push_str(&source[span.start..span.end]),
+            SpanKind::LineComment
+            | SpanKind::BlockComment
+            | SpanKind::StringLit
+            | SpanKind::CharLit => {
+                push_newlines_only(&mut out, &source[span.start..span.end]);
+            }
+        }
     }
     out
 }
@@ -117,7 +672,7 @@ fn upstream_features_list_is_never_used() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     for path in production_rs_files(&src) {
         let text = fs::read_to_string(&path).expect("source");
-        let code = strip_comments(non_test_prefix(&text));
+        let code = strip_comments_and_strings(&strip_cfg_test_items(&text));
         assert!(
             !code.contains("gliff_proto::msg::FEATURES")
                 && !code.contains("gliff_proto::msg::features"),
@@ -135,7 +690,7 @@ fn palette_is_the_only_colour_source() {
             continue;
         }
         let text = fs::read_to_string(&path).expect("source");
-        let code = strip_comments(non_test_prefix(&text));
+        let code = strip_comments_and_strings(&strip_cfg_test_items(&text));
         assert!(
             !code.contains("from_xrgb"),
             "{} constructs an Rgb outside palette.rs; add the colour to Palette",
@@ -165,14 +720,17 @@ fn process_spawns_are_reviewed_and_windowless() {
             .to_string_lossy()
             .replace('\\', "/");
         let text = fs::read_to_string(&path).expect("source");
-        let code = strip_comments(non_test_prefix(&text));
+        let prod = strip_cfg_test_items(&text);
+        let code = strip_comments_and_strings(&prod);
         if code.contains("Command::new(") {
             assert!(
                 allowed.contains(&rel.as_str()),
                 "{rel} spawns a subprocess outside the reviewed modules {allowed:?}"
             );
+            let with_strings = strip_comments(&prod);
             assert!(
-                !code.contains("Command::new(\"ssh") && !code.contains("Command::new(\"explorer"),
+                !with_strings.contains("Command::new(\"ssh")
+                    && !with_strings.contains("Command::new(\"explorer"),
                 "{rel} must resolve system binaries through system_paths"
             );
             if rel != "panel_win.rs" {
@@ -201,7 +759,7 @@ fn keyboard_modules_do_not_log_key_codes() {
     let forbidden = ["vkCode", "scanCode", "{vk", "{scan", "{evdev", "{code"];
     for name in keyboard_files {
         let text = fs::read_to_string(src.join(name)).expect("keyboard source");
-        let code = strip_comments(non_test_prefix(&text));
+        let code = strip_comments(&strip_cfg_test_items(&text));
         let mut cursor = code.as_str();
         while let Some(pos) = cursor.find("logging::line(") {
             let call = &cursor[pos..];
@@ -321,6 +879,310 @@ fn cli_flags_and_version_match_readme() {
     );
 }
 
+fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn contains_ident(text: &str, needle: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    while let Some(rel) = text[start..].find(needle) {
+        let pos = start + rel;
+        let before_ok = pos == 0 || !is_ident_byte(bytes[pos - 1]);
+        let after = pos + needle.len();
+        let after_ok = after == bytes.len() || !is_ident_byte(bytes[after]);
+        if before_ok && after_ok {
+            return true;
+        }
+        start = after;
+    }
+    false
+}
+
+fn contains_ident_pair(text: &str, first: &str, second: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    while let Some(rel) = text[start..].find(first) {
+        let pos = start + rel;
+        let before_ok = pos == 0 || !is_ident_byte(bytes[pos - 1]);
+        let after = pos + first.len();
+        let after_ok = after < bytes.len() && bytes[after].is_ascii_whitespace();
+        if before_ok && after_ok {
+            let mut next = after;
+            while next < bytes.len() && bytes[next].is_ascii_whitespace() {
+                next += 1;
+            }
+            if text[next..].starts_with(second) {
+                let end = next + second.len();
+                if end == bytes.len() || !is_ident_byte(bytes[end]) {
+                    return true;
+                }
+            }
+        }
+        start = after;
+    }
+    false
+}
+
+fn has_fs_alias_import(code: &str) -> bool {
+    let bytes = code.as_bytes();
+    let mut start = 0;
+    while let Some(rel) = code[start..].find("fs") {
+        let pos = start + rel;
+        let before_ok = pos == 0 || !is_ident_byte(bytes[pos - 1]);
+        let after = pos + 2;
+        let after_ok = after < bytes.len() && bytes[after].is_ascii_whitespace();
+        if before_ok && after_ok {
+            let mut prev = pos;
+            while prev > 0 && bytes[prev - 1].is_ascii_whitespace() {
+                prev -= 1;
+            }
+            let import_prefix = (prev >= 2 && &bytes[prev - 2..prev] == b"::")
+                || (prev >= 1 && matches!(bytes[prev - 1], b'{' | b','));
+            if import_prefix {
+                let mut next = after;
+                while next < bytes.len() && bytes[next].is_ascii_whitespace() {
+                    next += 1;
+                }
+                if code[next..].starts_with("as") {
+                    let end = next + 2;
+                    if end < bytes.len() && bytes[end].is_ascii_whitespace() {
+                        return true;
+                    }
+                }
+            }
+        }
+        start = after;
+    }
+    false
+}
+
+fn has_raw_fs_rename(code: &str) -> bool {
+    let bytes = code.as_bytes();
+    let mut start = 0;
+    while let Some(rel) = code[start..].find("fs::rename") {
+        let pos = start + rel;
+        let before_ok = pos == 0 || !is_ident_byte(bytes[pos - 1]);
+        let after = pos + "fs::rename".len();
+        let after_ok = after == bytes.len() || !is_ident_byte(bytes[after]);
+        if before_ok && after_ok {
+            return true;
+        }
+        start = after;
+    }
+    let mut glob_start = 0;
+    while let Some(rel) = code[glob_start..].find("fs::*") {
+        let pos = glob_start + rel;
+        let before_ok = pos == 0 || !is_ident_byte(bytes[pos - 1]);
+        if before_ok {
+            return true;
+        }
+        glob_start = pos + "fs::*".len();
+    }
+    let mut import_start = 0;
+    while let Some(rel) = code[import_start..].find("fs::{") {
+        let pos = import_start + rel;
+        let before_ok = pos == 0 || !is_ident_byte(bytes[pos - 1]);
+        let brace = pos + "fs::{".len();
+        let Some(end_rel) = code[brace..].find('}') else {
+            break;
+        };
+        let group = &code[brace..brace + end_rel];
+        if before_ok
+            && (contains_ident(group, "rename")
+                || contains_ident_pair(group, "self", "as")
+                || group.contains('*'))
+        {
+            return true;
+        }
+        import_start = brace + end_rel + 1;
+    }
+    has_fs_alias_import(code)
+}
+
+#[test]
+fn atomic_writes_use_the_shared_helper() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut offenders = Vec::new();
+    for path in production_rs_files(&src) {
+        if path.file_name().and_then(|n| n.to_str()) == Some("atomic_write.rs") {
+            continue;
+        }
+        let text = fs::read_to_string(&path).expect("source");
+        let code = strip_comments_and_strings(&strip_cfg_test_items(&text));
+        if has_raw_fs_rename(&code) {
+            offenders.push(
+                path.strip_prefix(&src)
+                    .expect("relative")
+                    .to_string_lossy()
+                    .replace('\\', "/"),
+            );
+        }
+    }
+    assert!(
+        offenders.is_empty(),
+        "production sources call or import fs::rename directly instead of crate::atomic_write: {offenders:?}"
+    );
+}
+
+#[test]
+fn ui_thread_writers_do_not_use_retrying_atomic_write() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    for name in ["window.rs", "stats_out.rs"] {
+        let text = fs::read_to_string(src.join(name)).expect("source");
+        let code = strip_comments_and_strings(&strip_cfg_test_items(&text));
+        assert!(
+            !code.contains("write_atomic("),
+            "{name} runs on the UI thread and must not call retrying write_atomic("
+        );
+    }
+
+    let e2e_report = fs::read_to_string(src.join("e2e_report.rs")).expect("e2e_report.rs");
+    let prod = strip_comments_and_strings(&strip_cfg_test_items(&e2e_report));
+    let fn_start = prod.find("pub fn write(&self").expect("FrameReport::write");
+    let fn_body = &prod[fn_start..];
+    let fn_end = fn_body.find("\n}").expect("end of impl FrameReport");
+    let write_fn = &fn_body[..fn_end];
+    assert!(
+        write_fn.contains("write_atomic_no_retry(") && !write_fn.contains("write_atomic("),
+        "FrameReport::write runs on the UI thread and must use write_atomic_no_retry, not retrying write_atomic"
+    );
+}
+
+#[test]
+fn raw_fs_rename_detector_catches_calls_and_imports() {
+    let check =
+        |src: &str| has_raw_fs_rename(&strip_comments_and_strings(&strip_cfg_test_items(src)));
+    assert!(check("let _ = fs::rename(a, b);"));
+    assert!(check("let _ = std::fs::rename(a, b);"));
+    assert!(check("let _ = tokio::fs::rename(a, b);"));
+    assert!(check("use std::fs::rename;"));
+    assert!(check("use std::fs::{File, rename as mv};"));
+    assert!(check("use std::fs as f;"));
+    assert!(check("use std::{fs as f, io};"));
+    assert!(check("use std::fs::{self as f};"));
+    assert!(check("use std::fs::{File, self as f};"));
+    assert!(check("use std::fs::*;"));
+    assert!(!check(r#"let msg = "std::fs::rename failed";"#));
+    assert!(!check(r##"let raw = r#"use std::fs::*;"#;"##));
+    assert!(!check(r#"let bytes = b"fs::rename(a, b)";"#));
+    assert!(!check("/* fs::rename(a, b); */"));
+    assert!(!check("let _ = rename_with_retry(a, b);"));
+    assert!(!check("use std::fs::{File, read};"));
+    assert!(!check("use std::fs;"));
+    assert!(!check("let x = fs as usize;"));
+}
+
+#[test]
+fn strip_cfg_test_items_keeps_production_code_after_test_modules() {
+    let sample = r###"
+#[cfg(test)]
+use crate::atomic_write::rename_with_retry;
+
+#[cfg(test)]
+mod out_of_line_tests;
+
+pub fn prod_after_out_of_line_mod() {
+    let _ = std::process::Command::new("caught-after-decl");
+}
+
+#[allow(dead_code)] #[cfg(test)] mod mid_file_inline {
+    fn helper() {
+        let brace = "}";
+        let raw = r#"}"#;
+        let ch = '}';
+        /* nested /* } */ comment */
+        let _ = std::process::Command::new("allowed-in-mid-mod");
+    }
+}
+
+pub fn prod_after_inline_mod() {
+    let _ = std::fs::rename("a", "b");
+}
+
+#[cfg(
+    all(
+        windows,
+        test,
+    )
+)]
+#[allow(dead_code)]
+fn win_test_helper() {
+    let _ = std::process::Command::new("allowed-in-test-fn");
+}
+
+#[cfg(not(test))]
+pub fn prod_only_fn() {
+    let _ = std::process::Command::new("kept-not-test");
+}
+
+#[cfg(any(test, windows))]
+pub fn shared_prod_fn() {
+    let _ = std::process::Command::new("kept-any-test");
+}
+
+#[cfg(test)]
+pub mod tests {
+    #[test]
+    fn ok_in_tests() {
+        let _ = std::process::Command::new("allowed-in-final-mod");
+    }
+}
+"###;
+    let stripped = strip_cfg_test_items(sample);
+    assert!(
+        stripped.contains("caught-after-decl"),
+        "production code after `#[cfg(test)] mod foo;` must remain scanned"
+    );
+    assert!(
+        stripped.contains("std::fs::rename("),
+        "production code after mid-file inline `#[cfg(test)] mod` must remain scanned"
+    );
+    assert!(
+        stripped.contains("kept-not-test"),
+        "`#[cfg(not(test))]` production code must not be stripped"
+    );
+    assert!(
+        stripped.contains("kept-any-test"),
+        "`#[cfg(any(test, ...))]` production code must not be stripped"
+    );
+    assert!(
+        !stripped.contains("rename_with_retry"),
+        "`#[cfg(test)] use` must be stripped"
+    );
+    assert!(
+        !stripped.contains("allowed-in-mid-mod"),
+        "inline `#[cfg(test)] mod` with same-line stacked attribute must be stripped"
+    );
+    assert!(
+        !stripped.contains("allowed-in-test-fn"),
+        "multi-line `#[cfg(all(windows, test))] fn` must be stripped"
+    );
+    assert!(
+        !stripped.contains("allowed-in-final-mod"),
+        "trailing `#[cfg(test)] pub mod tests` must be stripped"
+    );
+}
+
+#[test]
+fn strip_comments_and_strings_excludes_literals_and_block_comments() {
+    let sample = r###"
+let a = "std::fs::rename failed";
+let b = r#"Command::new("not-code")"#;
+let c = b"from_xrgb";
+let d = '}';
+/* fs::rename("x", "y"); /* nested Command::new("z") */ */
+// gliff_proto::msg::FEATURES
+let real = keep_me();
+"###;
+    let code = strip_comments_and_strings(sample);
+    assert!(!code.contains("fs::rename"));
+    assert!(!code.contains("Command::new"));
+    assert!(!code.contains("from_xrgb"));
+    assert!(!code.contains("FEATURES"));
+    assert!(code.contains("keep_me()"));
+}
+
 fn all_rs_files(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
@@ -340,35 +1202,6 @@ fn all_rs_files(dir: &Path) -> Vec<PathBuf> {
 
 fn is_ident_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
-}
-
-fn raw_string_open(chars: &[char], i: usize) -> Option<(usize, usize)> {
-    let j = if (chars[i] == 'b' || chars[i] == 'c') && chars.get(i + 1) == Some(&'r') {
-        i + 1
-    } else if chars[i] == 'r' {
-        i
-    } else {
-        return None;
-    };
-    if i > 0 && is_ident_char(chars[i - 1]) {
-        return None;
-    }
-    let mut k = j + 1;
-    while chars.get(k) == Some(&'#') {
-        k += 1;
-    }
-    (chars.get(k) == Some(&'"')).then_some((k, k - (j + 1)))
-}
-
-fn char_lit_end(chars: &[char], i: usize) -> Option<usize> {
-    if chars.get(i + 1) == Some(&'\\') {
-        let mut j = i + 2;
-        while j < chars.len() && chars[j] != '\'' {
-            j += 1;
-        }
-        return (j < chars.len()).then_some(j + 1);
-    }
-    (chars.get(i + 2) == Some(&'\'')).then_some(i + 3)
 }
 
 fn has_banned_marker(body: &str) -> bool {
@@ -403,135 +1236,84 @@ fn has_allowed_tag(stripped: &str) -> bool {
 }
 
 fn comment_policy_violations(source: &str) -> Vec<(usize, String)> {
-    let chars: Vec<char> = source.chars().collect();
-    let n = chars.len();
-    let mut i = 0;
     let mut line = 1usize;
     let mut line_start = 0usize;
     let mut code_on_line = false;
     let mut tagged_at: Option<(usize, usize)> = None;
     let mut bad = Vec::new();
 
-    while i < n {
-        let c = chars[i];
-        let nxt = chars.get(i + 1).copied();
-        if c == '\n' {
-            line += 1;
-            line_start = i + 1;
-            code_on_line = false;
-            i += 1;
-        } else if c == '/' && nxt == Some('/') {
-            let start = i;
-            while i < n && chars[i] != '\n' {
-                i += 1;
-            }
-            let raw: String = chars[start..i].iter().collect();
-            let doc =
-                (raw.starts_with("///") && !raw.starts_with("////")) || raw.starts_with("//!");
-            let body = if doc { &raw[3..] } else { &raw[2..] };
-            let col = start - line_start;
-            if has_banned_marker(body) {
-                bad.push((line, format!("banned marker: {}", body.trim())));
-                tagged_at = None;
-            } else if doc {
-                tagged_at = None;
-            } else {
-                let stripped = body.trim();
-                let continues =
-                    !code_on_line && tagged_at.is_some_and(|(tc, tl)| tc == col && line == tl + 1);
-                if continues {
-                    tagged_at = Some((col, line));
-                } else if has_allowed_tag(stripped) {
-                    tagged_at = if code_on_line {
-                        None
-                    } else {
-                        Some((col, line))
-                    };
-                } else {
-                    tagged_at = None;
-                    bad.push((line, format!("untagged comment: {}", stripped)));
-                }
-            }
-        } else if c == '/' && nxt == Some('*') {
-            let start = i;
-            let mut depth = 0usize;
-            while i < n {
-                if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
-                    depth += 1;
-                    i += 2;
-                } else if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
-                    depth -= 1;
-                    i += 2;
-                    if depth == 0 {
-                        break;
-                    }
-                } else {
-                    if chars[i] == '\n' {
+    for span in lex_rust(source) {
+        let text = &source[span.start..span.end];
+        match span.kind {
+            SpanKind::Code => {
+                for (off, ch) in text.char_indices() {
+                    if ch == '\n' {
                         line += 1;
-                        line_start = i + 1;
+                        line_start = span.start + off + 1;
+                        code_on_line = false;
+                    } else if !ch.is_whitespace() {
+                        code_on_line = true;
                     }
-                    i += 1;
                 }
             }
-            let raw: String = chars[start..i].iter().collect();
-            let doc =
-                (raw.starts_with("/**") && !raw.starts_with("/**/")) || raw.starts_with("/*!");
-            let body = raw
-                .strip_prefix("/*")
-                .and_then(|s| s.strip_suffix("*/"))
-                .unwrap_or(&raw);
-            if has_banned_marker(body) {
-                bad.push((line, format!("banned marker: {}", body.trim())));
-            } else if !doc && !has_allowed_tag(body.trim()) {
-                bad.push((line, format!("untagged block comment: {}", body.trim())));
-            }
-            tagged_at = None;
-            code_on_line = true;
-        } else if let Some((quote_at, hashes)) = raw_string_open(&chars, i) {
-            let mut j = quote_at + 1;
-            while j < n {
-                if chars[j] == '\n' {
-                    line += 1;
-                    line_start = j + 1;
+            SpanKind::StringLit | SpanKind::CharLit => {
+                for (off, ch) in text.char_indices() {
+                    if ch == '\n' {
+                        line += 1;
+                        line_start = span.start + off + 1;
+                    }
                 }
-                if chars[j] == '"'
-                    && chars[j + 1..]
-                        .iter()
-                        .take(hashes)
-                        .filter(|&&ch| ch == '#')
-                        .count()
-                        == hashes
-                {
-                    j += 1 + hashes;
-                    break;
-                }
-                j += 1;
-            }
-            code_on_line = true;
-            i = j;
-        } else if c == '"' {
-            i += 1;
-            while i < n && chars[i] != '"' {
-                if chars[i] == '\n' {
-                    line += 1;
-                    line_start = i + 1;
-                }
-                i += if chars[i] == '\\' { 2 } else { 1 };
-            }
-            if i < n {
-                i += 1;
-            }
-            code_on_line = true;
-        } else if c == '\''
-            && let Some(end) = char_lit_end(&chars, i)
-        {
-            code_on_line = true;
-            i = end;
-        } else {
-            if !c.is_whitespace() {
                 code_on_line = true;
             }
-            i += 1;
+            SpanKind::LineComment => {
+                let doc = (text.starts_with("///") && !text.starts_with("////"))
+                    || text.starts_with("//!");
+                let body = if doc { &text[3..] } else { &text[2..] };
+                let col = source[line_start..span.start].chars().count();
+                if has_banned_marker(body) {
+                    bad.push((line, format!("banned marker: {}", body.trim())));
+                    tagged_at = None;
+                } else if doc {
+                    tagged_at = None;
+                } else {
+                    let stripped = body.trim();
+                    let continues = !code_on_line
+                        && tagged_at.is_some_and(|(tc, tl)| tc == col && line == tl + 1);
+                    if continues {
+                        tagged_at = Some((col, line));
+                    } else if has_allowed_tag(stripped) {
+                        tagged_at = if code_on_line {
+                            None
+                        } else {
+                            Some((col, line))
+                        };
+                    } else {
+                        tagged_at = None;
+                        bad.push((line, format!("untagged comment: {}", stripped)));
+                    }
+                }
+            }
+            SpanKind::BlockComment => {
+                for (off, ch) in text.char_indices() {
+                    if ch == '\n' {
+                        line += 1;
+                        line_start = span.start + off + 1;
+                    }
+                }
+                let doc = (text.starts_with("/**") && !text.starts_with("/**/"))
+                    || text.starts_with("/*!");
+                let body = text
+                    .strip_prefix("/*")
+                    .and_then(|s| s.strip_suffix("*/"))
+                    .unwrap_or(text);
+                if has_banned_marker(body) {
+                    bad.push((line, format!("banned marker: {}", body.trim())));
+                } else if !doc && !has_allowed_tag(body.trim()) {
+                    bad.push((line, format!("untagged block comment: {}", body.trim())));
+                }
+                tagged_at = None;
+                code_on_line = true;
+            }
         }
     }
     bad
