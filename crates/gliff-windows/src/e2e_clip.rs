@@ -262,12 +262,15 @@ impl Loop {
                 mime_types,
                 files,
             } => {
-                if serial == 0 || (mime_types.is_empty() && files.is_empty()) {
+                if serial == 0 {
                     return;
                 }
                 let _ = self
                     .input
                     .send(EngineIn::Command(Command::SawServerOffer(serial)));
+                if mime_types.is_empty() && files.is_empty() {
+                    return;
+                }
                 self.take_remote(serial, &mime_types, &files, events);
             }
             HostEventKind::Transfer => {}
@@ -753,5 +756,48 @@ mod tests {
         assert!(!paths_match_offer(&offer, &paths));
         assert!(!paths_match_offer(&path.join("missing"), &paths));
         let _ = std::fs::remove_dir_all(&path);
+    }
+
+    #[test]
+    fn empty_remote_offer_still_sends_saw_server_offer_when_serial_is_nonzero() {
+        let path = dir("empty-remote-ack");
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (bridge, host) = super::E2eClip::start(path.clone(), tx).expect("start e2e clip");
+
+        host.event(crate::clip_engine::HostEvent::RemoteOffer {
+            serial: 0,
+            mime_types: Vec::new(),
+            files: Vec::new(),
+        });
+        host.event(crate::clip_engine::HostEvent::RemoteOffer {
+            serial: 7,
+            mime_types: Vec::new(),
+            files: Vec::new(),
+        });
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut saw = Vec::new();
+        while std::time::Instant::now() < deadline {
+            while let Ok(msg) = rx.try_recv() {
+                if let crate::clip_link::EngineIn::Command(
+                    crate::clip_engine::Command::SawServerOffer(serial),
+                ) = msg
+                {
+                    saw.push(serial);
+                }
+            }
+            if !saw.is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        bridge.stop();
+        let _ = std::fs::remove_dir_all(&path);
+
+        assert_eq!(
+            saw,
+            vec![7],
+            "non-zero empty RemoteOffer must acknowledge SawServerOffer(7), and serial 0 must not"
+        );
     }
 }
