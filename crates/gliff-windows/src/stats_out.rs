@@ -439,10 +439,11 @@ impl ClientStats {
         serde_json::from_str(text)
     }
 
-    /// Writes `path` through a temporary sibling and a rename, so a reader
-    /// never sees half a file.
+    /// Writes `path` through a temporary sibling and a single rename with no
+    /// retry sleep, so a reader never sees half a file and the UI thread never
+    /// blocks on a transient lock.
     pub fn write(&self, path: &Path) -> io::Result<()> {
-        crate::atomic_write::write_atomic(path, self.to_json().as_bytes())
+        crate::atomic_write::write_atomic_no_retry(path, self.to_json().as_bytes())
     }
 }
 
