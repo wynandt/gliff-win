@@ -39,14 +39,105 @@ fn production_rs_files(dir: &Path) -> Vec<PathBuf> {
     out
 }
 
-fn non_test_prefix(source: &str) -> &str {
-    let a = source.find("#[cfg(test)]");
-    let b = source.find("#[cfg(all(test,");
-    match (a, b) {
-        (Some(x), Some(y)) => &source[..x.min(y)],
-        (Some(x), None) | (None, Some(x)) => &source[..x],
-        (None, None) => source,
+fn skip_ws_comments_and_attrs(bytes: &[u8], mut i: usize) -> usize {
+    let n = bytes.len();
+    loop {
+        while i < n && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i + 1 < n && bytes[i] == b'/' && bytes[i + 1] == b'/' {
+            i += 2;
+            while i < n && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if i + 1 < n && bytes[i] == b'/' && bytes[i + 1] == b'*' {
+            i += 2;
+            let mut depth = 1usize;
+            while i + 1 < n && depth > 0 {
+                if bytes[i] == b'/' && bytes[i + 1] == b'*' {
+                    depth += 1;
+                    i += 2;
+                } else if bytes[i] == b'*' && bytes[i + 1] == b'/' {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        if i + 1 < n && bytes[i] == b'#' && bytes[i + 1] == b'[' {
+            i = skip_balanced(bytes, i + 1, b'[', b']');
+            continue;
+        }
+        return i;
     }
+}
+
+fn skip_balanced(bytes: &[u8], open_at: usize, open: u8, close: u8) -> usize {
+    let mut depth = 0usize;
+    let mut i = open_at;
+    while i < bytes.len() {
+        if bytes[i] == open {
+            depth += 1;
+        } else if bytes[i] == close {
+            depth -= 1;
+            if depth == 0 {
+                return i + 1;
+            }
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+fn followed_by_mod(bytes: &[u8], attr_end: usize) -> bool {
+    let mut i = skip_ws_comments_and_attrs(bytes, attr_end);
+    if bytes[i..].starts_with(b"pub")
+        && bytes
+            .get(i + 3)
+            .is_some_and(|&b| b.is_ascii_whitespace() || b == b'(')
+    {
+        i += 3;
+        i = skip_ws_comments_and_attrs(bytes, i);
+        if bytes.get(i) == Some(&b'(') {
+            i = skip_balanced(bytes, i, b'(', b')');
+            i = skip_ws_comments_and_attrs(bytes, i);
+        }
+    }
+    bytes[i..].starts_with(b"mod") && bytes.get(i + 3).is_some_and(u8::is_ascii_whitespace)
+}
+
+fn non_test_prefix(source: &str) -> &str {
+    let bytes = source.as_bytes();
+    let mut cursor = 0;
+    while cursor < source.len() {
+        let rest = &source[cursor..];
+        let next = match (rest.find("#[cfg(test)]"), rest.find("#[cfg(all(test,")) {
+            (Some(x), Some(y)) => Some(x.min(y)),
+            (Some(x), None) | (None, Some(x)) => Some(x),
+            (None, None) => None,
+        };
+        let Some(rel) = next else {
+            return source;
+        };
+        let attr_start = cursor + rel;
+        let attr_end = skip_balanced(bytes, attr_start + 1, b'[', b']');
+        let line_start = bytes[..attr_start]
+            .iter()
+            .rposition(|&b| b == b'\n')
+            .map_or(0, |p| p + 1);
+        let at_line_start = bytes[line_start..attr_start]
+            .iter()
+            .all(u8::is_ascii_whitespace);
+        if at_line_start && followed_by_mod(bytes, attr_end) {
+            return &source[..attr_start];
+        }
+        cursor = attr_end;
+    }
+    source
 }
 
 fn strip_comments(source: &str) -> String {
@@ -321,6 +412,53 @@ fn cli_flags_and_version_match_readme() {
     );
 }
 
+fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn contains_ident(text: &str, needle: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut start = 0;
+    while let Some(rel) = text[start..].find(needle) {
+        let pos = start + rel;
+        let before_ok = pos == 0 || !is_ident_byte(bytes[pos - 1]);
+        let after = pos + needle.len();
+        let after_ok = after == bytes.len() || !is_ident_byte(bytes[after]);
+        if before_ok && after_ok {
+            return true;
+        }
+        start = after;
+    }
+    false
+}
+
+fn has_raw_fs_rename(code: &str) -> bool {
+    let bytes = code.as_bytes();
+    let mut start = 0;
+    while let Some(rel) = code[start..].find("fs::rename") {
+        let pos = start + rel;
+        let before_ok = pos == 0 || !is_ident_byte(bytes[pos - 1]);
+        let after = pos + "fs::rename".len();
+        let after_ok = after == bytes.len() || !is_ident_byte(bytes[after]);
+        if before_ok && after_ok {
+            return true;
+        }
+        start = after;
+    }
+    let mut import_start = 0;
+    while let Some(rel) = code[import_start..].find("fs::{") {
+        let brace = import_start + rel + "fs::{".len();
+        let Some(end_rel) = code[brace..].find('}') else {
+            break;
+        };
+        if contains_ident(&code[brace..brace + end_rel], "rename") {
+            return true;
+        }
+        import_start = brace + end_rel + 1;
+    }
+    false
+}
+
 #[test]
 fn atomic_writes_use_the_shared_helper() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -331,7 +469,7 @@ fn atomic_writes_use_the_shared_helper() {
         }
         let text = fs::read_to_string(&path).expect("source");
         let code = strip_comments(non_test_prefix(&text));
-        if code.contains("fs::rename(") {
+        if has_raw_fs_rename(&code) {
             offenders.push(
                 path.strip_prefix(&src)
                     .expect("relative")
@@ -342,7 +480,56 @@ fn atomic_writes_use_the_shared_helper() {
     }
     assert!(
         offenders.is_empty(),
-        "production sources call fs::rename directly instead of crate::atomic_write: {offenders:?}"
+        "production sources call or import fs::rename directly instead of crate::atomic_write: {offenders:?}"
+    );
+}
+
+#[test]
+fn raw_fs_rename_detector_catches_calls_and_imports() {
+    assert!(has_raw_fs_rename("let _ = fs::rename(a, b);"));
+    assert!(has_raw_fs_rename("let _ = std::fs::rename(a, b);"));
+    assert!(has_raw_fs_rename("use std::fs::rename;"));
+    assert!(has_raw_fs_rename("use std::fs::{File, rename as mv};"));
+    assert!(!has_raw_fs_rename("let _ = rename_with_retry(a, b);"));
+    assert!(!has_raw_fs_rename("use std::fs::{File, read};"));
+}
+
+#[test]
+fn non_test_prefix_ignores_early_cfg_test_items() {
+    let sample = r#"
+#[cfg(test)]
+use crate::atomic_write::rename_with_retry;
+
+#[cfg(test)]
+fn helper() {}
+
+pub fn prod() {
+    let _ = std::process::Command::new("bad");
+    let _ = std::fs::rename("a", "b");
+}
+
+#[cfg(test)]
+// comment before test module
+#[allow(dead_code)]
+pub mod tests {
+    #[test]
+    fn ok_in_tests() {
+        let _ = std::process::Command::new("allowed-in-tests");
+    }
+}
+"#;
+    let prefix = non_test_prefix(sample);
+    assert!(
+        prefix.contains("Command::new(\"bad\")"),
+        "early `#[cfg(test)] use` must not truncate production code before `mod tests`"
+    );
+    assert!(
+        prefix.contains("std::fs::rename("),
+        "early `#[cfg(test)] use` must not hide production fs::rename calls"
+    );
+    assert!(
+        !prefix.contains("allowed-in-tests"),
+        "test module after `#[cfg(test)] mod tests` must still be excluded"
     );
 }
 

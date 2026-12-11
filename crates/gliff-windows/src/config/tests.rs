@@ -7,8 +7,9 @@ use super::FileGuard;
 use super::Read;
 use super::keep_copy;
 use super::read_file;
-use super::rename_with_retry;
 use super::write_atomic_checked;
+use crate::atomic_write::rename_with_retry;
+use crate::atomic_write::temporary_name;
 use crate::test_dir::TestDir;
 
 fn write_atomic(path: &std::path::Path, text: &str) -> Result<(), super::FileError> {
@@ -121,8 +122,8 @@ fn a_failed_write_keeps_the_old_file_and_leaves_no_temporary() {
 fn two_writes_to_one_file_use_different_temporary_names() {
     let dir = temp();
     let file = dir.path().join("a.toml");
-    let first = super::temporary_name(&file);
-    let second = super::temporary_name(&file);
+    let first = temporary_name(&file);
+    let second = temporary_name(&file);
     assert_ne!(first, second);
     for name in [first, second] {
         let name = name

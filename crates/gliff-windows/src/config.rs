@@ -15,10 +15,6 @@ use std::path::PathBuf;
 
 use crate::atomic_write::is_transient;
 use crate::atomic_write::is_transient_on;
-#[cfg(test)]
-use crate::atomic_write::rename_with_retry;
-#[cfg(test)]
-use crate::atomic_write::temporary_name;
 use crate::atomic_write::with_suffix;
 use crate::atomic_write::write_atomic_synced_checked;
 use crate::history::HostTarget;
