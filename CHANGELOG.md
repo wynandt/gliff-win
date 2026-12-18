@@ -7,6 +7,14 @@ release, see [CONTRIBUTING.md](CONTRIBUTING.md#releasing).
 
 ## [Unreleased]
 
+- The native title bar follows Windows' app light or dark appearance.
+  After the top-level window is created and before it is shown, and again
+  when that appearance or a contrast theme changes, the client asks the
+  Desktop Window Manager for a dark caption only when the app colour mode
+  is dark and no contrast theme is on. A contrast theme keeps its own
+  caption. A failed theme read or an unsupported request is logged and the
+  window still opens. The tab strip is unchanged.
+  Part of #124. #124 stays open.
 - **Client-driven key repeat (`client-repeat`).** The client advertises
   `client-repeat` in `Hello` (requires a `gliff-server` build with upstream
   pull request #210, not yet in v0.5.1). When the server's `HelloAck` also

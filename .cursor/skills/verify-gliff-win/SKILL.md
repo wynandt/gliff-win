@@ -19,4 +19,4 @@ Run it only with a host the operator named. It keeps files under `%LOCALAPPDATA%
 
 ## What is still a person at the machine
 
-The [feature map](features) marks journeys that this script does not cover: the real Windows clipboard, the keyboard hook, the tab strip, menus, and the failure panel. Do not report those as passed because `scripts/e2e.ps1` or a host-only `scripts/check` succeeded.
+The [feature map](features) marks journeys that this script does not cover: the real Windows clipboard, the keyboard hook, the tab strip, menus, the failure panel, and the native caption colour. Do not report those as passed because `scripts/e2e.ps1` or a host-only `scripts/check` succeeded.
