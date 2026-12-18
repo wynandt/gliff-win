@@ -305,11 +305,14 @@ including a change made while the window was in the background. Those two
 keys stay on Windows, so the remote lock is set to the Windows state and is
 not toggled a second time by the key itself. On an older server the client
 still forwards the keys and does not send the state. With Num Lock on in
-Windows, the keypad can then arrive as arrow and navigation keys. On a server
-that lists `client-repeat`, Windows drives key repeat for held non-modifier
-keys so a delayed key release cannot cause runaway repeats on the remote
-machine; on an older server, repeated presses for held keys are dropped so
-the remote compositor repeats them once.
+Windows, the keypad can then arrive as arrow and navigation keys.
+
+On a `gliff-server` build that lists `client-repeat` (upstream pull request
+#210, not yet in v0.5.1), Windows drives key repeat for held non-modifier,
+non-lock keys: repeat delay and rate follow Windows settings, and a delayed
+key release cannot cause runaway repeats on the remote machine. On an older
+server, repeated presses for held keys are dropped so the remote's own
+repeat is not doubled.
 
 | Chord | What it does |
 |---|---|

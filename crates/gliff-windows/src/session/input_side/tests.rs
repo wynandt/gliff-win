@@ -348,6 +348,7 @@ fn the_fake_shifts_around_a_keypad_key_are_not_sent_modelled() {
                 raw(vk, real_scan, prefix, Press::Down, 0),
                 raw(vk, fake_scan, prefix, Press::Up, 100),
                 raw(0x26, 0x48, Prefix::None, Press::Down, 100),
+                raw(0x26, 0x48, Prefix::None, Press::Down, 130),
                 raw(0x26, 0x48, Prefix::None, Press::Up, 150),
                 raw(vk, real_scan, prefix, Press::Down, 150),
                 raw(vk, real_scan, prefix, Press::Up, 400),
@@ -355,15 +356,24 @@ fn the_fake_shifts_around_a_keypad_key_are_not_sent_modelled() {
             .into_iter()
             .flat_map(|k| s.key(k).msgs)
             .collect();
-            assert_eq!(
-                wire,
-                vec![
+            let expected = match mode {
+                RepeatMode::Remote => vec![
                     key(code, true),
                     key(72, true),
                     key(72, false),
-                    key(code, false)
+                    key(code, false),
                 ],
-                "Shift {code} stays down through the fake Up and its restoring Down ({mode:?})"
+                RepeatMode::Client => vec![
+                    key(code, true),
+                    key(72, true),
+                    key(72, true),
+                    key(72, false),
+                    key(code, false),
+                ],
+            };
+            assert_eq!(
+                wire, expected,
+                "Shift {code} stays down through the fake Up and its restoring Down while keypad repeats follow {mode:?}"
             );
         }
     }

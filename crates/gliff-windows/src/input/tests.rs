@@ -628,11 +628,25 @@ fn client_repeat_keeps_modifiers_and_lock_keys_from_repeating() {
         t += 50;
         let flushed = p.tick(t);
         t += 50;
-        assert!(
-            initial == KeyOutcome::Send(vec![ev(code, Press::Down)])
-                || flushed == KeyOutcome::Send(vec![ev(code, Press::Down)]),
-            "initial Down for {code}"
-        );
+        if code == Evdev::LEFT_CTRL.0 {
+            assert_eq!(
+                initial,
+                KeyOutcome::Nothing,
+                "left Ctrl waits for AltGr filter before firing"
+            );
+            assert_eq!(
+                flushed,
+                KeyOutcome::Send(vec![ev(code, Press::Down)]),
+                "left Ctrl fires on tick"
+            );
+        } else {
+            assert_eq!(
+                initial,
+                KeyOutcome::Send(vec![ev(code, Press::Down)]),
+                "initial Down fires immediately for {code}"
+            );
+            assert_eq!(flushed, KeyOutcome::Nothing, "no pending tick for {code}");
+        }
         let repeat = p.push(raw(vk, scan, prefix, Press::Down, t));
         t += 50;
         let repeat_tick = p.tick(t);
@@ -653,7 +667,7 @@ fn client_repeat_keeps_modifiers_and_lock_keys_from_repeating() {
 }
 
 #[test]
-fn client_repeat_forwards_syskeydown_repeats_while_holding_alt() {
+fn client_repeat_forwards_left_repeats_while_holding_alt() {
     let mut p = pipeline();
     p.set_repeat_mode(RepeatMode::Client);
 

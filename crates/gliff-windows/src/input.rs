@@ -3,6 +3,7 @@
 //! on Windows (injected keys and media keys), the table, the release chord,
 //! and the held-key state.
 
+use std::collections::BTreeSet;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
@@ -188,6 +189,10 @@ pub struct KeyPipeline {
     /// Whether the server listed `client-repeat` and wants Windows auto-repeat
     /// Down events for already-held non-modifier, non-lock keys.
     repeat_mode: RepeatMode,
+    /// Keys held before `HelloAck` whose initial Down was never sent to the
+    /// remote. Their repeats and final Up are swallowed so a key held across
+    /// the handshake neither starts repeating mid-hold nor sends a stray Up.
+    pre_ack_held: BTreeSet<Evdev>,
     /// The key whose Down completed the stand-in chord and has not had its
     /// Up yet, so its auto-repeats do not send Super+L again.
     stand_in_trigger: Option<Evdev>,
@@ -203,6 +208,7 @@ impl KeyPipeline {
             stand_in: None,
             lock_sync: false,
             repeat_mode: RepeatMode::Remote,
+            pre_ack_held: BTreeSet::new(),
             stand_in_trigger: None,
         }
     }
@@ -214,6 +220,8 @@ impl KeyPipeline {
         if on {
             self.keys.forget(Evdev::CAPS_LOCK);
             self.keys.forget(Evdev::NUM_LOCK);
+            self.pre_ack_held.remove(&Evdev::CAPS_LOCK);
+            self.pre_ack_held.remove(&Evdev::NUM_LOCK);
         }
         self.lock_sync = on;
     }
@@ -228,8 +236,21 @@ impl KeyPipeline {
     }
 
     /// How repeated Down events for already-held keys are handled.
+    #[cfg(test)]
     pub fn repeat_mode(&self) -> RepeatMode {
         self.repeat_mode
+    }
+
+    /// Moves every key currently held into the pre-`HelloAck` suppressed set,
+    /// because its initial Down was never sent to the remote. Further repeats
+    /// and the eventual Up are dropped until the key is released and pressed
+    /// again after the handshake.
+    pub fn suppress_pre_ack_keys(&mut self) {
+        self.altgr.reset();
+        self.stand_in_trigger = None;
+        for event in self.keys.release_all() {
+            self.pre_ack_held.insert(event.key);
+        }
     }
 
     /// Turns on the Super+L stand-in chord (see [`Self::stand_in`]).
@@ -280,6 +301,7 @@ impl KeyPipeline {
     pub fn release_all(&mut self) -> Vec<KeyEvent> {
         self.altgr.reset();
         self.stand_in_trigger = None;
+        self.pre_ack_held.clear();
         self.keys.release_all()
     }
 
@@ -313,6 +335,7 @@ impl KeyPipeline {
                     key,
                     press: Press::Up,
                 };
+                self.pre_ack_held.remove(&key);
                 let _ = self.keys.apply(up);
                 up
             })
@@ -326,6 +349,12 @@ impl KeyPipeline {
                 continue;
             };
             if self.lock_sync && matches!(code, Evdev::CAPS_LOCK | Evdev::NUM_LOCK) {
+                continue;
+            }
+            if self.pre_ack_held.contains(&code) {
+                if key.press == Press::Up {
+                    self.pre_ack_held.remove(&code);
+                }
                 continue;
             }
             let event = KeyEvent {

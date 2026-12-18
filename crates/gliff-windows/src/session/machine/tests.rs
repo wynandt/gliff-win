@@ -1611,7 +1611,7 @@ mod input {
     }
 
     #[test]
-    fn reconnect_across_servers_with_different_repeat_features_does_not_leak_mode() {
+    fn a_fresh_core_for_a_server_without_client_repeat_does_not_inherit_client_repeat() {
         let mut modern = client_repeat_server();
         assert_eq!(modern.on_ui(key_a(Press::Down)), vec![key(30, true)]);
         assert_eq!(modern.on_ui(key_a(Press::Down)), vec![key(30, true)]);
@@ -1629,7 +1629,82 @@ mod input {
         assert_eq!(legacy.on_ui(key_a(Press::Down)), vec![key(30, true)]);
         assert!(
             legacy.on_ui(key_a(Press::Down)).is_empty(),
-            "a fresh session against a server without client-repeat drops repeats"
+            "a fresh Core against a server without client-repeat drops repeats"
+        );
+    }
+
+    #[test]
+    fn a_key_held_before_hello_ack_does_not_repeat_or_send_stray_up_after_client_repeat() {
+        let backspace = |press| UiCmd::Key(raw(0x08, 0x0e, Prefix::None, press));
+        let mut core = Core::new(PANEL);
+        assert!(
+            core.on_ui(backspace(Press::Down)).is_empty(),
+            "keys before HelloAck are not sent"
+        );
+        let _ = core.on_server(
+            hello_ack_listing(
+                PROTOCOL_VERSION,
+                true,
+                "gliff-1234",
+                vec!["lock-state".to_owned(), "client-repeat".to_owned()],
+            ),
+            Bytes::new(),
+            Bytes::new(),
+        );
+        let _ = core.on_server(
+            config((1920, 1080), (1920, 1080), 1000, 30),
+            Bytes::new(),
+            Bytes::new(),
+        );
+        assert_eq!(
+            core.stats().keys_down,
+            0,
+            "the remote never saw the pre-ack Down"
+        );
+        assert!(
+            core.on_ui(backspace(Press::Down)).is_empty(),
+            "auto-repeat of a key held across HelloAck must not start mid-hold on the remote"
+        );
+        assert!(
+            core.on_ui(backspace(Press::Down)).is_empty(),
+            "subsequent repeats stay suppressed until the key is released"
+        );
+        assert!(
+            core.on_ui(backspace(Press::Up)).is_empty(),
+            "releasing a key whose Down was never sent emits no stray Up"
+        );
+        assert_eq!(
+            core.on_ui(backspace(Press::Down)),
+            vec![key(14, true)],
+            "a fresh press after releasing the pre-ack hold is forwarded"
+        );
+        assert_eq!(
+            core.on_ui(backspace(Press::Down)),
+            vec![key(14, true)],
+            "repeats of the fresh post-ack press are forwarded under client-repeat"
+        );
+        assert_eq!(core.on_ui(backspace(Press::Up)), vec![key(14, false)]);
+
+        let mut core_bye = Core::new(PANEL);
+        assert!(core_bye.on_ui(backspace(Press::Down)).is_empty());
+        let _ = core_bye.on_server(
+            hello_ack_listing(
+                PROTOCOL_VERSION,
+                true,
+                "gliff-1234",
+                vec!["lock-state".to_owned(), "client-repeat".to_owned()],
+            ),
+            Bytes::new(),
+            Bytes::new(),
+        );
+        let bye = core_bye.on_ui(UiCmd::Bye);
+        assert_eq!(
+            bye,
+            vec![
+                send(ClientMsg::Bye),
+                Action::Ui(UiEvent::Ended(EndReason::Bye)),
+            ],
+            "Bye sends no stray Up for a key held only before HelloAck"
         );
     }
 

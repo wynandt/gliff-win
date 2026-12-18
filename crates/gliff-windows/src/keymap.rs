@@ -364,7 +364,9 @@ pub enum RepeatMode {
 }
 
 /// The keys held now, so an Up is sent only for a Down that was sent, and
-/// auto-repeat follows [`RepeatMode`] (upstream's `track_key`).
+/// repeated Down events follow [`RepeatMode`] (upstream's `track_key`
+/// forwards every press and `is_legacy_repeat` suppresses repeats when
+/// `client-repeat` was not negotiated).
 #[derive(Debug, Default)]
 pub struct KeyState {
     held: BTreeSet<Evdev>,

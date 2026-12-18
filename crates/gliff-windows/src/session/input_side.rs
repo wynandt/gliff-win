@@ -61,8 +61,15 @@ impl InputSide {
     }
 
     /// How repeated Down events for already-held keys are handled.
+    #[cfg(test)]
     pub fn repeat_mode(&self) -> RepeatMode {
         self.pipeline.repeat_mode()
+    }
+
+    /// Suppresses keys held before `HelloAck` until released (see
+    /// [`KeyPipeline::suppress_pre_ack_keys`]).
+    pub fn suppress_pre_ack_keys(&mut self) {
+        self.pipeline.suppress_pre_ack_keys();
     }
 
     /// One key from the hook (or the legacy-message watchdog).

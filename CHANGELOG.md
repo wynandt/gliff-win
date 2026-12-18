@@ -8,13 +8,16 @@ release, see [CONTRIBUTING.md](CONTRIBUTING.md#releasing).
 ## [Unreleased]
 
 - **Client-driven key repeat (`client-repeat`).** The client advertises
-  `client-repeat` in `Hello` (upstream pull request #210). When the server's
-  `HelloAck` also lists `client-repeat`, the client forwards Windows
-  auto-repeat key-downs for already-held non-modifier, non-lock keys while
-  keeping modifier/lock repeats suppressed and single-Up / focus-loss release
-  unchanged, preventing runaway remote repeats when a key release arrives
-  late. Against servers that do not list `client-repeat`, repeated presses
-  for held keys remain suppressed so remote compositor repeat is not doubled.
+  `client-repeat` in `Hello` (requires a `gliff-server` build with upstream
+  pull request #210, not yet in v0.5.1). When the server's `HelloAck` also
+  lists `client-repeat`, the client forwards Windows auto-repeat key-downs
+  for already-held non-modifier, non-lock keys (so repeat delay and rate
+  follow Windows settings) while keeping modifier/lock repeats suppressed,
+  suppressing keys held across `HelloAck` until released, and keeping
+  single-Up / focus-loss release unchanged, preventing runaway remote repeats
+  when a key release arrives late. Against older servers that do not list
+  `client-repeat`, repeated presses for held keys remain suppressed so the
+  remote's own repeat is not doubled.
   (Addresses [#152](https://github.com/wynandt/gliff-win/issues/152))
 - **Zero-copy D3D11 GPU decode and HLSL 4:4:4 presentation.** GPU decode now
   shares the presenter's multithread-protected Direct3D 11 video device so

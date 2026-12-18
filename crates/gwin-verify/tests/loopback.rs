@@ -311,7 +311,7 @@ fn a_server_that_advertises_client_repeat_receives_repeated_letter_downs() {
 
 #[test]
 fn a_server_without_client_repeat_drops_repeated_letter_downs() {
-    let (handle, log) = session("legacy-repeat");
+    let (handle, log) = session_with_env("legacy-repeat", "GWIN_FAKE_SERVER_FEATURES=lock-state");
     streaming(&handle);
     handle.send(key(0x41, 0x1e, Press::Down, 2000));
     handle.send(key(0x41, 0x1e, Press::Down, 2030));
@@ -346,7 +346,7 @@ fn a_server_without_client_repeat_drops_repeated_letter_downs() {
     assert_eq!(
         keys,
         vec![(30, true), (30, false)],
-        "default v0.5.0 server omits client-repeat, so repeated Downs are dropped: {seen:?}"
+        "a server omitting client-repeat drops repeated Downs: {seen:?}"
     );
     let bye = seen.last().expect("a last line");
     assert_eq!(bye["ev"], "bye", "{seen:?}");
