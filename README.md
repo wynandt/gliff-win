@@ -305,7 +305,11 @@ including a change made while the window was in the background. Those two
 keys stay on Windows, so the remote lock is set to the Windows state and is
 not toggled a second time by the key itself. On an older server the client
 still forwards the keys and does not send the state. With Num Lock on in
-Windows, the keypad can then arrive as arrow and navigation keys.
+Windows, the keypad can then arrive as arrow and navigation keys. On a server
+that lists `client-repeat`, Windows drives key repeat for held non-modifier
+keys so a delayed key release cannot cause runaway repeats on the remote
+machine; on an older server, repeated presses for held keys are dropped so
+the remote compositor repeats them once.
 
 | Chord | What it does |
 |---|---|

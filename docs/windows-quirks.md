@@ -214,6 +214,20 @@ otherwise.
   Windows does not toggle, and with Num Lock on locally the keypad can
   arrive as arrow and navigation keys
   ([KNOWN-ISSUES.md](../KNOWN-ISSUES.md)).
+- **Windows drives key repeat when the server lists `client-repeat`.**
+  The client advertises `client-repeat` in `Hello`
+  ([omacom/gliff#210](https://github.com/omacom/gliff/pull/210)). When the
+  server's `HelloAck` also lists `client-repeat`, the server disables remote
+  virtual-keyboard repeat so a delayed key-up cannot cause runaway repeats,
+  and the client forwards Windows auto-repeat key-downs (`WM_KEYDOWN` and
+  `WM_SYSKEYDOWN`) for already-held non-modifier, non-lock keys as repeated
+  `ClientMsg::Key { pressed: true }` messages while keeping the held-key set
+  unchanged. Modifiers and lock keys still suppress repeated key-downs because
+  Windows fires typematic repeats for held modifiers too, which would bounce
+  the modifier on the remote keyboard. A single key-up (or focus-loss /
+  release-all cleanup) ends the hold. When connected to an older server whose
+  `HelloAck` omits `client-repeat`, repeated key-downs for already-held keys
+  are dropped so remote compositor repeat is not doubled.
 - **Pause and NumLock share scan code 0x45.** Windows sets the extended flag
   (`LLKHF_EXTENDED` in the hook and bit 24 of `lParam` in key messages) on
   `VK_NUMLOCK` and clears it on `VK_PAUSE`, while a catch-all on 0x45 would
