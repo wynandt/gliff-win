@@ -157,13 +157,5 @@ pub fn applied_line(appearance: CaptionAppearance) -> Option<&'static str> {
     }
 }
 
-#[cfg(windows)]
-mod win;
-
-#[cfg(windows)]
-pub use win::apply;
-#[cfg(windows)]
-pub use win::on_message;
-
 #[cfg(test)]
 mod tests;

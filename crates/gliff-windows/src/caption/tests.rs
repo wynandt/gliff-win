@@ -214,7 +214,7 @@ fn the_caption_is_set_after_the_window_exists_and_before_it_is_shown() {
         .find("CreateWindowExW(")
         .expect("CreateWindowExW creates the HWND");
     let applied = body
-        .find("caption::apply(")
+        .find("caption_win::apply(")
         .expect("the caption is applied once the HWND exists");
     assert!(
         created < applied,
@@ -259,7 +259,7 @@ fn a_theme_message_reapplies_the_caption_on_the_ui_thread() {
         .find("fn on_message(")
         .expect("App::on_message is the UI-thread window procedure arm");
     assert!(
-        window[on_message..].contains("caption::on_message("),
+        window[on_message..].contains("caption_win::on_message("),
         "theme changes reapply the caption from the UI thread"
     );
 }

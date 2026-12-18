@@ -30,17 +30,18 @@ use windows::Win32::UI::WindowsAndMessaging::SPI_GETHIGHCONTRAST;
 use windows::Win32::UI::WindowsAndMessaging::SystemParametersInfoW;
 use windows::core::BOOL;
 
-use super::AppForeground;
-use super::Contrast;
-use super::Rgb;
-use super::WM_SETTINGCHANGE;
-use super::applied_line;
-use super::caption_appearance;
-use super::dwm_failure_line;
-use super::immersive_dark_mode;
-use super::preference_failure_line;
-use super::refreshes_caption;
-use super::setting_name;
+use crate::caption::AppForeground;
+use crate::caption::Contrast;
+use crate::caption::Rgb;
+use crate::caption::SettingName;
+use crate::caption::WM_SETTINGCHANGE;
+use crate::caption::applied_line;
+use crate::caption::caption_appearance;
+use crate::caption::dwm_failure_line;
+use crate::caption::immersive_dark_mode;
+use crate::caption::preference_failure_line;
+use crate::caption::refreshes_caption;
+use crate::caption::setting_name;
 
 /// Reads the theme and sets the caption. A failed read or a failed DWM
 /// call is logged. The caller still shows the window.
@@ -162,7 +163,7 @@ fn set_immersive_dark(hwnd: HWND, dark: bool) -> Result<(), String> {
     .map_err(|error| error.to_string())
 }
 
-fn setting_area(lparam: LPARAM) -> Option<super::SettingName> {
+fn setting_area(lparam: LPARAM) -> Option<SettingName> {
     if lparam.0 == 0 {
         return None;
     }

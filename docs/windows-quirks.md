@@ -737,7 +737,7 @@ Windows draws a standard Win32 title bar light until the app opts in, even
 when Settings is set to dark. That is the whole of the light caption: nothing
 in the client asked the Desktop Window Manager for a dark one.
 
-`caption::apply`, called from `create_window` after `CreateWindowExW` and
+`caption_win::apply`, called from `create_window` after `CreateWindowExW` and
 before `ShowWindow`, reads two facts and then calls `DwmSetWindowAttribute`
 with `DWMWA_USE_IMMERSIVE_DARK_MODE`:
 
