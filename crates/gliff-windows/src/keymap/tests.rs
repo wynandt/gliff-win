@@ -7,6 +7,7 @@ use super::ModifierSet;
 use super::ModifierSetError;
 use super::Prefix;
 use super::Press;
+use super::RepeatMode;
 use super::VK_NUMLOCK;
 use super::VK_PAUSE;
 use super::evdev;
@@ -264,6 +265,39 @@ fn key_state_drops_auto_repeat_and_stray_ups() {
     assert_eq!(state.apply(up(a)), Some(up(a)));
     assert_eq!(state.apply(up(a)), None, "an Up for a key never sent");
     assert!(state.is_empty(), "nothing held at the end");
+}
+
+#[test]
+fn key_state_forwards_repeats_in_client_mode_without_duplicating_hold() {
+    let mut state = KeyState::default();
+    let a = Evdev(30);
+    assert_eq!(state.apply_with(down(a), RepeatMode::Client), Some(down(a)));
+    assert_eq!(
+        state.apply_with(down(a), RepeatMode::Client),
+        Some(down(a)),
+        "repeated Down is forwarded under client-repeat"
+    );
+    assert_eq!(
+        state.apply_with(down(a), RepeatMode::Client),
+        Some(down(a)),
+        "subsequent repeats are forwarded too"
+    );
+    assert_eq!(state.len(), 1, "held set counts the key once");
+    assert_eq!(state.apply_with(up(a), RepeatMode::Client), Some(up(a)));
+    assert_eq!(
+        state.apply_with(up(a), RepeatMode::Client),
+        None,
+        "a stray second Up is still dropped"
+    );
+    assert!(state.is_empty(), "a single Up ends the hold");
+
+    assert_eq!(state.apply_with(down(a), RepeatMode::Client), Some(down(a)));
+    assert_eq!(state.apply_with(down(a), RepeatMode::Client), Some(down(a)));
+    assert_eq!(
+        state.release_all(),
+        vec![up(a)],
+        "release_all sends one Up after repeated Downs"
+    );
 }
 
 #[test]

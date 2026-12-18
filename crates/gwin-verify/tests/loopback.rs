@@ -32,12 +32,12 @@ impl Waker for Quiet {
     fn event(&self) {}
 }
 
-fn ssh_with_log(dir: &Path, log: &Path) -> PathBuf {
+fn ssh_with_env(dir: &Path, log: &Path, extra_env: &str) -> PathBuf {
     let wrapper = dir.join("ssh");
     std::fs::write(
         &wrapper,
         format!(
-            "#!/usr/bin/env bash\nGWIN_FAKE_INPUT_LOG={} exec {FAKE_SSH} \"$@\"\n",
+            "#!/usr/bin/env bash\nGWIN_FAKE_INPUT_LOG={} {extra_env} exec {FAKE_SSH} \"$@\"\n",
             log.display()
         ),
     )
@@ -48,14 +48,14 @@ fn ssh_with_log(dir: &Path, log: &Path) -> PathBuf {
     wrapper
 }
 
-fn session(name: &str) -> (SessionHandle, PathBuf) {
+fn session_with_env(name: &str, extra_env: &str) -> (SessionHandle, PathBuf) {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("loopback-{name}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("log dir");
     let log = dir.join("input.jsonl");
     let opts = Options {
         spec: SshSpec {
-            ssh: ssh_with_log(&dir, &log),
+            ssh: ssh_with_env(&dir, &log, extra_env),
             target: "verify@loopback".parse().expect("a target"),
             server_path: "gliff-server".to_owned(),
             mode: DesktopMode::Headless,
@@ -74,6 +74,10 @@ fn session(name: &str) -> (SessionHandle, PathBuf) {
         gpu_decode: false,
     };
     (start(opts, Arc::new(Quiet)).expect("start"), log)
+}
+
+fn session(name: &str) -> (SessionHandle, PathBuf) {
+    session_with_env(name, "")
 }
 
 fn streaming(handle: &SessionHandle) {
@@ -246,6 +250,107 @@ fn a_server_that_advertises_lock_state_gets_the_locks_and_not_the_lock_keys() {
         vec![30, 30],
         "Num Lock (69) and Caps Lock (58) are not forwarded: {seen:?}"
     );
+}
+
+#[test]
+fn a_server_that_advertises_client_repeat_receives_repeated_letter_downs() {
+    let (handle, log) = session_with_env(
+        "client-repeat",
+        "GWIN_FAKE_SERVER_FEATURES=lock-state,client-repeat",
+    );
+    streaming(&handle);
+    handle.send(key(0xa0, 0x2a, Press::Down, 1000));
+    handle.send(key(0xa0, 0x2a, Press::Down, 1030));
+    handle.send(key(0x41, 0x1e, Press::Down, 1040));
+    handle.send(key(0x41, 0x1e, Press::Down, 1070));
+    handle.send(key(0x41, 0x1e, Press::Down, 1100));
+    handle.send(key(0x41, 0x1e, Press::Up, 1130));
+    handle.send(key(0xa0, 0x2a, Press::Up, 1150));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !lines(&log)
+        .iter()
+        .any(|l| l["ev"] == "key" && l["code"] == 42 && l["down"] == false)
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the Shift Up never arrived: {:?}",
+            lines(&log)
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    handle.send(UiCmd::Bye);
+    let end = handle.join();
+    assert_eq!(end.ssh_exit, Some(0), "{end:?}");
+
+    let seen = lines(&log);
+    assert_eq!(
+        seen[0]["features"],
+        json!(["lock-state", "client-repeat"]),
+        "Hello advertises client-repeat on the wire: {seen:?}"
+    );
+    let keys: Vec<(u64, bool)> = of(&seen, "key")
+        .iter()
+        .map(|l| (l["code"].as_u64().expect("code"), l["down"] == true))
+        .collect();
+    assert_eq!(
+        keys,
+        vec![
+            (42, true),
+            (30, true),
+            (30, true),
+            (30, true),
+            (30, false),
+            (42, false),
+        ],
+        "letter repeats are forwarded while modifier repeats stay suppressed: {seen:?}"
+    );
+    let bye = seen.last().expect("a last line");
+    assert_eq!(bye["ev"], "bye", "{seen:?}");
+    assert_eq!(bye["held_keys"], json!([]));
+}
+
+#[test]
+fn a_server_without_client_repeat_drops_repeated_letter_downs() {
+    let (handle, log) = session_with_env("legacy-repeat", "GWIN_FAKE_SERVER_FEATURES=lock-state");
+    streaming(&handle);
+    handle.send(key(0x41, 0x1e, Press::Down, 2000));
+    handle.send(key(0x41, 0x1e, Press::Down, 2030));
+    handle.send(key(0x41, 0x1e, Press::Down, 2060));
+    handle.send(key(0x41, 0x1e, Press::Up, 2090));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !lines(&log)
+        .iter()
+        .any(|l| l["ev"] == "key" && l["code"] == 30 && l["down"] == false)
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the letter Up never arrived: {:?}",
+            lines(&log)
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    handle.send(UiCmd::Bye);
+    let end = handle.join();
+    assert_eq!(end.ssh_exit, Some(0), "{end:?}");
+
+    let seen = lines(&log);
+    assert_eq!(
+        seen[0]["features"],
+        json!(["lock-state", "client-repeat"]),
+        "Hello still advertises client-repeat to an older server: {seen:?}"
+    );
+    let keys: Vec<(u64, bool)> = of(&seen, "key")
+        .iter()
+        .map(|l| (l["code"].as_u64().expect("code"), l["down"] == true))
+        .collect();
+    assert_eq!(
+        keys,
+        vec![(30, true), (30, false)],
+        "a server omitting client-repeat drops repeated Downs: {seen:?}"
+    );
+    let bye = seen.last().expect("a last line");
+    assert_eq!(bye["ev"], "bye", "{seen:?}");
+    assert_eq!(bye["held_keys"], json!([]));
 }
 
 #[test]

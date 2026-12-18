@@ -3,6 +3,7 @@
 //! on Windows (injected keys and media keys), the table, the release chord,
 //! and the held-key state.
 
+use std::collections::BTreeSet;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
@@ -16,6 +17,7 @@ use crate::keymap::KeyEvent;
 use crate::keymap::KeyState;
 use crate::keymap::Prefix;
 use crate::keymap::Press;
+use crate::keymap::RepeatMode;
 use crate::keymap::evdev;
 
 /// What to do with keys that another program injected (decision 11).
@@ -184,6 +186,13 @@ pub struct KeyPipeline {
     stand_in: Option<Chord>,
     /// The server listed `lock-state`. Caps Lock and Num Lock are not sent.
     lock_sync: bool,
+    /// Whether the server listed `client-repeat` and wants Windows auto-repeat
+    /// Down events for already-held non-modifier, non-lock keys.
+    repeat_mode: RepeatMode,
+    /// Keys held before `HelloAck` whose initial Down was never sent to the
+    /// remote. Their repeats and final Up are swallowed so a key held across
+    /// the handshake neither starts repeating mid-hold nor sends a stray Up.
+    pre_ack_held: BTreeSet<Evdev>,
     /// The key whose Down completed the stand-in chord and has not had its
     /// Up yet, so its auto-repeats do not send Super+L again.
     stand_in_trigger: Option<Evdev>,
@@ -198,6 +207,8 @@ impl KeyPipeline {
             policy,
             stand_in: None,
             lock_sync: false,
+            repeat_mode: RepeatMode::Remote,
+            pre_ack_held: BTreeSet::new(),
             stand_in_trigger: None,
         }
     }
@@ -209,12 +220,37 @@ impl KeyPipeline {
         if on {
             self.keys.forget(Evdev::CAPS_LOCK);
             self.keys.forget(Evdev::NUM_LOCK);
+            self.pre_ack_held.remove(&Evdev::CAPS_LOCK);
+            self.pre_ack_held.remove(&Evdev::NUM_LOCK);
         }
         self.lock_sync = on;
     }
 
     pub fn lock_sync(&self) -> bool {
         self.lock_sync
+    }
+
+    /// Sets how repeated Down events for already-held keys are handled.
+    pub fn set_repeat_mode(&mut self, mode: RepeatMode) {
+        self.repeat_mode = mode;
+    }
+
+    /// How repeated Down events for already-held keys are handled.
+    #[cfg(test)]
+    pub fn repeat_mode(&self) -> RepeatMode {
+        self.repeat_mode
+    }
+
+    /// Moves every key currently held into the pre-`HelloAck` suppressed set,
+    /// because its initial Down was never sent to the remote. Further repeats
+    /// and the eventual Up are dropped until the key is released and pressed
+    /// again after the handshake.
+    pub fn suppress_pre_ack_keys(&mut self) {
+        self.altgr.reset();
+        self.stand_in_trigger = None;
+        for event in self.keys.release_all() {
+            self.pre_ack_held.insert(event.key);
+        }
     }
 
     /// Turns on the Super+L stand-in chord (see [`Self::stand_in`]).
@@ -265,6 +301,7 @@ impl KeyPipeline {
     pub fn release_all(&mut self) -> Vec<KeyEvent> {
         self.altgr.reset();
         self.stand_in_trigger = None;
+        self.pre_ack_held.clear();
         self.keys.release_all()
     }
 
@@ -298,6 +335,7 @@ impl KeyPipeline {
                     key,
                     press: Press::Up,
                 };
+                self.pre_ack_held.remove(&key);
                 let _ = self.keys.apply(up);
                 up
             })
@@ -311,6 +349,12 @@ impl KeyPipeline {
                 continue;
             };
             if self.lock_sync && matches!(code, Evdev::CAPS_LOCK | Evdev::NUM_LOCK) {
+                continue;
+            }
+            if self.pre_ack_held.contains(&code) {
+                if key.press == Press::Up {
+                    self.pre_ack_held.remove(&code);
+                }
                 continue;
             }
             let event = KeyEvent {
@@ -333,7 +377,12 @@ impl KeyPipeline {
                 sent.extend(self.super_l());
                 continue;
             }
-            sent.extend(self.keys.apply(event));
+            let repeat = if self.repeat_mode == RepeatMode::Client && repeats_on_client(code) {
+                RepeatMode::Client
+            } else {
+                RepeatMode::Remote
+            };
+            sent.extend(self.keys.apply_with(event, repeat));
         }
         if sent.is_empty() {
             KeyOutcome::Nothing
@@ -385,6 +434,18 @@ const MODIFIERS: [Evdev; 8] = [
     Evdev::LEFT_META,
     Evdev::RIGHT_META,
 ];
+
+/// True when `code` should forward Windows auto-repeat Down events under
+/// `client-repeat`. Modifiers and lock keys never repeat on XKB, whereas
+/// Windows still sends typematic `WM_KEYDOWN` repeats for them; forwarding
+/// those would bounce held modifiers or toggle locks on the remote keyboard.
+fn repeats_on_client(code: Evdev) -> bool {
+    !MODIFIERS.contains(&code)
+        && !matches!(
+            code,
+            Evdev::CAPS_LOCK | Evdev::NUM_LOCK | Evdev::SCROLL_LOCK
+        )
+}
 
 #[cfg(test)]
 mod tests;

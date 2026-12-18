@@ -100,6 +100,17 @@ The client has run on one Windows machine. Not tried yet
   private screen, it sends a key-up for every modifier you are not holding,
   Super included. Hyprland 0.56.2 ignores such a release. A desktop that acts
   on a lone Super release could open its launcher.
+- **A delayed key release can cause runaway key repeats on `gliff-server`
+  without `client-repeat`**
+  ([#152](https://github.com/wynandt/gliff-win/issues/152)). The client
+  advertises `client-repeat` (requires a `gliff-server` build with
+  [omacom/gliff#210](https://github.com/omacom/gliff/pull/210), not yet in
+  v0.5.1). Against a server build that lists `client-repeat`, Windows drives
+  key repeat for held non-modifier, non-lock keys and the remote virtual
+  keyboard does not auto-repeat on its own. Against an older server
+  (including v0.5.0 and v0.5.1), the client drops repeated key-downs so the
+  remote's own repeat is not doubled, and a delayed key-up can still trigger
+  runaway repeats on the remote compositor.
 - **Keypad keys can arrive as arrow keys on gliff-server before v0.5.0**
   ([#53](https://github.com/wynandt/gliff-win/issues/53)). A server that
   lists `lock-state` (gliff-server 0.5.0 and later) is told the Windows Caps

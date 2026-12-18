@@ -307,6 +307,13 @@ not toggled a second time by the key itself. On an older server the client
 still forwards the keys and does not send the state. With Num Lock on in
 Windows, the keypad can then arrive as arrow and navigation keys.
 
+On a `gliff-server` build that lists `client-repeat` (upstream pull request
+#210, not yet in v0.5.1), Windows drives key repeat for held non-modifier,
+non-lock keys: repeat delay and rate follow Windows settings, and a delayed
+key release cannot cause runaway repeats on the remote machine. On an older
+server, repeated presses for held keys are dropped so the remote's own
+repeat is not doubled.
+
 | Chord | What it does |
 |---|---|
 | `Ctrl+Alt+Home` | Gives the keyboard back to Windows. Click the picture to take it again. |

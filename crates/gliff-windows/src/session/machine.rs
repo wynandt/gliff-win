@@ -31,8 +31,10 @@ use crate::input::KeyPolicy;
 use crate::keymap::Chord;
 use crate::keymap::Evdev;
 use crate::keymap::KeyEvent;
+use crate::keymap::RepeatMode;
 use crate::pointer::PointerEvent;
 use crate::session::Colour;
+use crate::session::FEATURE_CLIENT_REPEAT;
 use crate::session::Histogram;
 use crate::session::input_side::InputSide;
 use crate::session::input_side::KeyOut;
@@ -700,10 +702,18 @@ impl Core {
         }
         self.phase = Phase::AwaitStreamConfig;
         self.headless = session.headless;
+        self.input.suppress_pre_ack_keys();
+        (self.stats.keys_down, self.stats.buttons_down) = self.input.held();
         let mut actions = vec![Action::Ui(UiEvent::Connected(session))];
         if features.iter().any(|feature| feature == FEATURE_LOCK_STATE) {
             self.input.set_lock_sync(true);
             actions.push(Action::Ui(UiEvent::LockSync));
+        }
+        if features
+            .iter()
+            .any(|feature| feature == FEATURE_CLIENT_REPEAT)
+        {
+            self.input.set_repeat_mode(RepeatMode::Client);
         }
         actions.extend(self.resize(self.initial));
         if let Some(keymap) = self.pending_keymap.take() {

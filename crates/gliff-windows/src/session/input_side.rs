@@ -14,6 +14,7 @@ use crate::input::KeyPipeline;
 use crate::keymap::Evdev;
 use crate::keymap::KeyEvent;
 use crate::keymap::Press;
+use crate::keymap::RepeatMode;
 use crate::pointer::ButtonState;
 use crate::pointer::PointerEvent;
 use crate::pointer::Scroll;
@@ -52,6 +53,23 @@ impl InputSide {
     /// Whether [`Self::set_lock_sync`] was turned on.
     pub fn lock_sync(&self) -> bool {
         self.pipeline.lock_sync()
+    }
+
+    /// Sets how repeated Down events for already-held keys are handled.
+    pub fn set_repeat_mode(&mut self, mode: RepeatMode) {
+        self.pipeline.set_repeat_mode(mode);
+    }
+
+    /// How repeated Down events for already-held keys are handled.
+    #[cfg(test)]
+    pub fn repeat_mode(&self) -> RepeatMode {
+        self.pipeline.repeat_mode()
+    }
+
+    /// Suppresses keys held before `HelloAck` until released (see
+    /// [`KeyPipeline::suppress_pre_ack_keys`]).
+    pub fn suppress_pre_ack_keys(&mut self) {
+        self.pipeline.suppress_pre_ack_keys();
     }
 
     /// One key from the hook (or the legacy-message watchdog).

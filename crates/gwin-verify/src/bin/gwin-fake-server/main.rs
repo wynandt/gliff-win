@@ -46,6 +46,10 @@
 //! `--version` prints `gliff-server 0.4.1` (the number is
 //! `GWIN_FAKE_SERVER_VERSION` when set). It needs no protocol and no fault.
 //!
+//! `GWIN_FAKE_SERVER_FEATURES`, when set, overrides the comma-separated list of
+//! protocol features advertised in `HelloAck` (an empty value advertises none).
+//! When unset, `gliff_proto::msg::features()` is advertised.
+//!
 //! `GWIN_FAKE_TINT=r,g,b` is not a fault either: it draws one flat colour in
 //! place of the grid, so a test with several fake servers can tell their
 //! pictures apart.
@@ -191,6 +195,24 @@ const MAX_LAG_FRAMES: u32 = 2;
 /// The fake's home monitor, for hyprctl.
 const HOME: (u32, u32) = (2560, 1600);
 
+/// `GWIN_FAKE_SERVER_FEATURES=a,b`: override the feature list in `HelloAck`
+/// (an empty string advertises none). Defaults to upstream's `features()`.
+#[allow(
+    clippy::disallowed_methods,
+    reason = "fake server advertises upstream server features, not client features"
+)]
+fn features_from_env() -> Vec<String> {
+    match std::env::var("GWIN_FAKE_SERVER_FEATURES") {
+        Ok(value) => value
+            .split(',')
+            .map(str::trim)
+            .filter(|feature| !feature.is_empty())
+            .map(str::to_owned)
+            .collect(),
+        Err(_) => features(),
+    }
+}
+
 /// `GWIN_FAKE_TINT=r,g,b`: draw one flat colour instead of the grid, so
 /// several fake servers in one test show different pictures.
 fn tint_from_env() -> Option<[u8; 3]> {
@@ -275,11 +297,7 @@ async fn serve() -> anyhow::Result<()> {
                 height: mode.1,
                 scale_milli: 1000,
             }],
-            #[allow(
-                clippy::disallowed_methods,
-                reason = "fake server advertises upstream server features, not client features"
-            )]
-            features: features(),
+            features: features_from_env(),
         })
         .await?;
     if fault == Fault::Wedge {

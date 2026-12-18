@@ -28,6 +28,7 @@ impl Evdev {
     pub const RIGHT_META: Self = Self(126);
     pub const CAPS_LOCK: Self = Self(58);
     pub const NUM_LOCK: Self = Self(69);
+    pub const SCROLL_LOCK: Self = Self(70);
     pub const PAUSE: Self = Self(119);
     pub const SYSRQ: Self = Self(99);
 }
@@ -351,8 +352,21 @@ const fn e0(scan: u8) -> Option<u16> {
     })
 }
 
-/// The keys held now, so an Up is sent only for a Down that was sent, and an
-/// auto-repeat is not sent twice (upstream's `track_key`).
+/// Whether an auto-repeat Down for an already-held key is forwarded.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RepeatMode {
+    /// The remote compositor repeats held keys; drop repeated Down events.
+    #[default]
+    Remote,
+    /// The client drives key repeat (`client-repeat`); forward repeated Down
+    /// events for already-held keys while keeping the held set unchanged.
+    Client,
+}
+
+/// The keys held now, so an Up is sent only for a Down that was sent, and
+/// repeated Down events follow [`RepeatMode`] (upstream's `track_key`
+/// forwards every press and `is_legacy_repeat` suppresses repeats when
+/// `client-repeat` was not negotiated).
 #[derive(Debug, Default)]
 pub struct KeyState {
     held: BTreeSet<Evdev>,
@@ -362,11 +376,21 @@ impl KeyState {
     /// `None` for an auto-repeat Down of a held key and for an Up of a key
     /// that is not held.
     pub fn apply(&mut self, event: KeyEvent) -> Option<KeyEvent> {
-        let changed = match event.press {
-            Press::Down => self.held.insert(event.key),
+        self.apply_with(event, RepeatMode::Remote)
+    }
+
+    /// Applies `event` under `repeat`: in [`RepeatMode::Client`], a repeated
+    /// Down of an already-held key is forwarded while keeping the held set
+    /// unchanged. An Up of a key that is not held is still dropped.
+    pub fn apply_with(&mut self, event: KeyEvent, repeat: RepeatMode) -> Option<KeyEvent> {
+        let forward = match event.press {
+            Press::Down => {
+                let inserted = self.held.insert(event.key);
+                inserted || repeat == RepeatMode::Client
+            }
             Press::Up => self.held.remove(&event.key),
         };
-        changed.then_some(event)
+        forward.then_some(event)
     }
 
     /// Drops `key` if it is held, and sends nothing.

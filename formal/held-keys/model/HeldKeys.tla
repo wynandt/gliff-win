@@ -20,8 +20,9 @@ EXTENDS Naturals, Sequences, FiniteSets
 CONSTANTS MaxKeyEvents, MaxUiEvents, MaxSilences, MaxSessionEnds, MaxInbox,
           LockHidesKeys, \* TRUE: keys on the lock screen never reach this desktop's key state
           MaxBacklog,     \* key messages that may queue up for the window while the hook is silent
-          GapKeys        \* when a key may reach the live hook with no open session:
+          GapKeys,       \* when a key may reach the live hook with no open session:
                          \* "stale" (route still on an ended session), "gone" (no route)
+          ClientRepeat   \* TRUE: Windows auto-repeats held non-modifier keys under client-repeat
 
 Keys == {"Mod", "Rel", "Loc"}
 Mods == {"Mod"}
@@ -107,10 +108,19 @@ Init ==
 \* LocalChords::push for a local key: the Up of the taken trigger ends the take.
 EndTake(lt, k, press) == IF k = lt /\ press = "Up" THEN None ELSE lt
 
-\* A physical key event is possible (no auto-repeat in the model).
+\* A physical key event is possible.
 CanPress(k, press) ==
     /\ keyEvents < MaxKeyEvents
     /\ IF press = "Down" THEN k \notin phys ELSE k \in phys
+
+\* Under ClientRepeat, Windows auto-repeats an already-held non-modifier key as
+\* another Down while phys stays unchanged. KeyState::apply_with forwards the
+\* Down without changing its held set (remote \cup {k} = remote).
+CanRepeat(k, press) ==
+    /\ ClientRepeat
+    /\ press = "Down"
+    /\ keyEvents < MaxKeyEvents
+    /\ k \in phys \ Mods
 
 -----------------------------------------------------------------------------
 (* The hook thread: hook_proc -> Ctx::handle, one step under GATE.          *)
@@ -118,7 +128,7 @@ CanPress(k, press) ==
 \* Ctx::handle with the hook installed and live.
 HookSeesKey(k, press) ==
   /\ hookInstalled /\ hookLive /\ ~locked
-  /\ CanPress(k, press)
+  /\ CanPress(k, press) \/ CanRepeat(k, press)
   /\ \/ routeTarget /\ chanOpen
      \/ "stale" \in GapKeys /\ routeTarget /\ ~chanOpen
      \/ "gone" \in GapKeys /\ ~routeTarget
@@ -224,7 +234,7 @@ HookGoesSilent ==
 \* window gets a key message (handled by UiLegacyKey).
 SilentHookKey(k, press) ==
   /\ hookInstalled /\ ~hookLive /\ ~locked
-  /\ CanPress(k, press)
+  /\ CanPress(k, press) \/ CanRepeat(k, press)
   /\ Len(msgs) < MaxBacklog
   /\ phys' = Set(phys, k, press) /\ keyEvents' = keyEvents + 1
   /\ winDown' = Set(winDown, k, press)
