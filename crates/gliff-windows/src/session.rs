@@ -31,15 +31,21 @@ use gliff_proto::msg::PROTOCOL_VERSION;
 /// fullscreen window never needs a new handshake.
 pub const ADVERTISED_FLOOR: (u32, u32) = (3840, 2400);
 
+/// Protocol feature name for client-driven key repeat (`omacom/gliff#210`).
+/// Can switch to `gliff_proto::msg::FEATURE_CLIENT_REPEAT` after a future
+/// upstream pin bump.
+pub const FEATURE_CLIENT_REPEAT: &str = "client-repeat";
+
 /// The optional protocol features this client implements, sent in `Hello`.
 /// This is not upstream's `gliff_proto::msg::FEATURES`, which lists what
 /// upstream's own client and server implement, so bumping the upstream pin
 /// cannot advertise a feature this client ignores. Add a name here only in
 /// the change that implements it, and use the feature only when the server's
 /// `HelloAck` lists it too: a behaviour is used only when both ends list it.
-/// [`FEATURE_LOCK_STATE`] is the one name. [`Core`] keeps whether the server
-/// listed it, and sends `ClientMsg::Locks` only then.
-pub const FEATURES: &[&str] = &[FEATURE_LOCK_STATE];
+/// [`FEATURE_LOCK_STATE`] and [`FEATURE_CLIENT_REPEAT`] are negotiated per
+/// session in [`Core`]: `ClientMsg::Locks` and client-driven key repeat are
+/// enabled only when the server's `HelloAck` lists the corresponding feature.
+pub const FEATURES: &[&str] = &[FEATURE_LOCK_STATE, FEATURE_CLIENT_REPEAT];
 
 /// The colour a session asks for: a machine's *Sharp colour* choice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -174,6 +180,7 @@ mod tests {
 
     use super::ADVERTISED_FLOOR;
     use super::Colour;
+    use super::FEATURE_CLIENT_REPEAT;
     use super::FEATURES;
     use super::Histogram;
     use super::client_caps;
@@ -205,13 +212,24 @@ mod tests {
     }
 
     #[test]
-    fn caps_advertise_lock_state() {
-        assert_eq!(FEATURES, [FEATURE_LOCK_STATE]);
+    fn caps_advertise_implemented_features() {
+        assert_eq!(FEATURES, [FEATURE_LOCK_STATE, FEATURE_CLIENT_REPEAT]);
         for colour in [Colour::Standard, Colour::Sharp] {
+            let caps = client_caps((1920, 1080), colour);
             assert_eq!(
-                client_caps((1920, 1080), colour).features,
-                vec![FEATURE_LOCK_STATE.to_owned()],
-                "Hello offers lock-state, and nothing the client does not implement"
+                caps.features,
+                vec![
+                    FEATURE_LOCK_STATE.to_owned(),
+                    FEATURE_CLIENT_REPEAT.to_owned(),
+                ],
+                "Hello offers lock-state and client-repeat, and nothing the client does not implement"
+            );
+            let ClientMsg::Hello { caps, .. } = hello(caps, String::new()) else {
+                panic!("hello builds a Hello");
+            };
+            assert!(
+                caps.features.iter().any(|f| f == FEATURE_CLIENT_REPEAT),
+                "Hello advertises client-repeat"
             );
         }
     }

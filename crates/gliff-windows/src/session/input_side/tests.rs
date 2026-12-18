@@ -11,6 +11,7 @@ use crate::keymap::Evdev;
 use crate::keymap::KeyEvent;
 use crate::keymap::Prefix;
 use crate::keymap::Press;
+use crate::keymap::RepeatMode;
 use crate::pointer::BTN_LEFT;
 use crate::pointer::PointerEvent;
 
@@ -336,31 +337,51 @@ fn right_shift_and_escape_release_a_shift_escape_chord() {
 
 #[test]
 fn the_fake_shifts_around_a_keypad_key_are_not_sent_modelled() {
-    for (vk, real_scan, fake_scan, prefix, code) in [
-        (0xa0, 0x2a, 0x22a, Prefix::None, 42),
-        (RSHIFT, 0x36, 0x236, Prefix::E0, 54),
-    ] {
-        let mut s = side();
-        let wire: Vec<ClientMsg> = [
-            raw(vk, real_scan, prefix, Press::Down, 0),
-            raw(vk, fake_scan, prefix, Press::Up, 100),
-            raw(0x26, 0x48, Prefix::None, Press::Down, 100),
-            raw(0x26, 0x48, Prefix::None, Press::Up, 150),
-            raw(vk, real_scan, prefix, Press::Down, 150),
-            raw(vk, real_scan, prefix, Press::Up, 400),
-        ]
-        .into_iter()
-        .flat_map(|k| s.key(k).msgs)
-        .collect();
-        assert_eq!(
-            wire,
-            vec![
-                key(code, true),
-                key(72, true),
-                key(72, false),
-                key(code, false)
-            ],
-            "Shift {code} stays down through the fake Up and its restoring Down"
-        );
+    for mode in [RepeatMode::Remote, RepeatMode::Client] {
+        for (vk, real_scan, fake_scan, prefix, code) in [
+            (0xa0, 0x2a, 0x22a, Prefix::None, 42),
+            (RSHIFT, 0x36, 0x236, Prefix::E0, 54),
+        ] {
+            let mut s = side();
+            s.set_repeat_mode(mode);
+            let wire: Vec<ClientMsg> = [
+                raw(vk, real_scan, prefix, Press::Down, 0),
+                raw(vk, fake_scan, prefix, Press::Up, 100),
+                raw(0x26, 0x48, Prefix::None, Press::Down, 100),
+                raw(0x26, 0x48, Prefix::None, Press::Up, 150),
+                raw(vk, real_scan, prefix, Press::Down, 150),
+                raw(vk, real_scan, prefix, Press::Up, 400),
+            ]
+            .into_iter()
+            .flat_map(|k| s.key(k).msgs)
+            .collect();
+            assert_eq!(
+                wire,
+                vec![
+                    key(code, true),
+                    key(72, true),
+                    key(72, false),
+                    key(code, false)
+                ],
+                "Shift {code} stays down through the fake Up and its restoring Down ({mode:?})"
+            );
+        }
     }
+}
+
+#[test]
+fn client_repeat_mode_forwards_repeated_letter_downs_on_the_wire() {
+    let mut s = side();
+    assert_eq!(s.repeat_mode(), RepeatMode::Remote);
+    s.set_repeat_mode(RepeatMode::Client);
+    assert_eq!(s.repeat_mode(), RepeatMode::Client);
+    let wire: Vec<ClientMsg> = [
+        raw(0x41, 0x1e, Prefix::None, Press::Down, 0),
+        raw(0x41, 0x1e, Prefix::None, Press::Down, 40),
+        raw(0x41, 0x1e, Prefix::None, Press::Up, 80),
+    ]
+    .into_iter()
+    .flat_map(|k| s.key(k).msgs)
+    .collect();
+    assert_eq!(wire, vec![key(30, true), key(30, true), key(30, false)]);
 }

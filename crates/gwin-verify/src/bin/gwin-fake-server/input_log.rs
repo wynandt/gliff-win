@@ -6,7 +6,8 @@
 //! One object per line, flushed as it is written, so a driver can read it
 //! while the session runs:
 //!
-//! - `{"ev":"hello","keymap_bytes":N}`: the keymap's size, not its text.
+//! - `{"ev":"hello","keymap_bytes":N,"features":[..]}`: the keymap's size,
+//!   not its text, and the client's advertised features.
 //! - `{"ev":"key","code":30,"down":true}`: an evdev keycode.
 //! - `{"ev":"button","code":272,"down":true}`
 //! - `{"ev":"axis","axis":"vertical","value":..,"discrete":..,"stop":..}`
@@ -41,9 +42,11 @@ impl Observed {
     /// The line for one message, or `None` for one the log does not record.
     pub fn record(&mut self, msg: &ClientMsg) -> Option<Value> {
         match msg {
-            ClientMsg::Hello { keymap, .. } => {
-                Some(json!({"ev": "hello", "keymap_bytes": keymap.len()}))
-            }
+            ClientMsg::Hello { keymap, caps, .. } => Some(json!({
+                "ev": "hello",
+                "keymap_bytes": keymap.len(),
+                "features": caps.features,
+            })),
             ClientMsg::Key { keycode, pressed } => {
                 toggle(&mut self.held_keys, *keycode, *pressed);
                 Some(json!({"ev": "key", "code": keycode, "down": pressed}))
@@ -217,6 +220,9 @@ mod tests {
                 },
             })
             .expect("a hello line");
-        assert_eq!(line, json!({"ev": "hello", "keymap_bytes": 21}));
+        assert_eq!(
+            line,
+            json!({"ev": "hello", "keymap_bytes": 21, "features": []})
+        );
     }
 }

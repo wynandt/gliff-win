@@ -10,6 +10,7 @@ use crate::keymap::Evdev;
 use crate::keymap::KeyEvent;
 use crate::keymap::Prefix;
 use crate::keymap::Press;
+use crate::keymap::RepeatMode;
 
 fn raw(vk: u16, scan: u16, prefix: Prefix, press: Press, t: u32) -> RawKey {
     RawKey {
@@ -568,5 +569,166 @@ fn lock_sync_drops_lock_keys_and_forgets_one_already_held() {
             .iter()
             .all(|event| event.key != Evdev::CAPS_LOCK),
         "the lock key held before the agreement is not released"
+    );
+}
+
+#[test]
+fn client_repeat_forwards_auto_repeat_downs_and_releases_once() {
+    let mut p = pipeline();
+    assert_eq!(p.repeat_mode(), RepeatMode::Remote, "remote repeat default");
+    p.set_repeat_mode(RepeatMode::Client);
+    assert_eq!(p.repeat_mode(), RepeatMode::Client);
+
+    assert_eq!(
+        p.push(a(Press::Down, 1)),
+        KeyOutcome::Send(vec![ev(30, Press::Down)])
+    );
+    assert_eq!(
+        p.push(a(Press::Down, 40)),
+        KeyOutcome::Send(vec![ev(30, Press::Down)]),
+        "auto-repeat Down is forwarded"
+    );
+    let mut legacy_repeat = a(Press::Down, 75);
+    legacy_repeat.origin = Origin::LegacyMessage;
+    assert_eq!(
+        p.push(legacy_repeat),
+        KeyOutcome::Send(vec![ev(30, Press::Down)]),
+        "legacy WM_KEYDOWN repeat is forwarded too"
+    );
+    assert_eq!(p.keys_down(), 1, "held count stays at one");
+    assert_eq!(
+        p.push(a(Press::Up, 110)),
+        KeyOutcome::Send(vec![ev(30, Press::Up)])
+    );
+    assert_eq!(p.push(a(Press::Up, 120)), KeyOutcome::Nothing);
+    assert_eq!(p.keys_down(), 0);
+}
+
+#[test]
+fn client_repeat_keeps_modifiers_and_lock_keys_from_repeating() {
+    let mut p = pipeline();
+    p.set_repeat_mode(RepeatMode::Client);
+
+    let non_repeating = [
+        (0xa0, 0x2a, Prefix::None, 42u16),
+        (0xa1, 0x36, Prefix::E0, 54),
+        (0xa2, 0x1d, Prefix::None, 29),
+        (0xa3, 0x1d, Prefix::E0, 97),
+        (0xa4, 0x38, Prefix::None, 56),
+        (0xa5, 0x38, Prefix::E0, 100),
+        (0x5b, 0x5b, Prefix::E0, 125),
+        (0x5c, 0x5c, Prefix::E0, 126),
+        (0x14, 0x3a, Prefix::None, 58),
+        (0x90, 0x45, Prefix::E0, 69),
+        (0x91, 0x46, Prefix::None, 70),
+    ];
+    let mut t = 100;
+    for (vk, scan, prefix, code) in non_repeating {
+        let initial = p.push(raw(vk, scan, prefix, Press::Down, t));
+        t += 50;
+        let flushed = p.tick(t);
+        t += 50;
+        assert!(
+            initial == KeyOutcome::Send(vec![ev(code, Press::Down)])
+                || flushed == KeyOutcome::Send(vec![ev(code, Press::Down)]),
+            "initial Down for {code}"
+        );
+        let repeat = p.push(raw(vk, scan, prefix, Press::Down, t));
+        t += 50;
+        let repeat_tick = p.tick(t);
+        t += 50;
+        assert_eq!(
+            repeat,
+            KeyOutcome::Nothing,
+            "repeat Down dropped for {code}"
+        );
+        assert_eq!(
+            repeat_tick,
+            KeyOutcome::Nothing,
+            "ticked repeat Down dropped for {code}"
+        );
+    }
+    assert_eq!(p.keys_down(), non_repeating.len());
+    assert_eq!(p.release_all().len(), non_repeating.len());
+}
+
+#[test]
+fn client_repeat_forwards_syskeydown_repeats_while_holding_alt() {
+    let mut p = pipeline();
+    p.set_repeat_mode(RepeatMode::Client);
+
+    let left = |press, t| raw(0x25, 0x4b, Prefix::E0, press, t);
+    assert_eq!(
+        p.push(lalt(Press::Down, 10)),
+        KeyOutcome::Send(vec![ev(56, Press::Down)])
+    );
+    assert_eq!(
+        p.push(left(Press::Down, 20)),
+        KeyOutcome::Send(vec![ev(105, Press::Down)])
+    );
+    assert_eq!(
+        p.push(lalt(Press::Down, 50)),
+        KeyOutcome::Nothing,
+        "held Alt does not bounce"
+    );
+    assert_eq!(
+        p.push(left(Press::Down, 60)),
+        KeyOutcome::Send(vec![ev(105, Press::Down)]),
+        "Alt+Left repeat is forwarded"
+    );
+    assert_eq!(
+        p.push(left(Press::Up, 90)),
+        KeyOutcome::Send(vec![ev(105, Press::Up)])
+    );
+    assert_eq!(
+        p.push(lalt(Press::Up, 100)),
+        KeyOutcome::Send(vec![ev(56, Press::Up)])
+    );
+    assert_eq!(p.keys_down(), 0);
+}
+
+#[test]
+fn client_repeat_drops_altgr_repeats_and_keeps_chords_intact() {
+    let mut p = pipeline().with_stand_in(Chord::ctrl_alt_l());
+    p.set_repeat_mode(RepeatMode::Client);
+
+    assert_eq!(p.push(lctrl(Press::Down, 100)), KeyOutcome::Nothing);
+    assert_eq!(
+        p.push(raw(0xa5, 0x38, Prefix::E0, Press::Down, 100)),
+        KeyOutcome::Send(vec![ev(100, Press::Down)])
+    );
+    assert_eq!(p.push(lctrl(Press::Down, 150)), KeyOutcome::Nothing);
+    assert_eq!(
+        p.push(raw(0xa5, 0x38, Prefix::E0, Press::Down, 150)),
+        KeyOutcome::Nothing,
+        "repeated AltGr Down is dropped"
+    );
+    assert_eq!(p.push(lctrl(Press::Up, 200)), KeyOutcome::Nothing);
+    assert_eq!(
+        p.push(raw(0xa5, 0x38, Prefix::E0, Press::Up, 200)),
+        KeyOutcome::Send(vec![ev(100, Press::Up)])
+    );
+
+    p.push(lctrl(Press::Down, 300));
+    p.push(lalt(Press::Down, 301));
+    let l = |press, t| raw(0x4c, 0x26, Prefix::None, press, t);
+    assert!(matches!(p.push(l(Press::Down, 310)), KeyOutcome::Send(_)));
+    assert_eq!(
+        p.push(l(Press::Down, 340)),
+        KeyOutcome::Nothing,
+        "stand-in trigger repeat stays swallowed under client-repeat"
+    );
+    assert_eq!(p.push(l(Press::Up, 360)), KeyOutcome::Nothing);
+
+    p.push(a(Press::Down, 400));
+    p.push(a(Press::Down, 430));
+    assert_eq!(
+        p.push(home(Press::Down, 450)),
+        KeyOutcome::ReleaseGrab(vec![
+            ev(29, Press::Up),
+            ev(30, Press::Up),
+            ev(56, Press::Up),
+        ]),
+        "release chord releases each held key once after repeats"
     );
 }

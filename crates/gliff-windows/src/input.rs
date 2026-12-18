@@ -16,6 +16,7 @@ use crate::keymap::KeyEvent;
 use crate::keymap::KeyState;
 use crate::keymap::Prefix;
 use crate::keymap::Press;
+use crate::keymap::RepeatMode;
 use crate::keymap::evdev;
 
 /// What to do with keys that another program injected (decision 11).
@@ -184,6 +185,9 @@ pub struct KeyPipeline {
     stand_in: Option<Chord>,
     /// The server listed `lock-state`. Caps Lock and Num Lock are not sent.
     lock_sync: bool,
+    /// Whether the server listed `client-repeat` and wants Windows auto-repeat
+    /// Down events for already-held non-modifier, non-lock keys.
+    repeat_mode: RepeatMode,
     /// The key whose Down completed the stand-in chord and has not had its
     /// Up yet, so its auto-repeats do not send Super+L again.
     stand_in_trigger: Option<Evdev>,
@@ -198,6 +202,7 @@ impl KeyPipeline {
             policy,
             stand_in: None,
             lock_sync: false,
+            repeat_mode: RepeatMode::Remote,
             stand_in_trigger: None,
         }
     }
@@ -215,6 +220,16 @@ impl KeyPipeline {
 
     pub fn lock_sync(&self) -> bool {
         self.lock_sync
+    }
+
+    /// Sets how repeated Down events for already-held keys are handled.
+    pub fn set_repeat_mode(&mut self, mode: RepeatMode) {
+        self.repeat_mode = mode;
+    }
+
+    /// How repeated Down events for already-held keys are handled.
+    pub fn repeat_mode(&self) -> RepeatMode {
+        self.repeat_mode
     }
 
     /// Turns on the Super+L stand-in chord (see [`Self::stand_in`]).
@@ -333,7 +348,12 @@ impl KeyPipeline {
                 sent.extend(self.super_l());
                 continue;
             }
-            sent.extend(self.keys.apply(event));
+            let repeat = if self.repeat_mode == RepeatMode::Client && repeats_on_client(code) {
+                RepeatMode::Client
+            } else {
+                RepeatMode::Remote
+            };
+            sent.extend(self.keys.apply_with(event, repeat));
         }
         if sent.is_empty() {
             KeyOutcome::Nothing
@@ -385,6 +405,18 @@ const MODIFIERS: [Evdev; 8] = [
     Evdev::LEFT_META,
     Evdev::RIGHT_META,
 ];
+
+/// True when `code` should forward Windows auto-repeat Down events under
+/// `client-repeat`. Modifiers and lock keys never repeat on XKB, whereas
+/// Windows still sends typematic `WM_KEYDOWN` repeats for them; forwarding
+/// those would bounce held modifiers or toggle locks on the remote keyboard.
+fn repeats_on_client(code: Evdev) -> bool {
+    !MODIFIERS.contains(&code)
+        && !matches!(
+            code,
+            Evdev::CAPS_LOCK | Evdev::NUM_LOCK | Evdev::SCROLL_LOCK
+        )
+}
 
 #[cfg(test)]
 mod tests;
