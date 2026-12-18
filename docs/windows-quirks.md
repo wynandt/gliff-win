@@ -43,6 +43,8 @@ otherwise.
 - Any other GPU or driver. The video path is CPU decode (or GPU decode when
   a machine's choice is on) and a D3D11 present, and the adapter choice (`--adapter`) is untested beyond the default.
 - Third-party clipboard managers.
+- The native caption's light, dark, and contrast colours. The choice is
+  unit-tested; the pixels are not. See [Native caption](#native-caption).
 
 ## Windows versions
 
@@ -728,6 +730,53 @@ that equals its record, and recovers on one that differs
 Own screen sizes the remote screen to the window and gives it the scale the client sends (`Auto` is the Windows display scale, `dpi / 96`). A scale chosen in the remote desktop's own display settings does not stick. The likely cause is that the desktop's scale menu rewrites its monitor config and the compositor reloads it, which discards the mode the server set (the reload failure above); the remote's own logs were not read. The picture goes black until the client resyncs, which takes at least 3 inputs, 3 s of silence and the 30 s gap between resyncs. The resync then sends the scale the client last asked for, so the remote screen is back at that scale. In the log, every stream config after each resync says that scale, and the client sends no Resize of its own beyond the resync.
 
 To change the scale, pick *Scale* on the tab. On a live Own screen session that applies at once with a Resize on the running session. Changing the scale in the remote desktop's own display settings is still not supported. Not tried: whether the pointer and the layout are right with a remote scale that differs from the Windows scale.
+
+## Native caption
+
+Windows draws a standard Win32 title bar light until the app opts in, even
+when Settings is set to dark. That is the whole of the light caption: nothing
+in the client asked the Desktop Window Manager for a dark one.
+
+`caption_win::apply`, called from `create_window` after `CreateWindowExW` and
+before `ShowWindow`, reads two facts and then calls `DwmSetWindowAttribute`
+with `DWMWA_USE_IMMERSIVE_DARK_MODE`:
+
+- A contrast theme is on or off, from `SystemParametersInfoW` with
+  `SPI_GETHIGHCONTRAST` and `HCF_HIGHCONTRASTON`. This is not a registry read.
+  `scripts/lint-registry` allows registry calls only in `lockreg.rs` and
+  `autostart_reg.rs`.
+- When no contrast theme is on, whether the app colour mode is dark, from
+  `UISettings::GetColorValue` (`UIColorType::Foreground`). A light foreground
+  means dark mode (`5 * G + 2 * R + B > 8 * 128`). The WinRT apartment is
+  started once on the UI thread with `RoInitialize` (`RO_INIT_SINGLETHREADED`).
+
+`TRUE` is sent only for a dark app colour with contrast off. `FALSE` is sent
+for a light app colour, and also while a contrast theme is on. The second
+case is the off switch for immersive dark mode: a `TRUE` left in place from
+dark mode would keep a dark caption over the contrast theme. It is not a
+request for the light immersive caption. The log line is
+`caption: contrast theme`. When the contrast theme turns off, the next theme
+message reads the app colour again.
+
+`App::on_message` runs that again, on the UI thread, for `WM_THEMECHANGED`,
+`WM_SYSCOLORCHANGE`, and `WM_SETTINGCHANGE` when the area string is
+`ImmersiveColorSet` or `wParam` is `SPI_SETHIGHCONTRAST`. Other setting
+changes are ignored. The message is not consumed. There is no
+`SetWindowPos` with `SWP_FRAMECHANGED`: changing the attribute repaints the
+caption, and a frame recalculation re-enters the window procedure without
+changing the colour.
+
+A failed contrast query, a failed colour query, or a failed
+`DwmSetWindowAttribute` (including an unsupported attribute) is one log line
+(`caption: theme preference unreadable:` or
+`caption: DwmSetWindowAttribute failed:`). The window still opens. Nothing
+was set, so the caption stays at the system default. A failed colour query
+does not send `FALSE`, which would select a light caption.
+
+The tab strip and the failure panel stay on their own dark palette. Only the
+native caption changes.
+
+Not tried on a Windows machine yet. Part of #124. #124 stays open.
 
 ## Known limitations
 

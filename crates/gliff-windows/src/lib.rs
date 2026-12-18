@@ -10,6 +10,9 @@ pub mod app;
 mod app_icon;
 pub mod atomic_write;
 pub mod bounded_wait;
+pub mod caption;
+#[cfg(windows)]
+pub mod caption_win;
 pub mod change;
 pub mod chord_watch;
 pub mod cli;
