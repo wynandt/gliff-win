@@ -236,6 +236,23 @@ fn the_caption_is_set_after_the_window_exists_and_before_it_is_shown() {
 }
 
 #[test]
+#[cfg(windows)]
+#[test]
+fn message_ids_match_win32() {
+    use windows::Win32::Graphics::Dwm::DWMWA_USE_IMMERSIVE_DARK_MODE;
+    use windows::Win32::UI::WindowsAndMessaging::SPI_SETHIGHCONTRAST;
+    use windows::Win32::UI::WindowsAndMessaging::WM_SETTINGCHANGE;
+    use windows::Win32::UI::WindowsAndMessaging::WM_SYSCOLORCHANGE;
+    use windows::Win32::UI::WindowsAndMessaging::WM_THEMECHANGED;
+
+    assert_eq!(super::WM_SETTINGCHANGE, WM_SETTINGCHANGE);
+    assert_eq!(super::WM_THEMECHANGED, WM_THEMECHANGED);
+    assert_eq!(super::WM_SYSCOLORCHANGE, WM_SYSCOLORCHANGE);
+    assert_eq!(super::SPI_SETHIGHCONTRAST, SPI_SETHIGHCONTRAST.0);
+    assert_eq!(DWMWA_USE_IMMERSIVE_DARK_MODE.0, 20);
+}
+
+#[test]
 fn a_theme_message_reapplies_the_caption_on_the_ui_thread() {
     let window = include_str!("../window.rs");
     let on_message = window

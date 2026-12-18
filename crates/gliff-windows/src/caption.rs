@@ -71,8 +71,8 @@ pub const SPI_SETHIGHCONTRAST: u32 = 0x0043;
 /// Microsoft's brightness test: a foreground is light when
 /// `5 * G + 2 * R + B > 8 * 128`. The cutoff is exclusive.
 pub fn foreground_is_light(color: Rgb) -> bool {
-    let _ = color;
-    panic!("caption choice is not implemented");
+    let sum = 5 * u32::from(color.g) + 2 * u32::from(color.r) + u32::from(color.b);
+    sum > 8 * 128
 }
 
 /// Dark only when contrast is off and the app foreground is light.
@@ -81,8 +81,20 @@ pub fn foreground_is_light(color: Rgb) -> bool {
 /// unknown. An unknown contrast state leaves the caption alone, so a failed
 /// query cannot paint over a theme the client could not see.
 pub fn caption_appearance(contrast: Contrast, foreground: AppForeground) -> CaptionAppearance {
-    let _ = (contrast, foreground);
-    panic!("caption choice is not implemented");
+    match contrast {
+        Contrast::On => CaptionAppearance::FollowContrast,
+        Contrast::Unknown => CaptionAppearance::LeaveDefault,
+        Contrast::Off => match foreground {
+            AppForeground::Unknown => CaptionAppearance::LeaveDefault,
+            AppForeground::Known(color) => {
+                if foreground_is_light(color) {
+                    CaptionAppearance::Dark
+                } else {
+                    CaptionAppearance::Light
+                }
+            }
+        },
+    }
 }
 
 /// The `BOOL` for `DWMWA_USE_IMMERSIVE_DARK_MODE`.
@@ -91,15 +103,21 @@ pub fn caption_appearance(contrast: Contrast, foreground: AppForeground) -> Capt
 /// caption when no contrast theme is on, and the contrast theme's own
 /// caption when one is. `None` means do not call `DwmSetWindowAttribute`.
 pub fn immersive_dark_mode(appearance: CaptionAppearance) -> Option<bool> {
-    let _ = appearance;
-    panic!("caption choice is not implemented");
+    match appearance {
+        CaptionAppearance::Dark => Some(true),
+        CaptionAppearance::Light | CaptionAppearance::FollowContrast => Some(false),
+        CaptionAppearance::LeaveDefault => None,
+    }
 }
 
 /// `ImmersiveColorSet` is the only area string that refreshes the caption.
 /// The match is exact, including case.
 pub fn setting_name(area: &str) -> SettingName {
-    let _ = area;
-    panic!("caption choice is not implemented");
+    if area == "ImmersiveColorSet" {
+        SettingName::ImmersiveColorSet
+    } else {
+        SettingName::Other
+    }
 }
 
 /// Whether this window message should re-read the theme and apply it again.
@@ -108,29 +126,44 @@ pub fn setting_name(area: &str) -> SettingName {
 /// does when the area is `ImmersiveColorSet` or `wParam` is
 /// `SPI_SETHIGHCONTRAST`.
 pub fn refreshes_caption(message: u32, wparam: u32, area: Option<SettingName>) -> bool {
-    let _ = (message, wparam, area);
-    panic!("caption choice is not implemented");
+    match message {
+        WM_THEMECHANGED | WM_SYSCOLORCHANGE => true,
+        WM_SETTINGCHANGE => {
+            wparam == SPI_SETHIGHCONTRAST || area == Some(SettingName::ImmersiveColorSet)
+        }
+        _ => false,
+    }
 }
 
 /// The client-log line when the contrast query or the colour query fails.
 pub fn preference_failure_line(detail: &str) -> String {
-    let _ = detail;
-    panic!("caption choice is not implemented");
+    format!("caption: theme preference unreadable: {detail}")
 }
 
 /// The client-log line when `DwmSetWindowAttribute` fails or is unsupported.
 pub fn dwm_failure_line(detail: &str) -> String {
-    let _ = detail;
-    panic!("caption choice is not implemented");
+    format!("caption: DwmSetWindowAttribute failed: {detail}")
 }
 
 /// The client-log line after a choice was applied.
 ///
 /// A failed read has its own line and does not also claim an appearance.
 pub fn applied_line(appearance: CaptionAppearance) -> Option<&'static str> {
-    let _ = appearance;
-    panic!("caption choice is not implemented");
+    match appearance {
+        CaptionAppearance::Dark => Some("caption: dark"),
+        CaptionAppearance::Light => Some("caption: light"),
+        CaptionAppearance::FollowContrast => Some("caption: contrast theme"),
+        CaptionAppearance::LeaveDefault => None,
+    }
 }
+
+#[cfg(windows)]
+mod win;
+
+#[cfg(windows)]
+pub use win::apply;
+#[cfg(windows)]
+pub use win::on_message;
 
 #[cfg(test)]
 mod tests;

@@ -591,6 +591,7 @@ fn create_window() -> windows::core::Result<HWND> {
             None,
         )?;
         crate::app_icon::apply(hwnd, (hicon, hicon_sm));
+        crate::caption::apply(hwnd);
         Ok(hwnd)
     }
 }

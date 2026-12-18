@@ -1808,6 +1808,7 @@ impl App {
     /// One message. `None` sends it on to `DefWindowProcW` (with no
     /// borrow held).
     fn on_message(&mut self, msg: u32, wparam: WPARAM, lparam: LPARAM) -> Option<LRESULT> {
+        crate::caption::on_message(self.hwnd, msg, wparam, lparam);
         let view = View {
             geometry: self
                 .shown
