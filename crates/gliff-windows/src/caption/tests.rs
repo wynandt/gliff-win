@@ -235,7 +235,6 @@ fn the_caption_is_set_after_the_window_exists_and_before_it_is_shown() {
     );
 }
 
-#[test]
 #[cfg(windows)]
 #[test]
 fn message_ids_match_win32() {
