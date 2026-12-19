@@ -576,10 +576,11 @@ fn create_window() -> windows::core::Result<HWND> {
             WINDOW_EX_STYLE::default(),
             dpi,
         )?;
+        let name = windows::core::HSTRING::from(crate::tabs::APP_TITLE);
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             CLASS_NAME,
-            w!("gliff"),
+            &name,
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
