@@ -62,6 +62,16 @@ fn three() -> Tabs {
     tabs
 }
 
+fn machine_title(label: &str, rest: &str) -> String {
+    format!("{label} \u{2014} {rest}")
+}
+
+fn note(title: &mut super::ShownTitle, tabs: &Tabs, resyncing: bool) -> Option<String> {
+    title
+        .set(&super::shown_title(tabs, resyncing))
+        .map(str::to_owned)
+}
+
 #[test]
 fn opening_a_new_host_adds_a_tab_starts_it_and_shows_it() {
     let mut tabs = Tabs::new();
@@ -556,7 +566,6 @@ fn hidden_tab_giving_up_does_not_emit_leave_fullscreen() {
 #[test]
 fn the_host_ending_the_session_stops_the_tab_until_the_user_asks() {
     use super::DISCONNECTED_BY_HOST;
-    use super::window_title;
     let mut tabs = three();
     let id = tab_of(&tabs, "c@x");
     let old = session_of(&tabs, "c@x");
@@ -567,8 +576,9 @@ fn the_host_ending_the_session_stops_the_tab_until_the_user_asks() {
     );
     assert_eq!(tabs.next_due(), None, "no retry is scheduled");
     assert_eq!(
-        window_title(Some(&status_of(&tabs, "c@x")), false),
-        format!("gliff - session ended ({DISCONNECTED_BY_HOST})")
+        super::window_title(Some("c@x"), Some(&status_of(&tabs, "c@x")), false),
+        format!("c@x \u{2014} gliff - session ended ({DISCONNECTED_BY_HOST})"),
+        "the machine stays in front of the ended text"
     );
     let view = tabs.tab(id).expect("the tab");
     assert_eq!(view.failure(), None, "this is not an ssh failure panel");
@@ -1241,22 +1251,35 @@ fn a_stopped_machine_named_on_the_command_line_starts_as_the_user() {
 
 #[test]
 fn the_title_names_a_resync_only_for_a_live_shown_session() {
-    use super::window_title;
-    assert_eq!(window_title(Some(&Status::Streaming), false), "gliff");
     assert_eq!(
-        window_title(Some(&Status::Streaming), true),
+        super::window_title(None, Some(&Status::Streaming), false),
+        "gliff"
+    );
+    assert_eq!(
+        super::window_title(None, Some(&Status::Streaming), true),
         "gliff - re-syncing the display"
     );
-    assert_eq!(window_title(None, true), "gliff");
+    assert_eq!(
+        super::window_title(Some("one@lab"), Some(&Status::Streaming), true),
+        machine_title("one@lab", "gliff - re-syncing the display")
+    );
+    assert_eq!(super::window_title(None, None, true), "gliff");
 }
 
 #[test]
 fn an_ended_tab_says_why_even_if_it_was_re_syncing() {
-    use super::window_title;
     let gave_up = Status::GaveUp("the server closed the connection".to_owned());
     assert_eq!(
-        window_title(Some(&gave_up), true),
+        super::window_title(None, Some(&gave_up), true),
         "gliff - session ended (the server closed the connection)"
+    );
+    assert_eq!(
+        super::window_title(Some("one@lab"), Some(&gave_up), true),
+        machine_title(
+            "one@lab",
+            "gliff - session ended (the server closed the connection)"
+        ),
+        "the machine stays first, and the ended text wins over a re-sync"
     );
 }
 
@@ -1517,10 +1540,324 @@ fn a_host_restored_at_start_is_not_recorded_when_its_retry_connects() {
 
 #[test]
 fn the_title_of_a_waiting_tab_says_which_attempt() {
-    use super::window_title;
+    let waiting = reconnecting(2, "connection lost", None);
     assert_eq!(
-        window_title(Some(&reconnecting(2, "connection lost", None)), false),
+        super::window_title(None, Some(&waiting), false),
         "gliff - reconnecting, attempt 2 of 5 (connection lost)"
+    );
+    assert_eq!(
+        super::window_title(Some("  one@lab  "), Some(&waiting), false),
+        machine_title(
+            "one@lab",
+            "gliff - reconnecting, attempt 2 of 5 (connection lost)"
+        ),
+        "surrounding whitespace is not part of the name"
+    );
+}
+
+#[test]
+fn a_blank_or_missing_label_falls_back_without_a_machine() {
+    let gave_up = Status::GaveUp("connection lost".to_owned());
+    let cases = [None, Some(""), Some(" "), Some("\t"), Some(" \n ")];
+    for label in cases {
+        assert_eq!(
+            super::window_title(label, None, false),
+            "gliff",
+            "no tab: {label:?}"
+        );
+        assert_eq!(
+            super::window_title(label, Some(&Status::Streaming), false),
+            "gliff",
+            "a live tab with no name: {label:?}"
+        );
+        assert_eq!(
+            super::window_title(label, Some(&Status::Stopped), false),
+            "gliff",
+            "a stopped tab with no name: {label:?}"
+        );
+        assert_eq!(
+            super::window_title(label, Some(&gave_up), true),
+            "gliff - session ended (connection lost)",
+            "a blank name keeps the status text: {label:?}"
+        );
+    }
+    assert_eq!(
+        super::window_title(Some("  one@lab \t"), Some(&Status::Stopped), false),
+        machine_title("one@lab", "gliff"),
+        "surrounding whitespace is trimmed"
+    );
+    assert_eq!(
+        super::shown_title(&Tabs::new(), true),
+        "gliff",
+        "a re-sync flag with no tab is still the plain name"
+    );
+}
+
+#[test]
+fn a_repeat_title_is_not_sent_again() {
+    let mut title = super::ShownTitle::new();
+    assert_eq!(title.text(), "gliff", "the window starts on the plain name");
+    assert_eq!(
+        title.set("gliff"),
+        None,
+        "the plain name is not sent a second time"
+    );
+    let labeled = machine_title("one@lab", "gliff");
+    assert_eq!(
+        title.set(&labeled),
+        Some(labeled.as_str()),
+        "the first machine name is sent"
+    );
+    assert_eq!(title.set(&labeled), None, "the same text is not sent again");
+    let trimmed = super::window_title(Some("  one@lab  "), Some(&Status::Streaming), false);
+    assert_eq!(trimmed, labeled, "trimming reaches the same title");
+    assert_eq!(
+        title.set(&trimmed),
+        None,
+        "a label that trims to the current title is not sent"
+    );
+    let renamed = machine_title("two@lab", "gliff");
+    assert_eq!(
+        title.set(&renamed),
+        Some(renamed.as_str()),
+        "a new host label on the same status is sent"
+    );
+    assert_eq!(title.set(&renamed), None, "that label is sent once");
+    assert_eq!(
+        title.set("gliff"),
+        Some("gliff"),
+        "clearing the machine sends the plain name"
+    );
+    assert_eq!(title.text(), "gliff", "the stored title is the plain name");
+}
+
+#[test]
+fn connecting_ending_and_resyncing_the_shown_tab_updates_the_title() {
+    let mut tabs = Tabs::new();
+    let mut title = super::ShownTitle::new();
+    assert_eq!(
+        note(&mut title, &tabs, false),
+        None,
+        "no tab is already the plain name"
+    );
+    let effects = tabs.open(&host("one@lab"));
+    assert_eq!(
+        note(&mut title, &tabs, false),
+        Some(machine_title("one@lab", "gliff")),
+        "a tab that is connecting names the machine"
+    );
+    tabs.connected(started(&effects), at(0));
+    assert_eq!(
+        note(&mut title, &tabs, false),
+        None,
+        "streaming uses the same title as connecting"
+    );
+    assert_eq!(
+        note(&mut title, &tabs, true),
+        Some(machine_title("one@lab", "gliff - re-syncing the display")),
+        "a re-sync of the shown session is named after the machine"
+    );
+    assert_eq!(
+        note(&mut title, &tabs, true),
+        None,
+        "the re-sync title is sent once"
+    );
+    assert_eq!(
+        note(&mut title, &tabs, false),
+        Some(machine_title("one@lab", "gliff")),
+        "pictures flowing again drops the re-sync text"
+    );
+    tabs.ended(session_of(&tabs, "one@lab"), End::EndedByHost, at(0));
+    assert_eq!(
+        note(&mut title, &tabs, false),
+        Some(machine_title(
+            "one@lab",
+            &format!("gliff - session ended ({})", super::DISCONNECTED_BY_HOST),
+        )),
+        "the host ending the session keeps the machine in front"
+    );
+    tabs.click(tab_of(&tabs, "one@lab"));
+    assert_eq!(
+        note(&mut title, &tabs, false),
+        Some(machine_title("one@lab", "gliff")),
+        "starting the tab again drops the ended text"
+    );
+}
+
+#[test]
+fn a_background_tab_does_not_change_the_title_until_it_is_shown() {
+    let (mut tabs, _) = Tabs::start_up(&TabSet::default(), &[host("front@lab"), host("back@lab")]);
+    let mut title = super::ShownTitle::new();
+    assert_eq!(
+        note(&mut title, &tabs, false),
+        Some(machine_title("front@lab", "gliff")),
+        "the first target is the one shown"
+    );
+    assert_eq!(
+        note(&mut title, &tabs, false),
+        None,
+        "the tab opened behind it does not retitle"
+    );
+    tabs.switch(SwitchTo::Next);
+    assert_eq!(
+        note(&mut title, &tabs, false),
+        Some(machine_title("back@lab", "gliff")),
+        "showing that tab names it"
+    );
+    assert_eq!(
+        note(&mut title, &tabs, false),
+        None,
+        "staying on that tab sends nothing"
+    );
+}
+
+#[test]
+fn switching_and_closing_tabs_moves_the_title() {
+    let mut tabs = Tabs::new();
+    let mut title = super::ShownTitle::new();
+    tabs.open(&host("one@lab"));
+    assert_eq!(
+        note(&mut title, &tabs, false),
+        Some(machine_title("one@lab", "gliff")),
+        "opening a tab names it"
+    );
+    tabs.open(&host("two@lab"));
+    assert_eq!(
+        note(&mut title, &tabs, false),
+        Some(machine_title("two@lab", "gliff")),
+        "the new tab is the one shown"
+    );
+    tabs.switch(SwitchTo::Previous);
+    assert_eq!(
+        note(&mut title, &tabs, false),
+        Some(machine_title("one@lab", "gliff")),
+        "a switch names the tab now shown"
+    );
+    tabs.switch(SwitchTo::Next);
+    assert_eq!(
+        note(&mut title, &tabs, false),
+        Some(machine_title("two@lab", "gliff")),
+        "switching back names the other machine"
+    );
+    tabs.forget(tab_of(&tabs, "two@lab"));
+    let shown = tabs
+        .shown()
+        .and_then(|id| tabs.tab(id))
+        .map(|tab| tab.target().as_str().to_owned());
+    assert_eq!(
+        shown.as_deref(),
+        Some("one@lab"),
+        "closing the shown tab shows the one that remains"
+    );
+    assert_eq!(
+        note(&mut title, &tabs, false),
+        Some(machine_title("one@lab", "gliff")),
+        "the title follows that tab"
+    );
+    tabs.forget(tab_of(&tabs, "one@lab"));
+    assert_eq!(
+        tabs.shown(),
+        None,
+        "the last tab closing leaves nothing shown"
+    );
+    assert_eq!(
+        note(&mut title, &tabs, false),
+        Some("gliff".to_owned()),
+        "no shown tab is the plain name"
+    );
+    assert_eq!(
+        note(&mut title, &tabs, false),
+        None,
+        "the plain name is already set"
+    );
+}
+
+#[test]
+fn disconnecting_the_shown_tab_names_the_next_running_one_then_clears() {
+    let mut tabs = three();
+    let mut title = super::ShownTitle::new();
+    assert_eq!(
+        note(&mut title, &tabs, false),
+        Some(machine_title("a@x", "gliff")),
+        "the shown machine is named"
+    );
+    tabs.stop(tab_of(&tabs, "a@x"));
+    assert_eq!(
+        note(&mut title, &tabs, false),
+        Some(machine_title("b@x", "gliff")),
+        "stopping the shown tab shows the next running one"
+    );
+    tabs.stop(tab_of(&tabs, "b@x"));
+    assert_eq!(
+        note(&mut title, &tabs, false),
+        Some(machine_title("c@x", "gliff")),
+        "the title follows the next running tab"
+    );
+    tabs.stop(tab_of(&tabs, "c@x"));
+    assert_eq!(
+        tabs.shown(),
+        None,
+        "the last running tab stopping leaves nothing shown"
+    );
+    assert_eq!(
+        note(&mut title, &tabs, false),
+        Some("gliff".to_owned()),
+        "a disconnected window with nothing shown is the plain name"
+    );
+    assert_eq!(tabs.len(), 3, "stopped tabs stay in the strip");
+    assert_eq!(note(&mut title, &tabs, false), None);
+}
+
+#[test]
+fn a_hidden_tab_ending_leaves_the_shown_title() {
+    let mut tabs = three();
+    let mut title = super::ShownTitle::new();
+    assert_eq!(
+        note(&mut title, &tabs, false),
+        Some(machine_title("a@x", "gliff")),
+        "the shown machine is named"
+    );
+    tabs.ended(session_of(&tabs, "c@x"), End::EndedByHost, at(0));
+    assert_eq!(
+        note(&mut title, &tabs, false),
+        None,
+        "a hidden tab ending does not retitle"
+    );
+}
+
+#[test]
+fn the_top_level_title_is_set_on_the_ui_thread_and_only_when_it_changes() {
+    let window = include_str!("../window.rs");
+    let refresh = window
+        .find("fn refresh_title(")
+        .expect("refresh_title owns the top-level SetWindowTextW");
+    let body = &window[refresh..];
+    let end = body
+        .find("\n    fn ")
+        .expect("refresh_title is followed by a method");
+    let refresh_body = &body[..end];
+    assert!(
+        refresh_body.contains("SetWindowTextW"),
+        "the top-level title is SetWindowTextW"
+    );
+    assert!(
+        refresh_body.contains(".set("),
+        "SetWindowTextW runs only when ShownTitle::set reports a change"
+    );
+    let after = window
+        .find("fn after(")
+        .expect("after runs tab effects on the UI thread");
+    let after_end = window[after..]
+        .find("\n    fn ")
+        .expect("after is followed by a method");
+    assert!(
+        window[after..after + after_end].contains("self.refresh_title()"),
+        "a tab change refreshes the title from after, on the UI thread"
+    );
+    let app = include_str!("../app.rs");
+    assert!(
+        app.contains("HSTRING::from(crate::tabs::APP_TITLE)"),
+        "CreateWindowExW starts from the same plain title"
     );
 }
 

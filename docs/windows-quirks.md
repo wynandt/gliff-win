@@ -686,7 +686,8 @@ no `VideoFrame` or `StreamConfig` has arrived for 3 s, the session sends a
 is under 352 px wide), then at once the real Resize again. A size that differs
 from the server's record makes it set the mode again and send a new
 `StreamConfig` (`resize`), so the output matches its record
-again and frames flow. The window title reads "gliff - re-syncing the display"
+again and frames flow. The window title puts the shown machine first and then
+reads "gliff - re-syncing the display" (`user@host — gliff - re-syncing the display`)
 until the first picture after it arrives, and the log says why and counts it. At most one
 resync runs per 30 s. With several sessions each has its own watch and limit,
 and the title shows the state of the shown session only; the window logs

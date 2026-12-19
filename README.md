@@ -22,8 +22,12 @@ privately through the Security tab, see [SECURITY.md](SECURITY.md).
 ## What you get
 
 - **A tab for each machine.** The tab strip shows the full machine name, for
-  example `user@203.0.113.7`, and a dot for the state of the session. Drag a
-  tab to move it. You can open as many as you like and switch with a chord.
+  example `user@203.0.113.7`, and a dot for the state of the session. The
+  window title, the taskbar button and Alt+Tab show that same name first
+  (`user@203.0.113.7 — gliff`), so the machine stays readable when the
+  taskbar cuts the title from the right. With no tab shown, or a name that
+  is empty once trimmed, the title is `gliff`. Drag a tab to move it. You
+  can open as many as you like and switch with a chord.
 - **An address bar.** Type `user@host` or a name from your ssh config and press
   Enter. A list button shows the machines you used before.
 - **A panel when a connection fails.** It says in plain words what went wrong,
@@ -177,7 +181,7 @@ Each tab shows the machine's full name and a dot:
 | Connecting | ssh and the server are starting. |
 | Live | The session is running. |
 | Reconnecting | The session ended for a reason that can pass, and the tab is trying again. |
-| Failed | The tab stopped. A connection failure shows the panel. A session the host ended says so in the window title. |
+| Failed | The tab stopped. A connection failure shows the panel. A session the host ended says so after the machine name in the window title. |
 
 - **Click a tab** to show it. After you disconnect a tab, a click only shows
   it until its previous session has finished closing (usually under a second,
@@ -291,9 +295,9 @@ A session that ends because the link dropped, ssh dropped, or the server
 reported an error it might recover from is tried again by itself, up to five
 times with a growing wait. A refused key, a changed host key, and a session
 the host ended on purpose are left stopped. When the host ends the session
-(gliff-server 0.5.0 sends error 257), the window title says "Disconnected by
-the host. Click the tab to reconnect." Click the tab, or right-click it and
-choose Reconnect, to start it again.
+(gliff-server 0.5.0 sends error 257), the window title names the machine and
+then says "Disconnected by the host. Click the tab to reconnect." Click the
+tab, or right-click it and choose Reconnect, to start it again.
 
 ### Keyboard
 
@@ -542,8 +546,8 @@ than 4096 pixels (upstream lists the last two as not built).
 - **A paste does not arrive.** The log records each offer, request and
   transfer with its serial; see [docs/clipboard.md](docs/clipboard.md).
 - **The screen stops answering after the remote compositor reloads.** The
-  client asks the server for its output again after 3 s, and the title reads
-  "re-syncing the display"
+  client asks the server for its output again after 3 s, and the title names
+  the machine and then reads "re-syncing the display"
   ([docs/windows-quirks.md](docs/windows-quirks.md#the-remote-compositor-reloads)).
 
 ## Verification
