@@ -93,19 +93,86 @@ pub enum Status {
     GaveUp(String),
 }
 
-/// The window title for the shown tab. A tab that gave up says why, and
-/// that wins over a re-sync (a session that is over is not re-syncing); so
-/// does one that is reconnecting; a shown session that is re-syncing its
-/// display says so; anything else, including no tab at all, is the plain
-/// name.
-pub fn window_title(shown: Option<&Status>, resyncing: bool) -> String {
+/// The plain window title, and the words after a machine name.
+pub const APP_TITLE: &str = "gliff";
+
+/// The window title for one tab.
+///
+/// `label` is the host or machine name the tab shows. It is trimmed. A
+/// missing tab, or a label that is empty once trimmed, leaves the status
+/// text, which is [`APP_TITLE`] when the tab is up or there is no tab.
+/// A tab that gave up says why, and that wins over a re-sync (a session
+/// that is over is not re-syncing); so does one that is reconnecting; a
+/// shown session that is re-syncing its display says so.
+///
+/// A machine name comes first (`lab — gliff`) so the taskbar, which cuts
+/// the title from the right, keeps the machine.
+pub fn window_title(label: Option<&str>, shown: Option<&Status>, resyncing: bool) -> String {
+    let status = status_title(shown, resyncing);
+    match label.map(str::trim).filter(|text| !text.is_empty()) {
+        Some(name) => format!("{name} \u{2014} {status}"),
+        None => status,
+    }
+}
+
+fn status_title(shown: Option<&Status>, resyncing: bool) -> String {
     match shown {
         Some(Status::Reconnecting {
             attempt, of, why, ..
-        }) => format!("gliff - reconnecting, attempt {attempt} of {of} ({why})"),
-        Some(Status::GaveUp(why)) => format!("gliff - session ended ({why})"),
-        Some(_) if resyncing => "gliff - re-syncing the display".to_owned(),
-        _ => "gliff".to_owned(),
+        }) => format!("{APP_TITLE} - reconnecting, attempt {attempt} of {of} ({why})"),
+        Some(Status::GaveUp(why)) => format!("{APP_TITLE} - session ended ({why})"),
+        Some(_) if resyncing => format!("{APP_TITLE} - re-syncing the display"),
+        _ => APP_TITLE.to_owned(),
+    }
+}
+
+/// The title for the tab `tabs` is showing.
+///
+/// `resyncing` names a re-sync of that tab's display. With no tab shown it
+/// is ignored, and the title is [`APP_TITLE`].
+pub fn shown_title(tabs: &Tabs, resyncing: bool) -> String {
+    match tabs.shown().and_then(|id| tabs.tab(id)) {
+        Some(tab) => window_title(Some(tab.target().as_str()), Some(tab.status()), resyncing),
+        None => window_title(None, None, false),
+    }
+}
+
+/// The title last given to the top-level window.
+///
+/// [`ShownTitle::set`] is the text to pass to `SetWindowTextW`, and `None`
+/// when the window already shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShownTitle {
+    text: String,
+}
+
+impl ShownTitle {
+    /// The title `CreateWindowExW` starts with: [`APP_TITLE`].
+    pub fn new() -> Self {
+        Self {
+            text: APP_TITLE.to_owned(),
+        }
+    }
+
+    /// The title the window is showing.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// The text to pass to `SetWindowTextW` when `next` is not already showing.
+    #[must_use]
+    pub fn set(&mut self, next: &str) -> Option<&str> {
+        if next == self.text {
+            return None;
+        }
+        self.text = next.to_owned();
+        Some(self.text.as_str())
+    }
+}
+
+impl Default for ShownTitle {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

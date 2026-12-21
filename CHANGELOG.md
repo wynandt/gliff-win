@@ -7,6 +7,13 @@ release, see [CONTRIBUTING.md](CONTRIBUTING.md#releasing).
 
 ## [Unreleased]
 
+- The window title, taskbar button and Alt+Tab name the shown machine
+  first (`user@host — gliff`), and stay `gliff` when no tab is shown or
+  the machine name is empty once trimmed. A reconnect, a session the host
+  ended, or a display re-sync keeps its words after the name. The title
+  is set with `SetWindowTextW` on the UI thread, and only when the text
+  changed.
+  (Addresses [#155](https://github.com/wynandt/gliff-win/issues/155))
 - The native title bar follows Windows' app light or dark appearance.
   After the top-level window is created and before it is shown, and again
   when that appearance or a contrast theme changes, the client asks the

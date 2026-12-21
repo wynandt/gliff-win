@@ -166,6 +166,7 @@ use crate::strip_win::Popup;
 use crate::strip_win::StripWin;
 use crate::tabs::Effect;
 use crate::tabs::SessionId;
+use crate::tabs::ShownTitle;
 use crate::tabs::Tabs;
 use crate::waker::PostWaker;
 use crate::waker::WM_APP_EVENT;
@@ -373,7 +374,8 @@ pub struct App {
     closing: bool,
     /// Why the window is closing, once a close or a destroy has been seen.
     close_cause: Option<ClientExit>,
-    title: String,
+    /// The title last passed to `SetWindowTextW`.
+    title: ShownTitle,
     typing_sent: Last<bool>,
     connected_sent: Last<bool>,
     retry_armed: Last<Option<Instant>>,
@@ -443,7 +445,7 @@ impl App {
             modal: None,
             closing: false,
             close_cause: None,
-            title: "gliff".to_owned(),
+            title: ShownTitle::new(),
             typing_sent: Last::new(),
             connected_sent: Last::new(),
             retry_armed: Last::new(),
@@ -717,25 +719,22 @@ impl App {
         }
     }
 
-    /// The title says why the shown tab has no session, or that the shown
-    /// session is re-syncing its display.
+    /// Puts the shown machine on the top-level window. Runs from `after` on
+    /// the UI thread, so a switch, a connect, a disconnect, an open, a close
+    /// or a new label on the shown tab is applied with that event.
+    /// `SetWindowTextW` runs only when the text changed.
     fn refresh_title(&mut self) {
-        let status = self
-            .tabs
-            .shown()
-            .and_then(|tab| self.tabs.tab(tab))
-            .map(|tab| tab.status().clone());
         let resyncing = self
             .shown
             .and_then(|id| self.views.get(&id))
             .is_some_and(|view| view.resyncing);
-        let text = crate::tabs::window_title(status.as_ref(), resyncing);
-        if text != self.title {
-            let title = HSTRING::from(text.as_str());
-            // SAFETY: our window; the string outlives the call.
-            let _ = unsafe { SetWindowTextW(self.hwnd, &title) };
-            self.title = text;
-        }
+        let text = crate::tabs::shown_title(&self.tabs, resyncing);
+        let Some(next) = self.title.set(&text) else {
+            return;
+        };
+        let wide = HSTRING::from(next);
+        // SAFETY: our window; the string outlives the call.
+        let _ = unsafe { SetWindowTextW(self.hwnd, &wide) };
     }
 
     /// The tab set, saved. Errors are logged, never fatal.

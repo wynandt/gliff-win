@@ -19,4 +19,5 @@ What exercises each surface. "Needs hardware" means a Windows machine and, where
 | Keyboard hook, pointer, Super+L, local chords | Recorded by hand. See docs/windows-quirks.md | Yes. Not covered by `scripts/e2e.ps1` |
 | Tab strip, address bar, failure panel as a window | No recorded hardware gate | Yes. Unexecuted |
 | Native title bar light, dark, and contrast | `caption` unit tests (the choice and which window messages re-apply it). The pixels on a window are a person at the machine | Yes. Not covered by `scripts/e2e.ps1` or a host-only `scripts/check` |
+| Window title, taskbar button, and Alt+Tab | `shown_title` and `ShownTitle` unit tests (the text, tab changes, and skipped repeats). The native title bar, taskbar button and Alt+Tab are a person at the machine | Yes. Not covered by `scripts/e2e.ps1` or a host-only `scripts/check` |
 | Server probe, 4:4:4 pipeline, rotated and odd outputs, fcitx5, shortcut inhibit | SKIP in `scripts/e2e.ps1`. Those belong to upstream `scripts/e2e.sh` | The Linux tree, not this client |
