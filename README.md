@@ -94,9 +94,8 @@ privately through the Security tab, see [SECURITY.md](SECURITY.md).
 Download `gliff-win-vX.Y.Z-x86_64-pc-windows-msvc.zip` from the
 [Releases page](https://github.com/wynandt/gliff-win/releases), unzip it
 anywhere and run `gliff-windows.exe`. It needs no installer and no other
-files. The zip also holds `gwin-verify.exe` (the check program, see
-docs/gwin-verify.md), `LICENSE`, `NOTICE`, `README.md`
-and `CHANGELOG.md`.
+files. The zip also holds `gwin-verify.exe` (the check program), `LICENSE`,
+`NOTICE`, `README.md` and `CHANGELOG.md`.
 
 To check the download, compare its hash with the line for it in the release's
 `SHA256SUMS` file. In PowerShell:
@@ -568,8 +567,7 @@ What is proven, and where. Numbers are from this repository's records.
   at 100, 125, 150 and 200%, 104 pictures, and judges each (no overlap, dot size, the
   Failed dot's red, names whole). `gwin-verify panel-shot` draws the failure
   panel for each of the fourteen failures at the same four scales, 56 pictures,
-  and judges them. Neither opens a window or touches input. See
-  docs/gwin-verify.md.
+  and judges them. Neither opens a window or touches input.
 - **Hardware gates** on a real Windows 11 machine against a real
   `gliff-server`:
   - Keys and pointer (an earlier build): 40 of 40 key checks, 20 of 20 pointer clicks at 200%,
@@ -610,10 +608,6 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\e2e.ps1 -Host user@l
   input/clipboard, and reconnect principles.
 - [docs/SECURITY.md](docs/SECURITY.md): practical threat model, trust
   boundaries, and in-scope vs out-of-scope threats.
-- docs/architecture.md: crates, threads, data flow, and
-  how it differs from upstream Gliff.
-- docs/state-machines.md: lifecycle states, transitions,
-  ownership, and coupling in the client and verification tools.
 - [docs/windows-quirks.md](docs/windows-quirks.md): what Windows does that the
   client works around, and where each thing was tested.
 - [docs/clipboard.md](docs/clipboard.md): what copies, how, and the limits.
@@ -623,10 +617,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\e2e.ps1 -Host user@l
   that offers a post-quantum key exchange.
 - [docs/settings.md](docs/settings.md): the settings file, its keys, and the
   recent hosts list.
-- docs/development.md: the test suite and `gwin-verify`.
-- docs/gwin-verify.md: what each check proves.
 - [docs/e2e.md](docs/e2e.md): the live Windows-to-Linux round trip.
-- The verification map:
+- [The verification map](.cursor/skills/verify-gliff-win/features):
   user-facing features and the checks that exercise them.
 - [KNOWN-ISSUES.md](KNOWN-ISSUES.md): what is off by default, not built, not
   tested, or still open.

@@ -36,8 +36,8 @@ A workflow checks the dependencies on every push to `main`, on every change to
 
 They do not cover this repository's own code (that is clippy, tests and review),
 flaws nobody has reported yet, or a fix that upstream Gliff ships without an
-advisory. The details are in
-docs/development.md.
+advisory. See [.github/workflows/security.yml](.github/workflows/security.yml)
+and [deny.toml](deny.toml).
 
 ## Supported versions
 
@@ -57,5 +57,5 @@ kept small and checked:
 - `scripts/lint-workflows` (zizmor and actionlint) runs in CI and fails on an
   unpinned action or a script-injection pattern.
 
-The details and the bump procedures are in
-docs/development.md.
+See [.github/workflows/release.yml](.github/workflows/release.yml) and
+[scripts/lint-workflows](scripts/lint-workflows).
