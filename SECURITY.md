@@ -20,6 +20,9 @@ Not vulnerabilities: needing physical access, a user running a binary they built
 from a modified source, or issues in the upstream Gliff server (report those to
 [omacom/gliff](https://github.com/omacom/gliff)).
 
+For the codebase's detailed trust boundaries and in-scope vs out-of-scope threat
+model, see [docs/SECURITY.md](docs/SECURITY.md).
+
 ## What the automated scans cover
 
 A workflow checks the dependencies on every push to `main`, on every change to

@@ -604,6 +604,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\e2e.ps1 -Host user@l
 
 ## More
 
+- [docs/PRODUCT.md](docs/PRODUCT.md): product principles, target users,
+  explicit non-goals, and how gliff-win tracks upstream Gliff.
+- [docs/DESIGN.md](docs/DESIGN.md): Windows UX, architecture, pipeline,
+  input/clipboard, and reconnect principles.
+- [docs/SECURITY.md](docs/SECURITY.md): practical threat model, trust
+  boundaries, and in-scope vs out-of-scope threats.
 - docs/architecture.md: crates, threads, data flow, and
   how it differs from upstream Gliff.
 - docs/state-machines.md: lifecycle states, transitions,
