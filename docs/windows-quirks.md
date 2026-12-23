@@ -2,8 +2,7 @@
 
 What Windows does that the client has to work around, and where each workaround
 lives. Each entry says what Windows does, what the code does about it, and
-where it has been tried. How the code is laid out is in
-architecture.md; known limits and open issues are in
+where it has been tried. Known limits and open issues are in
 [KNOWN-ISSUES.md](../KNOWN-ISSUES.md).
 
 Read [Tested where](#tested-where) first: the client has run on one Windows
@@ -714,8 +713,7 @@ up, except the 1 key(s) held`; it never names a key.
   on a live Own screen tab is sent as a Resize on the running session (the server
   sets the existing output's mode and scale in place, `Session::resize` /
   `set_monitor_mode` in upstream gliff-server at the pinned revision) instead of
-  reconnecting. A session that died is retried
-  (see Reconnect in architecture.md). If a resync does not help (the log shows
+  reconnecting. A session that died is retried. If a resync does not help (the log shows
   `resync` lines and still no pictures), close and reopen the client.
 - The fix for the cause is in the server (watch the output's real mode and
   apply it again, or correct its record and send a `StreamConfig`). The client's

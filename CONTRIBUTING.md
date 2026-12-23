@@ -20,7 +20,7 @@ Run the same checks CI runs:
     cargo test --workspace --locked
 
 `scripts/check --host-only` runs these checks, the repository's lints and the
-held-keys model in one go; see docs/development.md.
+held-keys model in one go.
 You can still run the model alone:
 
     formal/held-keys/run
@@ -55,8 +55,7 @@ zip, `SHA256SUMS` and that section as the notes.
        git push origin vX.Y.Z
 
 A tag on a commit that is not on `main`, or one that does not match the
-version, fails before anything is built. More detail is in
-docs/development.md.
+version, fails before anything is built.
 
 ## Conduct
 Be civil and assume good faith. The maintainer may close, lock or block anything
