@@ -1,8 +1,14 @@
 # CI for gliff-win. It mirrors the local gate in scripts/check:
 #   host job : lint-terms, lint-ssh, lint-registry, lint-clip-log, lint-comments,
 #              lint-upstream-cite, lint-line-cite, lint-docs, lint-ps-vars, fmt,
-#              clippy -D warnings, tests
+#              clippy -D warnings, compile tests, pack the Linux test binaries
 #              (Linux, like `scripts/check --host-only` without held-keys)
+#   test shards : the same Linux tests, split across Ubuntu runners by
+#                 scripts/linux-ci-tests so stream fps checks and the
+#                 multi-session CPU check keep a quiet machine
+#   linux job : keeps the name `lint, fmt, clippy, test (linux)` and fails
+#               unless the host job and every shard succeeded and every
+#               workspace test ran exactly once
 #   held-keys job : formal/held-keys/run (Linux; its own job so it can start
 #                   without the Rust toolchain, about half a minute)
 #   msvc job : clippy -D warnings and a release build for x86_64-pc-windows-msvc
@@ -32,7 +38,7 @@ env:
 
 jobs:
   host:
-    name: lint, fmt, clippy, test (linux)
+    name: lint, fmt, clippy, compile tests (linux)
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -101,12 +107,124 @@ jobs:
       - name: clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-      # The default test threads, as scripts/check runs them. The tests that
-      # measure the decoded fps or the process's CPU time hold a lock that keeps
-      # them alone in their binary, and cargo runs one binary at a time
-      # (docs/development.md, "Tests that race").
+      # Compile every workspace test binary once. Shard jobs download the
+      # packed executables and run them; they do not compile again.
+      - name: compile tests
+        shell: bash
+        run: cargo test --workspace --locked --no-run --message-format=json > target/linux-ci-compile.json
+
+      - name: pack test binaries
+        run: scripts/linux-ci-tests pack
+
+      # Doctests still compile at run time, so they stay on this job.
+      - name: doctests
+        run: scripts/linux-ci-tests doctests
+
+      - name: Upload the Linux test binaries
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-test-bins
+          path: target/linux-test-bins.tar
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload the Linux test manifest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-test-manifest
+          path: target/linux-ci-manifest.json
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Upload the host doctest list
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-test-ran-host-doctests
+          path: target/linux-ci-ran/host-doctests.txt
+          if-no-files-found: error
+          retention-days: 1
+
+  test-linux:
+    name: test (linux, ${{ matrix.shard }})
+    needs: host
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+          - stream-fps
+          - stream-other
+          - multi-session
+          - windows-lib
+          - gwin-verify
+          - integration
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the Linux test binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-test-bins
+          path: .linux-ci-download
+
+      - name: Unpack the Linux test binaries
+        run: scripts/linux-ci-tests unpack .linux-ci-download/linux-test-bins.tar
+
+      # stream-fps and multi-session run alone on the runner so the fps and
+      # CPU measurements are not sharing the machine with another binary.
+      # The default test threads match scripts/check.
       - name: test
-        run: cargo test --workspace --locked
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: scripts/linux-ci-tests run "$SHARD"
+
+      - name: Upload the shard test list
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-test-ran-${{ matrix.shard }}
+          path: target/linux-ci-ran/${{ matrix.shard }}.txt
+          if-no-files-found: error
+          retention-days: 1
+
+  linux:
+    name: lint, fmt, clippy, test (linux)
+    needs: [host, test-linux]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Require the host job and every Linux shard
+        env:
+          HOST_RESULT: ${{ needs.host.result }}
+          SHARD_RESULT: ${{ needs.test-linux.result }}
+        run: |
+          if [[ "$HOST_RESULT" != success || "$SHARD_RESULT" != success ]]; then
+            echo "host=$HOST_RESULT shards=$SHARD_RESULT"
+            exit 1
+          fi
+
+      - name: Download the Linux test manifest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-test-manifest
+          path: target
+
+      - name: Download the shard test lists
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: linux-test-ran-*
+          path: target/linux-ci-ran
+          merge-multiple: true
+
+      - name: Check that every workspace test ran
+        run: scripts/linux-ci-tests check
 
   msvc:
     name: clippy, build (windows)

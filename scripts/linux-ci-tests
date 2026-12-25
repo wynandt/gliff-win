@@ -1,0 +1,427 @@
+#!/usr/bin/env python3
+"""Pack, run and account for Linux CI test shards.
+
+CI compiles the workspace tests once (`cargo test --workspace --locked --no-run`),
+packs the stripped test and helper binaries, and runs disjoint shards on
+separate Ubuntu runners. Every test that `cargo test --workspace --locked`
+would run is assigned to exactly one shard.
+
+Usage:
+  scripts/linux-ci-tests pack
+  scripts/linux-ci-tests unpack TAR
+  scripts/linux-ci-tests run SHARD
+  scripts/linux-ci-tests doctests
+  scripts/linux-ci-tests check
+  scripts/linux-ci-tests shards
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+TARGET = ROOT / "target"
+COMPILE_JSON = TARGET / "linux-ci-compile.json"
+MANIFEST = TARGET / "linux-ci-manifest.json"
+BUNDLE = TARGET / "linux-test-bins.tar"
+RAN_DIR = TARGET / "linux-ci-ran"
+
+SHARDS = (
+    "stream-fps",
+    "stream-other",
+    "multi-session",
+    "windows-lib",
+    "gwin-verify",
+    "integration",
+)
+
+# These stream tests take the write side of the in-process fps lock. They stay
+# on one runner so no other test binary shares that machine's CPU.
+STREAM_FPS_TESTS = frozenset(
+    {
+        "a_good_server_passes_with_the_pattern_and_acks_equal_frames",
+        "a_server_held_at_a_30_fps_cap_passes_at_30",
+        "a_server_that_caps_below_30_fails_by_name",
+        "a_server_that_stops_sending_is_a_stall",
+    }
+)
+
+WINDOWS_LIB_KINDS = {
+    ("gliff-windows", "lib", "gliff_windows"),
+    ("gliff-windows", "bin", "gliff-windows"),
+    ("gliff-windows", "test", "connect_corpus"),
+    ("gliff-windows", "test", "framing"),
+    ("gliff-windows", "test", "invariants"),
+    ("gliff-windows", "test", "print_settings"),
+    ("gliff-windows", "test", "pure_modules"),
+}
+
+GWIN_VERIFY_UNIT = {
+    ("gwin-verify", "lib", "gwin_verify"),
+    ("gwin-verify", "bin", "gwin-verify"),
+    ("gwin-verify", "bin", "gwin-fake-server"),
+    ("gwin-verify", "bin", "gwin-fake-ssh"),
+}
+
+HELPER_BINS = (
+    TARGET / "debug" / "gliff-windows",
+    TARGET / "debug" / "gwin-verify",
+    TARGET / "debug" / "gwin-fake-server",
+    TARGET / "debug" / "gwin-fake-ssh",
+)
+
+
+def die(message: str) -> None:
+    print(f"linux-ci-tests: {message}", file=sys.stderr)
+    raise SystemExit(1)
+
+
+def package_name(manifest_path: str) -> str:
+    return Path(manifest_path).parent.name
+
+
+def binary_key(package: str, kind: str, name: str) -> str:
+    return f"{package}/{kind}/{name}"
+
+
+def shard_for(package: str, kind: str, name: str, test: str) -> str:
+    if package == "gwin-verify" and kind == "test" and name == "stream":
+        return "stream-fps" if test in STREAM_FPS_TESTS else "stream-other"
+    if package == "gwin-verify" and kind == "test" and name == "multi_session":
+        return "multi-session"
+    if (package, kind, name) in WINDOWS_LIB_KINDS:
+        return "windows-lib"
+    if (package, kind, name) in GWIN_VERIFY_UNIT:
+        return "gwin-verify"
+    return "integration"
+
+
+def load_compile_artifacts() -> list[dict]:
+    if not COMPILE_JSON.is_file():
+        die(f"missing {COMPILE_JSON.relative_to(ROOT)}; compile with --message-format=json first")
+    artifacts = []
+    for line in COMPILE_JSON.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        try:
+            item = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if item.get("reason") == "compiler-artifact" and item.get("executable"):
+            artifacts.append(item)
+    if not artifacts:
+        die("compile json listed no executables")
+    return artifacts
+
+
+def list_tests(executable: Path, cwd: Path) -> list[str]:
+    out = subprocess.check_output(
+        [str(executable), "--list", "--format=terse"],
+        cwd=cwd,
+        text=True,
+    )
+    tests = []
+    for line in out.splitlines():
+        if line.endswith(": test"):
+            tests.append(line[: -len(": test")])
+        elif line.endswith(": bench"):
+            tests.append(line[: -len(": bench")])
+    return tests
+
+
+def doctest_names() -> list[str]:
+    proc = subprocess.run(
+        ["cargo", "test", "--workspace", "--locked", "--doc", "--", "--list"],
+        cwd=ROOT,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        sys.stderr.write(proc.stderr)
+        die("listing doctests failed")
+    names = []
+    current = None
+    for line in proc.stdout.splitlines():
+        if line.endswith(":"):
+            current = line[:-1]
+            continue
+        if line.endswith(": test") and current:
+            names.append(f"{current}::{line[: -len(': test')]}")
+    return names
+
+
+def pack() -> None:
+    artifacts = load_compile_artifacts()
+    TARGET.mkdir(parents=True, exist_ok=True)
+    (TARGET / "tmp").mkdir(parents=True, exist_ok=True)
+
+    binaries = []
+    helpers = []
+    for item in artifacts:
+        target = item["target"]
+        kinds = target.get("kind") or []
+        kind = kinds[0] if kinds else ""
+        executable = Path(item["executable"])
+        if not executable.is_file():
+            die(f"missing executable {executable}")
+        package = package_name(item["manifest_path"])
+        is_test = bool(item.get("profile", {}).get("test"))
+        if not is_test:
+            helpers.append(
+                {
+                    "package": package,
+                    "name": target["name"],
+                    "path": str(executable.relative_to(ROOT)),
+                }
+            )
+            continue
+        cwd = Path(item["manifest_path"]).parent
+        tests = list_tests(executable, cwd)
+        if package == "gwin-verify" and kind == "test" and target["name"] == "stream":
+            missing_fps = sorted(STREAM_FPS_TESTS - set(tests))
+            if missing_fps:
+                die("stream fps tests missing from the binary: " + ", ".join(missing_fps))
+        assigned = []
+        for test in tests:
+            assigned.append({"name": test, "shard": shard_for(package, kind, target["name"], test)})
+        binaries.append(
+            {
+                "key": binary_key(package, kind, target["name"]),
+                "package": package,
+                "kind": kind,
+                "name": target["name"],
+                "path": str(executable.relative_to(ROOT)),
+                "cwd": str(cwd.relative_to(ROOT)),
+                "tests": assigned,
+            }
+        )
+
+    for helper in HELPER_BINS:
+        if not helper.is_file():
+            die(f"missing helper binary {helper.relative_to(ROOT)}")
+
+    docs = doctest_names()
+    manifest = {
+        "workspace": str(ROOT),
+        "helpers": helpers,
+        "binaries": binaries,
+        "doctests": docs,
+        "shards": list(SHARDS),
+    }
+    MANIFEST.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+    staging = TARGET / "linux-ci-stage"
+    if staging.exists():
+        shutil.rmtree(staging)
+    staging.mkdir(parents=True)
+
+    to_copy = [Path(b["path"]) for b in binaries]
+    to_copy.extend(Path(h["path"]) for h in helpers)
+    to_copy.append(MANIFEST.relative_to(ROOT))
+    staged = []
+    for rel in to_copy:
+        src = ROOT / rel
+        dest = staging / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src, dest)
+        staged.append(dest)
+
+    def strip_one(dest: Path) -> None:
+        if dest.suffix == ".json":
+            return
+        subprocess.check_call(["strip", "--strip-debug", str(dest)])
+        dest.chmod(dest.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+    with ThreadPoolExecutor() as pool:
+        list(pool.map(strip_one, staged))
+
+    if BUNDLE.exists():
+        BUNDLE.unlink()
+    # Uncompressed: upload-artifact already compresses the archive.
+    with tarfile.open(BUNDLE, "w") as tar:
+        for path in sorted(staging.rglob("*")):
+            if path.is_file():
+                tar.add(path, arcname=str(path.relative_to(staging)))
+    shutil.rmtree(staging)
+
+    expected = expected_tests(manifest)
+    print(f"packed {len(binaries)} test binaries, {len(expected)} tests, bundle {BUNDLE.relative_to(ROOT)}")
+    counts = {shard: 0 for shard in SHARDS}
+    for _key, _test, shard in expected:
+        counts[shard] += 1
+    for shard in SHARDS:
+        print(f"  {shard}: {counts[shard]} tests")
+    if docs:
+        print(f"  doctests (host): {len(docs)}")
+    else:
+        print("  doctests (host): 0")
+
+
+def unpack(tar_path: Path) -> None:
+    if not tar_path.is_file():
+        die(f"missing bundle {tar_path}")
+    with tarfile.open(tar_path, "r:*") as tar:
+        tar.extractall(ROOT, filter="data")
+    (TARGET / "tmp").mkdir(parents=True, exist_ok=True)
+    if not MANIFEST.is_file():
+        die("unpack did not restore the manifest")
+    print(f"unpacked {tar_path}")
+
+
+def load_manifest() -> dict:
+    if not MANIFEST.is_file():
+        die(f"missing {MANIFEST.relative_to(ROOT)}")
+    return json.loads(MANIFEST.read_text(encoding="utf-8"))
+
+
+def expected_tests(manifest: dict) -> list[tuple[str, str, str]]:
+    rows = []
+    for binary in manifest["binaries"]:
+        for test in binary["tests"]:
+            rows.append((binary["key"], test["name"], test["shard"]))
+    return rows
+
+
+def run_binary(binary: dict, tests: list[str] | None) -> None:
+    executable = ROOT / binary["path"]
+    cwd = ROOT / binary["cwd"]
+    if not executable.is_file():
+        die(f"missing {binary['path']}")
+    cmd = [str(executable)]
+    if tests is not None:
+        if not tests:
+            return
+        owned = {entry["name"] for entry in binary["tests"]}
+        skipped = sorted(owned - set(tests))
+        if skipped and len(tests) > len(skipped):
+            for name in skipped:
+                cmd.extend(["--skip", name])
+        elif len(tests) == 1:
+            cmd.extend(["--exact", tests[0]])
+        else:
+            for name in tests:
+                run_binary(binary, [name])
+            return
+    print(f"+ (cd {binary['cwd']} && {' '.join(cmd)})", flush=True)
+    proc = subprocess.run(cmd, cwd=cwd)
+    if proc.returncode != 0:
+        die(f"{binary['key']} failed with exit {proc.returncode}")
+
+
+def run_shard(shard: str) -> None:
+    if shard not in SHARDS:
+        die(f"unknown shard {shard}; expected one of {', '.join(SHARDS)}")
+    manifest = load_manifest()
+    RAN_DIR.mkdir(parents=True, exist_ok=True)
+    ran_path = RAN_DIR / f"{shard}.txt"
+    recorded = []
+    for binary in manifest["binaries"]:
+        selected = [test["name"] for test in binary["tests"] if test["shard"] == shard]
+        if binary["tests"]:
+            if not selected:
+                continue
+            if len(selected) == len(binary["tests"]):
+                run_binary(binary, None)
+            else:
+                run_binary(binary, selected)
+            for name in selected:
+                recorded.append(f"{binary['key']}\t{name}")
+            continue
+        # A binary with zero tests still runs on its shard so a later test
+        # added to it cannot vanish from CI.
+        if shard_for(binary["package"], binary["kind"], binary["name"], "") == shard:
+            run_binary(binary, None)
+    ran_path.write_text("".join(line + "\n" for line in recorded), encoding="utf-8")
+    print(f"shard {shard}: recorded {len(recorded)} tests in {ran_path.relative_to(ROOT)}")
+
+
+def run_doctests() -> None:
+    RAN_DIR.mkdir(parents=True, exist_ok=True)
+    proc = subprocess.run(
+        ["cargo", "test", "--workspace", "--locked", "--doc"],
+        cwd=ROOT,
+    )
+    if proc.returncode != 0:
+        die("doctests failed")
+    docs = load_manifest().get("doctests") or []
+    (RAN_DIR / "host-doctests.txt").write_text(
+        "".join(f"doctest\t{name}\n" for name in docs),
+        encoding="utf-8",
+    )
+    print(f"doctests: recorded {len(docs)}")
+
+
+def check() -> None:
+    manifest = load_manifest()
+    expected = {(key, test) for key, test, _shard in expected_tests(manifest)}
+    expected_docs = {("doctest", name) for name in manifest.get("doctests") or []}
+    expected |= expected_docs
+
+    if not RAN_DIR.is_dir():
+        die(f"missing {RAN_DIR.relative_to(ROOT)}")
+
+    seen: dict[tuple[str, str], str] = {}
+    files = sorted(RAN_DIR.glob("*.txt"))
+    if not files:
+        die("no shard result files")
+    for path in files:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            key, test = line.split("\t", 1)
+            pair = (key, test)
+            if pair in seen:
+                die(f"duplicate test {key} {test} in {seen[pair]} and {path.name}")
+            seen[pair] = path.name
+
+    missing = sorted(expected - set(seen))
+    extra = sorted(set(seen) - expected)
+    print(f"expected {len(expected)} tests")
+    print(f"recorded {len(seen)} tests")
+    if missing:
+        print("missing:")
+        for key, test in missing:
+            print(f"  {key} {test}")
+    if extra:
+        print("extra:")
+        for key, test in extra:
+            print(f"  {key} {test}")
+    if missing or extra:
+        die("test accounting failed")
+    print("linux-ci-tests check: every workspace test ran exactly once")
+
+
+def main(argv: list[str]) -> None:
+    if len(argv) < 2:
+        die("usage: pack | unpack TAR | run SHARD | doctests | check | shards")
+    cmd = argv[1]
+    if cmd == "pack":
+        pack()
+    elif cmd == "unpack":
+        if len(argv) != 3:
+            die("usage: unpack TAR")
+        unpack(Path(argv[2]))
+    elif cmd == "run":
+        if len(argv) != 3:
+            die("usage: run SHARD")
+        run_shard(argv[2])
+    elif cmd == "doctests":
+        run_doctests()
+    elif cmd == "check":
+        check()
+    elif cmd == "shards":
+        print("\n".join(SHARDS))
+    else:
+        die(f"unknown command {cmd}")
+
+
+if __name__ == "__main__":
+    main(sys.argv)
