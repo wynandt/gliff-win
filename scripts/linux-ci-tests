@@ -116,6 +116,7 @@ def shard_for(package: str, kind: str, name: str, test: str) -> str:
 def load_compile_artifacts() -> list[dict]:
     if not COMPILE_JSON.is_file():
         die(f"missing {COMPILE_JSON.relative_to(ROOT)}; compile with --message-format=json first")
+    TARGET.mkdir(parents=True, exist_ok=True)
     artifacts = []
     for line in COMPILE_JSON.read_text(encoding="utf-8").splitlines():
         if not line.strip():

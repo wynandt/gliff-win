@@ -132,7 +132,9 @@ jobs:
       # packed executables and run them; they do not compile again.
       - name: compile tests
         shell: bash
-        run: cargo test --workspace --locked --no-run --message-format=json > target/linux-ci-compile.json
+        run: |
+          mkdir -p target
+          cargo test --workspace --locked --no-run --message-format=json > target/linux-ci-compile.json
 
       - name: pack test binaries
         run: scripts/linux-ci-tests pack
