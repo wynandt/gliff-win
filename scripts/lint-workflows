@@ -32,7 +32,9 @@ install_tools() {
     "$tools/venv/bin/python" -m pip install --quiet --disable-pip-version-check \
       --require-hashes --only-binary :all: -r "$requirements"
   fi
-  if [[ ! -x "$actionlint" ]] || ! "$actionlint" -version | head -1 | grep -qx "${ACTIONLINT_VERSION#v}"; then
+  # actionlint -version prints "vX.Y.Z" on the first line. Compare that full
+  # token: a mismatch reinstalls, a match keeps a cached binary.
+  if [[ ! -x "$actionlint" ]] || ! "$actionlint" -version | awk 'NR==1 { print; exit }' | grep -qx "$ACTIONLINT_VERSION"; then
     mkdir -p "$tools/bin"
     GOBIN="$tools/bin" go install "github.com/rhysd/actionlint/cmd/actionlint@$ACTIONLINT_VERSION"
   fi
