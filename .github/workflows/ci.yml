@@ -1,14 +1,16 @@
 # CI for gliff-win. It mirrors the local gate in scripts/check:
 #   host job : lint-terms, lint-ssh, lint-registry, lint-clip-log, lint-comments,
 #              lint-upstream-cite, lint-line-cite, lint-docs, lint-ps-vars, fmt,
-#              clippy -D warnings, compile tests, pack the Linux test binaries
+#              clippy -D warnings
 #              (Linux, like `scripts/check --host-only` without held-keys)
+#   compile job : cargo test --workspace --locked --no-run, pack the Linux
+#                 test binaries; starts beside the host job
 #   test shards : the same Linux tests, split across Ubuntu runners by
 #                 scripts/linux-ci-tests so stream fps checks and the
 #                 multi-session CPU check keep a quiet machine
 #   linux job : keeps the name `lint, fmt, clippy, test (linux)` and fails
-#               unless the host job and every shard succeeded and every
-#               workspace test ran exactly once
+#               unless the host job, the compile job and every shard
+#               succeeded and every workspace test ran exactly once
 #   held-keys job : formal/held-keys/run (Linux; its own job so it can start
 #                   without the Rust toolchain, about half a minute)
 #   msvc job : clippy -D warnings and a release build for x86_64-pc-windows-msvc
@@ -38,7 +40,7 @@ env:
 
 jobs:
   host:
-    name: lint, fmt, clippy, compile tests (linux)
+    name: lint, fmt, clippy (linux)
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
@@ -107,6 +109,25 @@ jobs:
       - name: clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+  compile-linux:
+    name: compile tests (linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # [U] openh264 is built from source (feature "source") and needs nasm.
+      - name: Install nasm
+        run: sudo apt-get update && sudo apt-get install -y nasm
+
+      # Installs the exact version in rust-toolchain.toml.
+      - name: Install Rust
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
       # Compile every workspace test binary once. Shard jobs download the
       # packed executables and run them; they do not compile again.
       - name: compile tests
@@ -146,14 +167,15 @@ jobs:
 
   test-linux:
     name: test (linux, ${{ matrix.shard }})
-    needs: host
+    needs: compile-linux
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         shard:
-          - stream-fps
+          - stream-fps-a
+          - stream-fps-b
           - stream-other
           - multi-session
           - windows-lib
@@ -173,9 +195,9 @@ jobs:
       - name: Unpack the Linux test binaries
         run: scripts/linux-ci-tests unpack .linux-ci-download/linux-test-bins.tar
 
-      # stream-fps and multi-session run alone on the runner so the fps and
-      # CPU measurements are not sharing the machine with another binary.
-      # The default test threads match scripts/check.
+      # stream-fps-a, stream-fps-b and multi-session run alone on the runner
+      # so the fps and CPU measurements are not sharing the machine with
+      # another binary. The default test threads match scripts/check.
       - name: test
         env:
           SHARD: ${{ matrix.shard }}
@@ -191,7 +213,7 @@ jobs:
 
   linux:
     name: lint, fmt, clippy, test (linux)
-    needs: [host, test-linux]
+    needs: [host, compile-linux, test-linux]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -200,13 +222,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Require the host job and every Linux shard
+      - name: Require the host job, the compile job and every Linux shard
         env:
           HOST_RESULT: ${{ needs.host.result }}
+          COMPILE_RESULT: ${{ needs.compile-linux.result }}
           SHARD_RESULT: ${{ needs.test-linux.result }}
         run: |
-          if [[ "$HOST_RESULT" != success || "$SHARD_RESULT" != success ]]; then
-            echo "host=$HOST_RESULT shards=$SHARD_RESULT"
+          if [[ "$HOST_RESULT" != success || "$COMPILE_RESULT" != success || "$SHARD_RESULT" != success ]]; then
+            echo "host=$HOST_RESULT compile=$COMPILE_RESULT shards=$SHARD_RESULT"
             exit 1
           fi
 

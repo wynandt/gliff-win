@@ -34,7 +34,8 @@ BUNDLE = TARGET / "linux-test-bins.tar"
 RAN_DIR = TARGET / "linux-ci-ran"
 
 SHARDS = (
-    "stream-fps",
+    "stream-fps-a",
+    "stream-fps-b",
     "stream-other",
     "multi-session",
     "windows-lib",
@@ -42,16 +43,21 @@ SHARDS = (
     "integration",
 )
 
-# These stream tests take the write side of the in-process fps lock. They stay
-# on one runner so no other test binary shares that machine's CPU.
-STREAM_FPS_TESTS = frozenset(
+# These stream tests take the write side of the in-process fps lock. Each
+# pair stays on its own runner so no other test binary shares that CPU.
+STREAM_FPS_A = frozenset(
     {
         "a_good_server_passes_with_the_pattern_and_acks_equal_frames",
         "a_server_held_at_a_30_fps_cap_passes_at_30",
+    }
+)
+STREAM_FPS_B = frozenset(
+    {
         "a_server_that_caps_below_30_fails_by_name",
         "a_server_that_stops_sending_is_a_stall",
     }
 )
+STREAM_FPS_TESTS = STREAM_FPS_A | STREAM_FPS_B
 
 WINDOWS_LIB_KINDS = {
     ("gliff-windows", "lib", "gliff_windows"),
@@ -93,7 +99,11 @@ def binary_key(package: str, kind: str, name: str) -> str:
 
 def shard_for(package: str, kind: str, name: str, test: str) -> str:
     if package == "gwin-verify" and kind == "test" and name == "stream":
-        return "stream-fps" if test in STREAM_FPS_TESTS else "stream-other"
+        if test in STREAM_FPS_A:
+            return "stream-fps-a"
+        if test in STREAM_FPS_B:
+            return "stream-fps-b"
+        return "stream-other"
     if package == "gwin-verify" and kind == "test" and name == "multi_session":
         return "multi-session"
     if (package, kind, name) in WINDOWS_LIB_KINDS:
