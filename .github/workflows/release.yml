@@ -4,15 +4,17 @@
 # a build-provenance attestation, and the CHANGELOG.md section for the version
 # as the notes.
 #
-# `build` has a read-only token, checks the release notes early, builds the
-# programs, verifies their version output, packages an unsigned release, and
-# uploads `build-unsigned` (the exes) and `release-unsigned` (the zip and sums).
-# `sign` runs on tags only with the `release` environment, downloads the unsigned
-# exes, signs them with Azure Artifact Signing (OIDC), verifies the signatures,
-# checks they still run, repackages from the signed exes, and uploads
-# `release-signed`. `publish` has the only write permission, runs on a tag push
-# only and checks out no code: it downloads `release-signed`, checks the sums
-# and creates the release.
+# After `guard`, `ci` and `build` run in parallel. `build` has a read-only
+# token, checks the release notes early, builds the programs, verifies their
+# version output, packages an unsigned release, and uploads `build-unsigned`
+# (the exes) and `release-unsigned` (the zip and sums). `sign` runs on tags
+# only, after both `ci` and `build` succeed, with the `release` environment,
+# downloads the unsigned exes, signs them with Azure Artifact Signing (OIDC),
+# verifies the signatures, checks they still run, repackages from the signed
+# exes, and uploads `release-signed`. `publish` has the only write permission,
+# runs on a tag push only after `ci`, `build` and `sign` succeed, and checks
+# out no code: it downloads `release-signed`, checks the sums and creates the
+# release.
 #
 # Dry run: a pull request that changes the release files, or a manual run from
 # the Actions tab, builds and packages an unsigned release artifact and publishes
@@ -82,7 +84,7 @@ jobs:
 
   build:
     name: build (windows)
-    needs: ci
+    needs: guard
     runs-on: windows-latest
     timeout-minutes: 40
     permissions:
@@ -178,7 +180,7 @@ jobs:
 
   sign:
     name: sign (windows)
-    needs: build
+    needs: [guard, ci, build]
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: windows-latest
     timeout-minutes: 20
@@ -290,7 +292,7 @@ jobs:
   # The only job with a write permission. It checks out no code.
   publish:
     name: publish release
-    needs: [build, sign]
+    needs: [guard, ci, build, sign]
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-latest
     timeout-minutes: 15
