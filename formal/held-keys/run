@@ -37,6 +37,10 @@ mkdir -p "$tools" "$out"
 scratch="$(mktemp -d "$out/states.XXXXXX")"
 trap 'rm -rf "$scratch"' EXIT
 jar="$tools/tla2tools-$TLC_VERSION.jar"
+# A restored cache is trusted only after the same SHA-256 check as a download.
+if [ -f "$jar" ] && ! echo "$TLC_SHA256  $jar" | sha256sum -c --quiet -; then
+  rm -f "$jar"
+fi
 [ -f "$jar" ] || fetch "https://github.com/tlaplus/tlaplus/releases/download/v$TLC_VERSION/tla2tools.jar" "$jar" "$TLC_SHA256"
 
 java="$tools/$JRE_NAME/bin/java"
@@ -51,12 +55,26 @@ if [ ! -x "$java" ]; then
   fi
 fi
 
+# GitHub-hosted Linux runners have 16 GiB. On CI, when the machine has at
+# least 12 GiB, give TLC a larger heap and fingerprint cache; the model and
+# worker count stay the same. Local runs keep the JVM defaults: /proc/meminfo
+# can report host RAM inside a memory-capped container or on a 12 GiB laptop.
+jvm_opts=(-XX:+UseParallelGC)
+tlc_mem_opts=()
+if [ -n "${CI:-}" ] && [ -r /proc/meminfo ]; then
+  mem_kb="$(awk '/MemTotal:/ { print $2; exit }' /proc/meminfo)"
+  if [ "${mem_kb:-0}" -ge 12582912 ]; then
+    jvm_opts+=(-Xmx8g)
+    tlc_mem_opts=(-fpmem 0.5)
+  fi
+fi
+
 # tlc NAME WORKERS: checks model/NAME.cfg, prints a one-line result, and sets
 # `broke` to the rule that broke (empty when none).
 tlc() {
   local log="$out/$1.out"
-  (cd "$here/model" && "$java" -XX:+UseParallelGC -cp "$jar" tlc2.TLC \
-      -workers "$2" -deadlock -metadir "$scratch/$1" -config "$1.cfg" HeldKeys.tla) >"$log" 2>&1 || true
+  (cd "$here/model" && "$java" "${jvm_opts[@]}" -cp "$jar" tlc2.TLC \
+      -workers "$2" -deadlock ${tlc_mem_opts[@]+"${tlc_mem_opts[@]}"} -metadir "$scratch/$1" -config "$1.cfg" HeldKeys.tla) >"$log" 2>&1 || true
   rm -rf "${scratch:?}/$1"
   broke="$(sed -n 's/^Error: Invariant \(.*\) is violated.*/\1/p' "$log" | head -n1)"
   local states; states="$(grep -o '[0-9]* distinct states found' "$log" | tail -n1)"

@@ -181,6 +181,13 @@ jobs:
         with:
           persist-credentials: false
 
+      # Pinned zizmor wheel and actionlint binary. Keyed on the installer and
+      # the hashed requirements so a version bump misses. No restore-keys.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/lint-workflows
+          key: lint-workflows-${{ runner.os }}-${{ hashFiles('scripts/lint-workflows', 'scripts/lint-workflows-requirements.txt') }}
+
       # zizmor's online checks (does each pinned hash belong to its action's
       # history?) need a token that can read public repositories.
       - name: lint-workflows
@@ -198,6 +205,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      # Pinned TLC jar and JRE. Keyed on formal/held-keys/run, which records
+      # both versions and their SHA-256 sums. No restore-keys.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/tla-tools
+          key: tla-tools-${{ hashFiles('formal/held-keys/run') }}
 
       # First run downloads a pinned TLC and, on this runner, a pinned JRE
       # into target/tla-tools (SHA-256 checked). Later steps are not needed.
