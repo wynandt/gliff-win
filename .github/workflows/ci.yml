@@ -126,7 +126,11 @@ jobs:
       - name: Install Rust
         run: rustup toolchain install
 
+      # Same shared key as the old combined Linux job, so this compile job
+      # restores the existing workspace cache instead of building from scratch.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: linux
 
       # Compile every workspace test binary once. Shard jobs download the
       # packed executables and run them; they do not compile again.
