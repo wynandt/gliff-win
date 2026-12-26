@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
 """Fails when a Rust or HLSL source holds a comment the comment policy bans.
 
-The policy is in docs/development.md, "Comments". Doc comments (`///`, `//!`,
-`/** */`, `/*! */`) state an API contract and are not checked here; review
-keeps them to behaviour, errors, panics and safety. Every other comment must
-open with one of these tags, and only the comment lines right after it, at the
-same indentation, belong to it:
+Doc comments (`///`, `//!`, `/** */`, `/*! */`) state an API contract and are
+not checked here; review keeps them to behaviour, errors, panics and safety.
+Every other comment must open with one of these tags, and only the comment lines
+right after it, at the same indentation, belong to it:
 
   // SAFETY:      the precondition an `unsafe` block relies on
   // Platform:    behaviour forced by Windows, a driver, OpenSSH or another

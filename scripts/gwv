@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # gwv: a helper for running gwin-verify on the Linux build machine. The Windows side
-# is gwin-verify.exe run by hand (see docs/development.md).
+# is gwin-verify.exe run by hand.
 #
 #   gwv build                 release-build gwin-verify + gwin-fake-server
 #   gwv doctor                read-only readiness check, one JSON line

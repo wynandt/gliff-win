@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
-"""Enforces documentation link integrity and lint-script wiring.
+"""Enforces documentation link integrity, doc references, and lint-script wiring.
 
-Checks two rules from docs/development.md:
+Checks three rules:
 1. Every relative link in a tracked Markdown file points to an existing path,
    and when it targets a Markdown file with a `#anchor`, that heading anchor
    exists in the target file.
-2. Every executable `scripts/lint-*` script tracked by git is invoked (with
+2. Every `docs/<path>.md` (and optional `#anchor`) reference in any tracked
+   text file (code comments, scripts, workflows, configs, docs) points to an
+   existing doc and heading anchor.
+3. Every executable `scripts/lint-*` script tracked by git is invoked (with
    and without `--self-test`) in both `scripts/check` and
    `.github/workflows/ci.yml`.
 
-Usage: scripts/lint-docs             check tracked docs and lint wiring
+Usage: scripts/lint-docs             check tracked docs, references, and lint wiring
        scripts/lint-docs --self-test
 """
 
@@ -25,6 +28,7 @@ REF_LINK = re.compile(r"^\s*\[[^\]]+\]:\s*(\S+)")
 HEADING = re.compile(r"^\s*#{1,6}\s+(.+?)\s*#*\s*$")
 SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
 HTML_TAG = re.compile(r"<[^>]+>")
+DOC_REF = re.compile(r"(?<![A-Za-z0-9_./-])(docs/[A-Za-z0-9_./-]+\.md)(?:#([A-Za-z0-9_-]+))?")
 
 
 def strip_fences(text):
@@ -120,6 +124,39 @@ def check_links(files_by_rel, exists_fn):
     return problems
 
 
+def check_doc_references(files_by_rel, exists_fn, read_fn):
+    """Return list of (rel_path, line_number, message) for stale docs/*.md citations."""
+    anchor_cache = {}
+    problems = []
+    for rel, text in sorted(files_by_rel.items()):
+        lines = strip_fences(text) if rel.endswith(".md") else enumerate(text.splitlines(), 1)
+        for number, line in lines:
+            for match in DOC_REF.finditer(line):
+                target_rel = match.group(1)
+                fragment = match.group(2)
+                raw = match.group(0)
+                if not exists_fn(target_rel):
+                    problems.append(
+                        (rel, number, f"broken doc reference `{raw}`: `{target_rel}` does not exist")
+                    )
+                    continue
+                if fragment:
+                    if target_rel not in anchor_cache:
+                        target_text = files_by_rel.get(target_rel)
+                        if target_text is None:
+                            target_text = read_fn(target_rel)
+                        anchor_cache[target_rel] = anchors_of(target_text or "")
+                    if fragment.lower() not in anchor_cache[target_rel]:
+                        problems.append(
+                            (
+                                rel,
+                                number,
+                                f"broken doc anchor `{raw}`: `#{fragment}` not found in `{target_rel}`",
+                            )
+                        )
+    return problems
+
+
 def check_lint_wiring(lint_scripts, check_text, ci_text):
     """Return list of error strings for any lint-* script not wired into check and CI."""
     problems = []
@@ -139,6 +176,16 @@ def tracked_files():
     return out.splitlines()
 
 
+def tracked_text_files():
+    out = subprocess.run(
+        ["git", "grep", "-I", "-l", "-e", "", "--", "."],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    return [p for p in out.splitlines() if os.path.isfile(p)]
+
+
 def executable_lint_scripts():
     out = subprocess.run(["git", "ls-files", "-s", "scripts/lint-*"], capture_output=True, text=True, check=True).stdout
     scripts = []
@@ -149,16 +196,28 @@ def executable_lint_scripts():
     return scripts
 
 
+def read_text(path):
+    if not os.path.isfile(path):
+        return ""
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return f.read()
+
+
 def scan():
     tracked = tracked_files()
     md_files = {}
     for rel in tracked:
         if rel.endswith(".md") and os.path.isfile(rel):
-            with open(rel, encoding="utf-8", errors="replace") as f:
-                md_files[rel] = f.read()
+            md_files[rel] = read_text(rel)
+
+    text_files = {rel: md_files.get(rel) or read_text(rel) for rel in tracked_text_files()}
 
     status = 0
     for rel, number, msg in check_links(md_files, os.path.exists):
+        print(f"{rel}:{number}: {msg}")
+        status = 1
+
+    for rel, number, msg in check_doc_references(text_files, os.path.isfile, read_text):
         print(f"{rel}:{number}: {msg}")
         status = 1
 
@@ -175,17 +234,20 @@ def scan():
 
 def self_test():
     status = 0
+    guide_doc = "docs/" "guide.md"
+    nope_doc = "docs/" "nope.md"
+    also_missing_doc = "docs/" "also-missing.md"
     docs = {
         "README.md": (
             "# Title\n\n"
             "## Repeat\n\n"
             "## Repeat\n\n"
-            "See [guide](docs/guide.md#good-section), [dup](#repeat-1), "
+            f"See [guide]({guide_doc}#good-section), [dup](#repeat-1), "
             "[ref], [ext](https://example.com/x), `[ignored](nope.md)`.\n\n"
             "```md\n[fenced](nope.md)\n```\n\n"
-            "[ref]: docs/guide.md\n"
+            f"[ref]: {guide_doc}\n"
         ),
-        "docs/guide.md": "# Guide\n\n## Good Section\n\nBack to [root](../README.md#title).\n",
+        guide_doc: "# Guide\n\n## Good Section\n\nBack to [root](../README.md#title).\n",
     }
     good = check_links(docs, lambda p: p in docs)
     if good:
@@ -195,14 +257,41 @@ def self_test():
     bad_docs = {
         "README.md": (
             "# Title\n"
-            "See [missing](docs/nope.md) and [bad-anchor](docs/guide.md#missing) and [ref].\n"
-            "[ref]: docs/also-missing.md\n"
+            f"See [missing]({nope_doc}) and [bad-anchor]({guide_doc}#missing) and [ref].\n"
+            f"[ref]: {also_missing_doc}\n"
         ),
-        "docs/guide.md": "# Guide\n",
+        guide_doc: "# Guide\n",
     }
     bad = check_links(bad_docs, lambda p: p in bad_docs)
     if len(bad) != 3:
         print(f"self-test: expected 3 broken link errors, got {bad}")
+        status = 1
+
+    ref_files = {
+        "src/lib.rs": (
+            f"//! See `{guide_doc}#good-section` and https://example.com/{nope_doc}.\n"
+            f"// Platform: see {guide_doc}.\n"
+        ),
+        "README.md": f"```text\n{nope_doc}\n```\n",
+        guide_doc: "# Guide\n\n## Good Section\n",
+    }
+    good_refs = check_doc_references(ref_files, lambda p: p in ref_files, lambda p: ref_files.get(p, ""))
+    if good_refs:
+        print(f"self-test: unexpected doc-reference errors on valid files: {good_refs}")
+        status = 1
+
+    bad_ref_files = {
+        "src/lib.rs": f"// see {nope_doc}\n// see {guide_doc}#missing\n",
+        ".github/workflows/ci.yml": f"# details in {also_missing_doc}\n",
+        guide_doc: "# Guide\n\n## Good Section\n",
+    }
+    bad_refs = check_doc_references(
+        bad_ref_files,
+        lambda p: p in bad_ref_files,
+        lambda p: bad_ref_files.get(p, ""),
+    )
+    if len(bad_refs) != 3:
+        print(f"self-test: expected 3 broken doc-reference errors, got {bad_refs}")
         status = 1
 
     good_wiring = check_lint_wiring(

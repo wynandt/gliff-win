@@ -7,7 +7,7 @@
 #   comments: scripts/lint-comments (only tagged comments besides doc comments)
 #   upstream-cite: scripts/lint-upstream-cite (only the pinned upstream revision is cited)
 #   line-cite: scripts/lint-line-cite (no file:line citations; name the symbol)
-#   docs: scripts/lint-docs (relative markdown links exist; every lint-* is wired)
+#   docs: scripts/lint-docs (markdown links and docs/*.md refs exist; every lint-* is wired)
 #   ps-vars: scripts/lint-ps-vars (case-insensitive variable aliases in e2e.ps1)
 #   e2e remote: scripts/remote/e2e-remote-test.sh (instance selection and detached wl-copy)
 #   held-keys: formal/held-keys/run (TLA+ model of holding and releasing keys)
@@ -25,7 +25,7 @@ fi
 
 # scripts/lint-registry is a Python 3 program.
 if ! command -v python3 >/dev/null 2>&1; then
-  echo "python3 not found: install Python 3 (see docs/development.md)" >&2
+  echo "python3 not found: install Python 3" >&2
   exit 1
 fi
 

@@ -123,11 +123,11 @@ impl ButtonState {
     }
 }
 
-/// Wheel messages to scroll events (see "A wheel notch is a step" in
-/// docs/architecture.md). A delta of whole notches is that many wheel steps,
-/// as upstream sends for one GTK wheel click. Any other delta, from a precision
-/// touchpad or a high-resolution wheel, is a smooth (finger) scroll at once,
-/// which stays open on its axis until [`Scroll::end`].
+/// Wheel messages to scroll events: a wheel notch is a step. A delta of whole
+/// notches is that many wheel steps, as upstream sends for one GTK wheel click.
+/// Any other delta, from a precision touchpad or a high-resolution wheel, is a
+/// smooth (finger) scroll at once, which stays open on its axis until
+/// [`Scroll::end`].
 #[derive(Debug, Default)]
 pub struct Scroll {
     /// Whether a smooth scroll is open, vertical then horizontal.

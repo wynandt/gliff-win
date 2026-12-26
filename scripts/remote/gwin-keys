@@ -15,7 +15,7 @@
 #
 # The submap `gwin-test-<epoch>` has one logging bind per chord of
 # docs/phase4/super-chords.tsv plus the system chords, the probes, the AltGr
-# check, the mouse buttons and the wheel (docs/phase4/gwin-keys.md).
+# check, the mouse buttons and the wheel.
 # A bind runs `gwin-keys _log <what>`, which appends
 # `ts<TAB>n<TAB>what` to $GWIN_KEYS_LOG (default $XDG_RUNTIME_DIR/gwin-keys.log).
 # n counts the log's lines, so a reader asks for what is new by number.

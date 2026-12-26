@@ -2,8 +2,8 @@
 # later steps of the job. OpenH264 is built from source and needs nasm.
 #
 # The version and SHA-256 are pinned here, so a changed download fails the job
-# instead of reaching the build. To bump: change $version and $sha256 together
-# (docs/development.md, "Rules the workflows follow"). Windows PowerShell 7+.
+# instead of reaching the build. To bump: change $version and $sha256 together.
+# Windows PowerShell 7+.
 $ErrorActionPreference = 'Stop'
 
 $version = '3.02'
