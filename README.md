@@ -5,8 +5,8 @@ desktop for Hyprland. gliff-win shows the Hyprland session of another machine
 in a normal, resizable Windows window, with one tab for each machine. All it
 needs between the two machines is ssh: no open ports, no accounts, no relay.
 
-This is version 0.6. It works and is used daily, and has been tried on one
-set of hardware. See [Not in 0.6](#not-in-06) and
+This is version 0.7. It works and is used daily, and has been tried on one
+set of hardware. See [Not in 0.7](#not-in-07) and
 [Verification](#verification).
 
 ## Status and contributing
@@ -419,15 +419,15 @@ remote desktop's own display settings is not supported and blanks the picture
 for 10 seconds or more
 ([details](docs/settings.md#scale)).
 
-## Not in 0.6
+## Not in 0.7
 
 - **System tray.** The window is the only place the client lives. A tray
   needs its own design for what closing the window means.
 - **Settings window.** Settings live in `config.toml` and flags. A window that
   edits them is designed ([docs/settings.md](docs/settings.md)), not built.
-- **A theme choice.** The strip and panel use one fixed dark palette. There
-  is no light theme and no following the Windows setting yet. Dark mode
-  that follows Windows is planned. See [What's missing](#whats-missing).
+- **A theme choice.** The native title bar follows Windows' app light or
+  dark appearance. The strip and panel still use one fixed dark palette.
+  There is no light theme for those yet. See [What's missing](#whats-missing).
 - **ssh key management.** gliff-win uses your own `ssh` and keys. It does not
   create, copy or store keys, and never asks for a password. The guide is
   [docs/ssh-keys.md](docs/ssh-keys.md).
@@ -474,9 +474,10 @@ means no document in this repository plans it.
    them. The Linux client 0.5.2 has no settings window either, but its open
    pull request [omacom/gliff#98](https://github.com/omacom/gliff/pull/98) adds
    one, and the design here follows it. Planned for a later release.
-6. **Light and dark theme.** The strip and panel use a fixed dark palette. The
+6. **Light and dark theme.** The native title bar follows Windows' app light
+   or dark appearance. The strip and panel still use a fixed dark palette. The
    Linux client follows its desktop theme. The plan is to follow the Windows app
-   theme, in a later release.
+   theme for the rest of the window, in a later release.
 7. **Several monitors and mixed scales.** The window asks to be per-monitor
    DPI aware before it creates a window. If Windows refuses that request, the
    client log records the failure and the window still opens. Moving the
