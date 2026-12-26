@@ -56,7 +56,7 @@ release, see [CONTRIBUTING.md](CONTRIBUTING.md#releasing).
   is dark and no contrast theme is on. A contrast theme keeps its own
   caption. A failed theme read or an unsupported request is logged and the
   window still opens. The tab strip is unchanged.
-  Part of #124. #124 stays open.
+  (Addresses [#124](https://github.com/wynandt/gliff-win/issues/124))
 - The window title, taskbar button and Alt+Tab name the shown machine
   first (`user@host — gliff`), and stay `gliff` when no tab is shown or
   the machine name is empty once trimmed. A reconnect, a session the host
