@@ -2,6 +2,9 @@
 # Package gliff-win release: build the zip and SHA256SUMS from signed binaries.
 # Called by the release workflow after signing. Takes VERSION from the environment.
 # Expects gliff-windows.exe and gwin-verify.exe in target/release/.
+# LICENSE and NOTICE stay extensionless at the repository root. The zip stages
+# them as LICENSE.txt and NOTICE.txt so Windows Explorer opens them on
+# double-click.
 
 set -euo pipefail
 
@@ -19,7 +22,9 @@ name="gliff-win-v${VERSION}-x86_64-pc-windows-msvc"
 mkdir -p dist
 mkdir "$name"
 cp target/release/gliff-windows.exe target/release/gwin-verify.exe \
-  LICENSE NOTICE README.md CHANGELOG.md "$name/"
+  README.md CHANGELOG.md "$name/"
+cp LICENSE "$name/LICENSE.txt"
+cp NOTICE "$name/NOTICE.txt"
 
 7z a "dist/$name.zip" "$name" > /dev/null
 

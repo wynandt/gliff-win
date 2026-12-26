@@ -19,6 +19,9 @@ release, see [CONTRIBUTING.md](CONTRIBUTING.md#releasing).
   is off, a one-time bar appears after unlock. **Enable** turns *Send Win+L*
   on. **Keep Ctrl+Alt+L** writes `win_l_prompt_dismissed = true` and the bar
   does not return. `--super-l` hides the bar.
+- The Windows release zip now ships `LICENSE.txt` and `NOTICE.txt`, so Windows
+  Explorer opens them on double-click. The repository root keeps the
+  extensionless `LICENSE` and `NOTICE` files for GitHub license detection.
 
 ## [0.7.0]
 
