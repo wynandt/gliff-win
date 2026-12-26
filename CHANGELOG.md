@@ -7,6 +7,11 @@ release, see [CONTRIBUTING.md](CONTRIBUTING.md#releasing).
 
 ## [Unreleased]
 
+- The upstream Gliff crates (`gliff-proto`, `gliff-transport`, `gliff-sw`)
+  are pinned to tag v0.5.2
+  (`339e4bfdd22364e5b7181356a935e44b1b22dd5d`), and `FEATURE_CLIENT_REPEAT`
+  now comes directly from `gliff_proto::msg::FEATURE_CLIENT_REPEAT`.
+  (Addresses [#152](https://github.com/wynandt/gliff-win/issues/152))
 - The window title, taskbar button and Alt+Tab name the shown machine
   first (`user@host — gliff`), and stay `gliff` when no tab is shown or
   the machine name is empty once trimmed. A reconnect, a session the host
@@ -23,8 +28,8 @@ release, see [CONTRIBUTING.md](CONTRIBUTING.md#releasing).
   window still opens. The tab strip is unchanged.
   Part of #124. #124 stays open.
 - **Client-driven key repeat (`client-repeat`).** The client advertises
-  `client-repeat` in `Hello` (requires a `gliff-server` build with upstream
-  pull request #210, not yet in v0.5.1). When the server's `HelloAck` also
+  `client-repeat` in `Hello` (`gliff-server` v0.5.2 and later, upstream
+  pull request #210). When the server's `HelloAck` also
   lists `client-repeat`, the client forwards Windows auto-repeat key-downs
   for already-held non-modifier, non-lock keys (so repeat delay and rate
   follow Windows settings) while keeping modifier/lock repeats suppressed,

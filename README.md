@@ -310,8 +310,8 @@ not toggled a second time by the key itself. On an older server the client
 still forwards the keys and does not send the state. With Num Lock on in
 Windows, the keypad can then arrive as arrow and navigation keys.
 
-On a `gliff-server` build that lists `client-repeat` (upstream pull request
-#210, not yet in v0.5.1), Windows drives key repeat for held non-modifier,
+On `gliff-server` 0.5.2 or later (which lists `client-repeat`, upstream pull
+request #210), Windows drives key repeat for held non-modifier,
 non-lock keys: repeat delay and rate follow Windows settings, and a delayed
 key release cannot cause runaway repeats on the remote machine. On an older
 server, repeated presses for held keys are dropped so the remote's own
@@ -438,11 +438,11 @@ for 10 seconds or more
 
 ## What's missing
 
-Gaps against the Linux Gliff client (0.5.0), most noticeable first. "Not planned yet"
+Gaps against the Linux Gliff client (0.5.2), most noticeable first. "Not planned yet"
 means no document in this repository plans it.
 
 1. **Sound.** gliff-win plays no audio and sends no microphone. The Linux
-   Gliff 0.5.0 has none either, so this is a gap in the protocol, not only in
+   Gliff 0.5.2 has none either, so this is a gap in the protocol, not only in
    this client. Not planned yet.
 2. **Sharp coloured text is off by default.** The Linux client asks for
    full-resolution colour (4:4:4) by default. gliff-win asks for it only for a
@@ -457,7 +457,7 @@ means no document in this repository plans it.
    (falling back to standalone copy-back GPU or CPU OpenH264 on its own). If
    the picture glitches, untick *GPU decode* for that machine and reconnect
    ([details](docs/settings.md#gpu-decode)).
-4. **System tray and start with Windows.** Not in the Linux client 0.5.0
+4. **System tray and start with Windows.** Not in the Linux client 0.5.2
    either. Here the tray is designed, not built. Planned for a
    later release.
 5. **A settings window.** The seven connection choices for one machine, "Show
@@ -471,7 +471,7 @@ means no document in this repository plans it.
    Max frame rate, Sharp colour and GPU decode apply the next time the tab
    connects.
    Everything else is flags and `config.toml`; there is no window that edits
-   them. The Linux client 0.5.0 has no settings window either, but its open
+   them. The Linux client 0.5.2 has no settings window either, but its open
    pull request [omacom/gliff#98](https://github.com/omacom/gliff/pull/98) adds
    one, and the design here follows it. Planned for a later release.
 6. **Light and dark theme.** The strip and panel use a fixed dark palette. The

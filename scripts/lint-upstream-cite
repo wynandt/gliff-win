@@ -11,7 +11,8 @@ upstream symbol by name, not by line number: line numbers move between
 releases (docs/development.md, "Comments").
 
 Skipped: Cargo.lock, the workflows and scripts/lint-workflows (their action
-pins are checked by lint-workflows), and the captured ssh text under tests.
+pins are checked by lint-workflows), the captured ssh text under tests, and
+released sections of CHANGELOG.md (historical records of past releases).
 
 Usage: scripts/lint-upstream-cite             scan the files git knows
        scripts/lint-upstream-cite --self-test
@@ -26,6 +27,7 @@ REPO = "https://github.com/omacom/gliff"
 DEP = re.compile(r'git\s*=\s*"' + re.escape(REPO) + r'"[^}\n]*\brev\s*=\s*"([0-9a-f]{40})"')
 WORD = re.compile(r"(?<![0-9A-Za-z_])[0-9a-f]{7,40}(?![0-9A-Za-z_])")
 SKIP = re.compile(r"^(Cargo\.lock|\.github/workflows/.*|scripts/lint-workflows|crates/[^/]+/tests/ssh_corpus/.*)$")
+RELEASED_HEADING = re.compile(r"^## \[(?!Unreleased\])")
 
 
 def pin_of(cargo_toml):
@@ -43,10 +45,12 @@ def allowed_words(text):
     return words
 
 
-def violations(text, pin, allow):
+def violations(text, pin, allow, *, stop_at_released=False):
     """(line number, word) for each revision in text that is not the pin."""
     bad = []
     for number, line in enumerate(text.splitlines(), 1):
+        if stop_at_released and RELEASED_HEADING.match(line):
+            break
         for word in WORD.findall(line):
             if not re.search(r"[a-f]", word) or not re.search(r"[0-9]", word):
                 continue
@@ -74,7 +78,9 @@ def scan():
         if path in ("scripts/lint-upstream-cite", "scripts/lint-upstream-cite.allow"):
             continue
         with open(path, encoding="utf-8", errors="replace") as f:
-            for number, word in violations(f.read(), pin, allow):
+            for number, word in violations(
+                f.read(), pin, allow, stop_at_released=(path == "CHANGELOG.md")
+            ):
                 print(f"{path}:{number}: {word} is not the pinned upstream revision {pin[:7]}")
                 status = 1
     return status
@@ -97,6 +103,12 @@ def self_test():
     for case in good:
         if violations(case, pin, {"1839f39", "ed25519"}):
             print(f"self-test: flagged {case!r}"); status = 1
+    changelog_ok = f"## [Unreleased]\n- pin {pin}\n## [0.6.0]\n- old pin {other}\n"
+    if violations(changelog_ok, pin, set(), stop_at_released=True):
+        print("self-test: flagged released changelog section"); status = 1
+    changelog_bad = f"## [Unreleased]\n- stale pin {other}\n## [0.6.0]\n- old pin {other}\n"
+    if violations(changelog_bad, pin, set(), stop_at_released=True) != [(2, other)]:
+        print("self-test: missed unreleased changelog stale pin"); status = 1
     print("lint-upstream-cite self-test: " + ("ok" if status == 0 else "FAILED"))
     return status
 
