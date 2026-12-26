@@ -1553,3 +1553,44 @@ fn release_packaging_renames_license_and_notice_to_txt() {
         ".github/workflows/ci.yml must run `scripts/package-release --self-test`"
     );
 }
+
+#[test]
+fn security_workflow_uses_shared_pinned_installer() {
+    let root = repo_root();
+    let security = fs::read_to_string(root.join(".github/workflows/security.yml"))
+        .expect(".github/workflows/security.yml");
+    let ci = fs::read_to_string(root.join(".github/workflows/ci.yml"))
+        .expect(".github/workflows/ci.yml");
+    let check = fs::read_to_string(root.join("scripts/check")).expect("scripts/check");
+    let installer_path = root.join("scripts/install-security-tool");
+    assert!(
+        installer_path.is_file(),
+        "shared installer scripts/install-security-tool must exist"
+    );
+
+    for inline_cmd in ["curl ", "sha256sum", "tar -x"] {
+        assert!(
+            !security.contains(inline_cmd),
+            ".github/workflows/security.yml must delegate pinned binary installs to \
+             scripts/install-security-tool instead of duplicating `{inline_cmd}` inline"
+        );
+    }
+    for required in [
+        "scripts/install-security-tool cargo-deny",
+        "scripts/install-security-tool cargo-audit",
+        "\"scripts/install-security-tool\"",
+    ] {
+        assert!(
+            security.contains(required),
+            ".github/workflows/security.yml must contain `{required}`"
+        );
+    }
+    assert!(
+        check.contains("scripts/install-security-tool --self-test"),
+        "scripts/check must run `scripts/install-security-tool --self-test`"
+    );
+    assert!(
+        ci.contains("scripts/install-security-tool --self-test"),
+        ".github/workflows/ci.yml must run `scripts/install-security-tool --self-test`"
+    );
+}
