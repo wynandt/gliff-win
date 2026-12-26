@@ -1,5 +1,5 @@
 # One exact stable Rust for local builds, scripts/check, CI and releases.
-# Bump it by hand: see "The Rust toolchain" in docs/development.md.
+# Bump it by hand after verifying `scripts/check` on the new toolchain.
 [toolchain]
 channel = "1.99.1"
 profile = "minimal"

@@ -101,10 +101,10 @@ self_test() {
   printf '%s\n' '(?i)\bzorbo\b' > "$private"
   git -C "$dir" init -q
   bad=(
-    "see docs/history/plan.md"
+    "see docs/"'history/plan.md'
     "see docs/evidence/run.txt"
     "the mockup in docs/design/ux/tabs.png"
-    "logged in docs/decisions.md"
+    "logged in docs/"'decisions.md'
     "/home/$home/.local/bin/gliff-server"
     "C:\\Users\\alice\\AppData"
     "ssh $home@$(ip 192 0 2 7)"
@@ -120,7 +120,7 @@ self_test() {
     "tested on the build machine"
     "the maintainer approved it"
     "ssh user@host"
-    "see docs/development.md"
+    "see docs/DESIGN.md"
     "see docs/windows-quirks.md"
     "/home/user/.local/bin/gliff-server"
     "C:\\Users\\user\\AppData"

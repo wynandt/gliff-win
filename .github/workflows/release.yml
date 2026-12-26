@@ -20,9 +20,9 @@
 # the Actions tab, builds and packages an unsigned release artifact and publishes
 # nothing. `sign` and `publish` are skipped.
 #
-# Hardening (docs/development.md, "CI and release"): a tagged commit must
-# already be on main, every action is pinned to a commit hash, the build has no
-# cache, and the token that can write releases is visible to one step only.
+# Hardening: a tagged commit must already be on main, every action is pinned to
+# a commit hash, the build has no cache, and the token that can write releases
+# is visible to one step only.
 #
 # To cut a release, see CONTRIBUTING.md, "Releasing".
 name: Release

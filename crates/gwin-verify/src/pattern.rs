@@ -473,8 +473,7 @@ mod tests {
     }
 
     /// Build-machine-only cross-check of the script's lavfi graph: render it with
-    /// ffmpeg to raw BGRA and point `GWV_PATTERN_RAW=path:WxH` at it
-    /// (the commands are in docs/development.md).
+    /// ffmpeg to raw BGRA and point `GWV_PATTERN_RAW=path:WxH` at it.
     #[test]
     #[ignore = "needs a frame rendered by ffmpeg from pattern_graph"]
     fn an_ffmpeg_render_of_the_script_graph_matches() {

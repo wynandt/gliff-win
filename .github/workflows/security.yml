@@ -1,6 +1,6 @@
-# Dependency scans (docs/development.md, "Security scans"): cargo-deny (advisories,
-# licences, bans, sources; see deny.toml), cargo-audit (RustSec against Cargo.lock)
-# and published advisories of the upstream repository the gliff crates come from.
+# Dependency scans: cargo-deny (advisories, licences, bans, sources; see
+# deny.toml), cargo-audit (RustSec against Cargo.lock) and published advisories
+# of the upstream repository the gliff crates come from.
 #
 # Runs on every push to main, on pull requests that change dependencies (a
 # Dependabot update always does), every Monday, and on demand. A failed scheduled

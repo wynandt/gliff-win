@@ -3,8 +3,7 @@
 
 A line number goes stale on the next edit above it. Cite a symbol by name
 instead (`session::Session::run`), or a permalink that pins a commit
-(`https://github.com/<owner>/<repo>/blob/<commit>/src/lib.rs#L12`). See
-docs/development.md, "Comments".
+(`https://github.com/<owner>/<repo>/blob/<commit>/src/lib.rs#L12`).
 
 A citation is a file name with one of the extensions in EXTENSIONS followed by
 `:<digits>` or `#L<digits>` (optionally `-L<digits>`), so host:port, addresses

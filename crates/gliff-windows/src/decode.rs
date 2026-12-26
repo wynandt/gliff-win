@@ -2,12 +2,11 @@
 //! for Dual420 (two decoders, recombined here).
 //!
 //! Unlike `gliff_sw::Decoder`, whose only output is BGRA, this hands out
-//! planes for the GPU to convert (see `docs/architecture.md`). It matches
-//! `gliff_sw::Decoder` in everything else: the decoder config, the
-//! held-picture counter, the flush rule, the even crop and the Dual420
-//! pairing rule (both decoders are fed every unit; one picture without the
-//! other is an error). `to_bgra` of its output is byte-identical to
-//! `gliff_sw::Decoder`'s.
+//! planes for the GPU to convert. It matches `gliff_sw::Decoder` in everything
+//! else: the decoder config, the held-picture counter, the flush rule, the even
+//! crop and the Dual420 pairing rule (both decoders are fed every unit; one
+//! picture without the other is an error). `to_bgra` of its output is
+//! byte-identical to `gliff_sw::Decoder`'s.
 //!
 //! Geometry is not tracked here; `session::Core` owns the one
 //! pending-geometry FIFO.

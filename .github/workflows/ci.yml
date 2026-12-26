@@ -8,7 +8,7 @@
 #   msvc job : clippy -D warnings and a release build for x86_64-pc-windows-msvc
 #   windows-test job : the gliff-windows tests on Windows, where the Windows-only code compiles
 #   workflows job : scripts/lint-workflows (zizmor and actionlint) over .github/workflows
-# Every action is pinned to a commit hash (see docs/development.md, "CI and release").
+# Every action is pinned to a commit hash.
 # Least-privilege token, --locked everywhere, and a PR run is cancelled when you push again.
 # `workflow_call` lets release.yml reuse the same checks.
 name: CI
@@ -103,8 +103,7 @@ jobs:
 
       # The default test threads, as scripts/check runs them. The tests that
       # measure the decoded fps or the process's CPU time hold a lock that keeps
-      # them alone in their binary, and cargo runs one binary at a time
-      # (docs/development.md, "Tests that race").
+      # them alone in their binary, and cargo runs one binary at a time.
       - name: test
         run: cargo test --workspace --locked
 

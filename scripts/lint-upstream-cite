@@ -8,7 +8,7 @@ hex digits with at least one letter and one digit is read as a revision. It
 passes when it is a prefix of the pin, when it starts with `0000` (a padded
 hex constant), or when scripts/lint-upstream-cite.allow lists it. Cite an
 upstream symbol by name, not by line number: line numbers move between
-releases (docs/development.md, "Comments").
+releases.
 
 Skipped: Cargo.lock, the workflows and scripts/lint-workflows (their action
 pins are checked by lint-workflows), the captured ssh text under tests, and
