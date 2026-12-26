@@ -751,12 +751,18 @@ impl App {
         let _ = unsafe { SetWindowTextW(self.hwnd, &wide) };
     }
 
-    /// The tab set, saved. Errors are logged, never fatal.
-    fn persist(&mut self) {
+    /// Syncs the live tab set into `config` and writes `config.toml`.
+    /// Errors are logged, never fatal.
+    fn save_config(&mut self, what: &str) {
         *self.files.config.tabs_mut() = self.tabs.tab_set();
         if let Err(e) = self.files.config.save() {
-            crate::logging::line(&format!("config: tabs not saved: {e}"));
+            crate::logging::line(&format!("config: {what} not saved: {e}"));
         }
+    }
+
+    /// The tab set, saved. Errors are logged, never fatal.
+    fn persist(&mut self) {
+        self.save_config("tabs");
     }
 
     fn record(&mut self, host: HostTarget) {
@@ -1308,9 +1314,7 @@ impl App {
             Some(crate::lock_rescue::Action::Dismiss) => {
                 self.prompt.dismiss();
                 self.files.config.dismiss_win_l_prompt();
-                if let Err(e) = self.files.config.save() {
-                    crate::logging::line(&format!("config: Win+L prompt dismissal not saved: {e}"));
-                }
+                self.save_config("Win+L prompt dismissal");
                 self.sync_rescue();
             }
             None => {}
@@ -1326,10 +1330,7 @@ impl App {
         self.files.config.settings_mut().super_l = Some(super_l);
         self.files.config.choices().borrow_mut().clear_send_win_l();
         self.rules.set_file_super_l(super_l);
-        *self.files.config.tabs_mut() = self.tabs.tab_set();
-        if let Err(e) = self.files.config.save() {
-            crate::logging::line(&format!("config: Send Win+L not saved: {e}"));
-        }
+        self.save_config("Send Win+L");
         self.prompt.send_win_l_changed(on);
         self.sync_win_l();
         self.sync_rescue();
@@ -1542,10 +1543,7 @@ impl App {
                 _ => return,
             }
         }
-        *self.files.config.tabs_mut() = self.tabs.tab_set();
-        if let Err(e) = self.files.config.save() {
-            crate::logging::line(&format!("config: connection choice not saved: {e}"));
-        }
+        self.save_config("connection choice");
         match command {
             MenuCommand::ShareClipboard(_) => {
                 self.share_now(id, self.rules.shares_clipboard(&machine));

@@ -1454,3 +1454,54 @@ fn personal_data_patterns_do_not_appear_in_rust_sources() {
         );
     }
 }
+
+#[test]
+fn window_config_saves_go_through_one_tab_syncing_helper() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let window = fs::read_to_string(src.join("window.rs")).expect("window.rs");
+    let prod = strip_comments_and_strings(&strip_cfg_test_items(&window));
+
+    let save_calls = prod.matches(".config.save(").count();
+    assert_eq!(
+        save_calls, 1,
+        "window.rs must route every config write through fn save_config so the live tab set \
+         is always synced before saving (found {save_calls} `.config.save(` call(s))"
+    );
+
+    let fn_start = prod
+        .find("fn save_config(")
+        .expect("window.rs must define fn save_config");
+    let open = prod[fn_start..]
+        .find('{')
+        .expect("opening brace of save_config")
+        + fn_start;
+    let mut depth = 0usize;
+    let mut close = None;
+    for (offset, ch) in prod[open..].char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    close = Some(open + offset);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let body = &prod[open..close.expect("closing brace of save_config")];
+    let sync_pos = body
+        .find("self.files.config.tabs_mut()")
+        .expect("save_config must sync self.files.config.tabs_mut() before saving");
+    let tabs_pos = body
+        .find("self.tabs.tab_set()")
+        .expect("save_config must write self.tabs.tab_set() into config.tabs_mut()");
+    let save_pos = body
+        .find(".config.save(")
+        .expect("save_config must own the single .config.save() call");
+    assert!(
+        sync_pos < save_pos && tabs_pos < save_pos,
+        "save_config must sync the live tab set before calling .config.save()"
+    );
+}
