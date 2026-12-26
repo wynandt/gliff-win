@@ -83,7 +83,7 @@ def scan():
 
 def self_test():
     status = 0
-    commit = "64fd0fec49f22a6effcedcc799ad7420045c8506"
+    commit = "339e4bfdd22364e5b7181356a935e44b1b22dd5d"
     allow = allowed_citations("# comment\n" + "log" + ".rs:7 a log line format\n")
     bad = [
         "see foo" + ".rs:12",

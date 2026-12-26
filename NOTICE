@@ -7,7 +7,7 @@ Upstream Gliff
 --------------
 
 gliff-win depends on three upstream crates, pinned to commit
-64fd0fec49f22a6effcedcc799ad7420045c8506: gliff-proto, gliff-transport and
+339e4bfdd22364e5b7181356a935e44b1b22dd5d: gliff-proto, gliff-transport and
 gliff-sw. Upstream Gliff is MIT licensed, Copyright (c) 2026 Kevin
 McConnell; the license text is in LICENSE.
 

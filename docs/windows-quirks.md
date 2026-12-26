@@ -216,9 +216,10 @@ otherwise.
   arrive as arrow and navigation keys
   ([KNOWN-ISSUES.md](../KNOWN-ISSUES.md)).
 - **Windows drives key repeat when the server lists `client-repeat`.**
-  The client advertises `client-repeat` in `Hello` (requires a `gliff-server`
-  build with [omacom/gliff#210](https://github.com/omacom/gliff/pull/210),
-  not yet in v0.5.1). When the server's `HelloAck` also lists `client-repeat`,
+  `gliff-server` v0.5.2 and later advertise `client-repeat`
+  ([omacom/gliff#210](https://github.com/omacom/gliff/pull/210)). The client
+  advertises `client-repeat` in `Hello`. When the server's `HelloAck` also
+  lists `client-repeat`,
   the server disables remote virtual-keyboard repeat so a delayed key-up
   cannot cause runaway repeats, and the client forwards Windows auto-repeat
   key-downs (`WM_KEYDOWN` and `WM_SYSKEYDOWN`) for already-held non-modifier,

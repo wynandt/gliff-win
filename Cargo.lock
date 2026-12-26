@@ -309,8 +309,8 @@ dependencies = [
 
 [[package]]
 name = "gliff-proto"
-version = "0.5.0"
-source = "git+https://github.com/omacom/gliff?rev=64fd0fec49f22a6effcedcc799ad7420045c8506#64fd0fec49f22a6effcedcc799ad7420045c8506"
+version = "0.5.2"
+source = "git+https://github.com/omacom/gliff?rev=339e4bfdd22364e5b7181356a935e44b1b22dd5d#339e4bfdd22364e5b7181356a935e44b1b22dd5d"
 dependencies = [
  "minicbor",
  "rayon",
@@ -319,8 +319,8 @@ dependencies = [
 
 [[package]]
 name = "gliff-sw"
-version = "0.5.0"
-source = "git+https://github.com/omacom/gliff?rev=64fd0fec49f22a6effcedcc799ad7420045c8506#64fd0fec49f22a6effcedcc799ad7420045c8506"
+version = "0.5.2"
+source = "git+https://github.com/omacom/gliff?rev=339e4bfdd22364e5b7181356a935e44b1b22dd5d#339e4bfdd22364e5b7181356a935e44b1b22dd5d"
 dependencies = [
  "gliff-proto",
  "openh264",
@@ -332,8 +332,8 @@ dependencies = [
 
 [[package]]
 name = "gliff-transport"
-version = "0.5.0"
-source = "git+https://github.com/omacom/gliff?rev=64fd0fec49f22a6effcedcc799ad7420045c8506#64fd0fec49f22a6effcedcc799ad7420045c8506"
+version = "0.5.2"
+source = "git+https://github.com/omacom/gliff?rev=339e4bfdd22364e5b7181356a935e44b1b22dd5d#339e4bfdd22364e5b7181356a935e44b1b22dd5d"
 dependencies = [
  "bytes",
  "gliff-proto",

@@ -4,7 +4,7 @@
 
 ## Target users
 
-- **Primary user:** A Windows 11 user connecting daily to one or more Linux machines running Hyprland, `sshd`, and `gliff-server` (`v0.4.1` or later; `v0.5.0+` recommended for `lock-state`, smooth touchpad source, and clean clipboard abort handling), with non-interactive OpenSSH key auth already working (`ssh-agent` or `~/.ssh/config`).
+- **Primary user:** A Windows 11 user connecting daily to one or more Linux machines running Hyprland, `sshd`, and `gliff-server` (`v0.4.1` or later; `v0.5.2+` recommended for `client-repeat`, `lock-state`, smooth touchpad source, and clean clipboard abort handling), with non-interactive OpenSSH key auth already working (`ssh-agent` or `~/.ssh/config`).
 - **Project posture:** A focused personal tool shared as-is under MIT ([CONTRIBUTING.md](../CONTRIBUTING.md)). Scope stays narrow so one maintainer can keep the client reliable without support promises.
 
 ## Core workflows
@@ -32,6 +32,6 @@
 
 ## Tracking upstream `omacom/gliff`
 
-- **Single pinned revision:** `Cargo.toml` pins `gliff-proto`, `gliff-transport`, and `gliff-sw` to one deliberate upstream commit (`64fd0fec49f22a6effcedcc799ad7420045c8506`, tag `v0.5.0`). `scripts/lint-upstream-cite` ensures documentation and comments never drift to stale revisions.
+- **Single pinned revision:** `Cargo.toml` pins `gliff-proto`, `gliff-transport`, and `gliff-sw` to one deliberate upstream commit (`339e4bfdd22364e5b7181356a935e44b1b22dd5d`, tag `v0.5.2`). `scripts/lint-upstream-cite` ensures documentation and comments never drift to stale revisions.
 - **Stock server compatibility:** Negotiate newer capabilities (`lock-state`, `client-repeat`) through `Hello`/`HelloAck` feature flags, and keep defaults compatible with stock `gliff-server` `v0.4.1+` (for example, omitting `--max-fps` at the default `60` fps).
 - **Upstream semantics, Windows-native ergonomics:** Match upstream where protocol semantics matter (frame geometry FIFO, mirror/headless modes, Dual420 full chroma, lazy clipboard caps), while adapting UX and system integration to Windows (native Win32 window and title bar, Direct3D 11 + Media Foundation zero-copy decode, `Ctrl+Alt+Home` non-disableable release chord, per-machine connection choices, and exponential reconnect backoff gated on uptime).

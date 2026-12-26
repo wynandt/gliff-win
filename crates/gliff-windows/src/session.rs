@@ -24,17 +24,13 @@ use gliff_proto::msg::ChromaMode;
 use gliff_proto::msg::ClientCaps;
 use gliff_proto::msg::ClientMsg;
 use gliff_proto::msg::Codec;
+use gliff_proto::msg::FEATURE_CLIENT_REPEAT;
 use gliff_proto::msg::FEATURE_LOCK_STATE;
 use gliff_proto::msg::PROTOCOL_VERSION;
 
 /// The smallest size the client advertises, so a later panel or a
 /// fullscreen window never needs a new handshake.
 pub const ADVERTISED_FLOOR: (u32, u32) = (3840, 2400);
-
-/// Protocol feature name for client-driven key repeat (`omacom/gliff#210`).
-/// Can switch to `gliff_proto::msg::FEATURE_CLIENT_REPEAT` after a future
-/// upstream pin bump.
-pub const FEATURE_CLIENT_REPEAT: &str = "client-repeat";
 
 /// The optional protocol features this client implements, sent in `Hello`.
 /// This is not upstream's `gliff_proto::msg::FEATURES`, which lists what
@@ -174,13 +170,12 @@ mod tests {
     use gliff_proto::msg::ChromaMode;
     use gliff_proto::msg::ClientMsg;
     use gliff_proto::msg::Codec;
-    use gliff_proto::msg::PROTOCOL_VERSION;
-
+    use gliff_proto::msg::FEATURE_CLIENT_REPEAT;
     use gliff_proto::msg::FEATURE_LOCK_STATE;
+    use gliff_proto::msg::PROTOCOL_VERSION;
 
     use super::ADVERTISED_FLOOR;
     use super::Colour;
-    use super::FEATURE_CLIENT_REPEAT;
     use super::FEATURES;
     use super::Histogram;
     use super::client_caps;
