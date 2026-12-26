@@ -2,10 +2,12 @@
 
 Precedence: command-line flags override per-machine `[overrides."target"]`,
 which overrides `[settings]` in `%APPDATA%\gliff-windows\config.toml`, which
-overrides defaults. Run `gliff-windows --print-settings` (redirected to a file
-or pipe on Windows, since the GUI subsystem has no console) for the exact live
-schema, keys, defaults, and sources. Settings and history never touch the
-Windows registry.
+overrides defaults. *Send Win+L* is a global `[settings] super_l` value.
+An older file may still have leftover per-machine `send_win_l` overrides;
+see [Send Win+L](#send-winl). Run `gliff-windows --print-settings` (redirected to a
+file or pipe on Windows, since the GUI subsystem has no console) for the
+exact live schema, keys, defaults, and sources. Settings and history never
+touch the Windows registry.
 
 ## Which remote screen the window shows
 
@@ -19,9 +21,10 @@ Windows registry.
 ## Connection choices for one machine
 
 Each tab's *Connection settings* submenu edits `[overrides."target"]` for that
-machine. When a CLI flag locks a choice globally, the row is disabled and shows
-the reason. Most choices require *Reconnect now to apply*; **Scale** applies
-live on a shown Own screen session.
+machine, except *Send Win+L*, which writes `[settings] super_l` for every
+machine. When a CLI flag locks a choice globally, the row is disabled and
+shows the reason. Most choices require *Reconnect now to apply*; **Scale**
+and *Send Win+L* apply live.
 
 ## Scale
 
@@ -40,13 +43,27 @@ or `--max-fps` passes `--max-fps <N>` to `gliff-server` at the next connect
 (requires a server build with `--max-fps` support). Applies in both Mirror and
 Own screen modes.
 
-## Send Win+L to this machine
+## Send Win+L
 
-Opt-in per machine (default: `Ctrl+Alt+L` stand-in chord, zero Windows changes).
-Enabling it temporarily sets `DisableLockWorkstation` while the window holds the
-keyboard, which also disables Start-menu and Ctrl+Alt+Del locking while grabbed.
+Opt-in for every machine (default: `super_l = "chord"`, the `Ctrl+Alt+L`
+stand-in, zero Windows changes). The tab menu writes `super_l = "registry"`
+when the switch is on and `super_l = "chord"` when it is off. Enabling it
+temporarily sets `DisableLockWorkstation` while the window holds the
+keyboard, which also disables Start-menu and Ctrl+Alt+Del locking while
+grabbed. `--super-l` on the command line locks the menu row.
 Read [docs/windows-quirks.md#winl-and-the-lock-setting](windows-quirks.md#winl-and-the-lock-setting)
 before enabling.
+
+An older `config.toml` may still have `send_win_l` in
+`[overrides."user@host"]`. Those leftovers still load and still decide for
+that machine until you use the menu switch (or the rescue bar's **Enable**).
+That first global write clears every leftover `send_win_l` and applies the
+new value to every current and future machine.
+
+If Win+L locks Windows while this window held the keyboard and *Send Win+L*
+is still off, a one-time bar offers **Enable** after unlock. **Keep
+Ctrl+Alt+L** writes `win_l_prompt_dismissed = true` at the top of
+`config.toml` and the bar does not return.
 
 ## Sharp colour
 

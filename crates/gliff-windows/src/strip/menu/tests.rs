@@ -393,8 +393,8 @@ fn the_submenu_shows_the_machines_choices_and_when_they_apply() {
             "[ ] Sharp colour",
             "[ ] GPU decode",
             "-",
-            "[ ] Send Win+L to this machine",
-            "# Applies at once. Windows lock shortcuts are off while this window has the keyboard",
+            "[ ] Send Win+L",
+            "# Applies at once to every machine. Windows lock shortcuts are off while this window has the keyboard",
             "-",
             "# Applies the next time this tab connects",
         ]
@@ -514,7 +514,7 @@ fn a_locked_row_is_greyed_and_gives_its_reason() {
             "[ ] Sharp colour",
             "[ ] GPU decode",
             "-",
-            "~[ ] Send Win+L to this machine",
+            "~[ ] Send Win+L",
             "# Locked: this window was started with --super-l, which applies to every machine.",
             "-",
             "# Applies the next time this tab connects",
@@ -537,7 +537,7 @@ fn a_locked_row_is_greyed_and_gives_its_reason() {
     let rows = rows_unusable(&chosen, unusable);
     let at = rows
         .iter()
-        .position(|row| row == "[x] Send Win+L to this machine")
+        .position(|row| row == "[x] Send Win+L")
         .expect("the Win+L row, ticked and usable");
     assert_eq!(rows[at + 1], format!("# {unusable}"));
     let rows = rows_unusable(&screen_only, unusable);

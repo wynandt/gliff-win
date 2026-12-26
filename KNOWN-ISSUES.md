@@ -28,18 +28,19 @@ settings*. All are off by default except *GPU decode*, which is on, and
   video device for zero-copy VRAM presentation (converting 4:2:0 and 4:4:4
   directly in HLSL), falling back to standalone copy-back GPU or CPU decode if
   needed; see [docs/settings.md](docs/settings.md#gpu-decode).
-- **Send Win+L to this machine.** Without it Win+L locks Windows and
-  `Ctrl+Alt+L` sends Super+L. With it on, Windows lock shortcuts are off while
-  the window shows that tab and has the keyboard; see
-  [docs/settings.md](docs/settings.md#send-winl-to-this-machine).
+- **Send Win+L.** One switch for every machine, off by default. Without it
+  Win+L locks Windows and `Ctrl+Alt+L` sends Super+L. With it on, Windows
+  lock shortcuts are off while the window has the keyboard; see
+  [docs/settings.md](docs/settings.md#send-winl).
 
 ## Not built yet
 
 - **Sound.** No audio and no microphone. Gliff's protocol has none either.
 - **System tray and start with Windows.**
-- **A settings window.** The six choices for one machine (Show as, Scale,
-  Share clipboard, Sharp colour, GPU decode and Send Win+L) are in a tab's
-  right-click menu. Everything else is a flag or a key in `config.toml`; see
+- **A settings window.** The choices for one machine (Show as, Scale,
+  Share clipboard, Sharp colour and GPU decode) and the global *Send Win+L*
+  switch are in a tab's right-click menu. Everything else is a flag or a key
+  in `config.toml`; see
   [docs/settings.md](docs/settings.md).
 - **A light theme.** The tab strip and the failure panel are always dark.
   The native title bar follows Windows' app light or dark appearance, and
@@ -67,7 +68,7 @@ The client has run on one Windows machine. Not tried yet
 ([details](docs/windows-quirks.md#not-tested-anywhere)):
 
 - Windows 10, ARM, a Remote Desktop session.
-- Sleep and resume. With *Send Win+L to this machine* on, this includes
+- Sleep and resume. With *Send Win+L* on, this includes
   whether Windows locks on wake after a sleep that began while the window had
   the keyboard (the client clears the setting when told the computer is going
   to sleep).
@@ -80,7 +81,7 @@ The client has run on one Windows machine. Not tried yet
   the shader are proved on the build machine only (a CPU model of the
   shader), not on a Windows screen.
 - Third-party clipboard managers.
-- With *Send Win+L to this machine* on (or `--super-l registry`, or
+- With *Send Win+L* on (or `--super-l registry`, or
   `super_l = "registry"` in `config.toml`): whether
   the inactivity lock and a password-protected screen saver still lock Windows
   while the window has the keyboard. Until this is tested, do not rely on

@@ -134,7 +134,7 @@ pub struct Grab {
     state: GrabState,
     hook: Option<HookThread>,
     cmds: Arc<InputRoute<UiCmd>>,
-    /// The lock setting, behind the shown machine's *Send Win+L* switch.
+    /// The lock setting, behind the *Send Win+L* switch.
     /// None when this process cannot name itself (no registry route).
     lock: Option<LockGate<WinRegistry>>,
     lock_owner: Option<Owner>,
@@ -220,6 +220,11 @@ impl Grab {
         self.state.mode()
     }
 
+    /// Whether the shown tab currently asks for a real Win+L.
+    pub fn send_win_l(&self) -> bool {
+        self.send_win_l
+    }
+
     /// The shown tab's machine gets a real Win+L (`on`) or not. Applies at
     /// once: on, the lock setting follows the window's keyboard again; off,
     /// it is cleared at once.
@@ -228,10 +233,7 @@ impl Grab {
             return;
         }
         self.send_win_l = on;
-        crate::logging::line(&format!(
-            "send Win+L to the shown machine: {}",
-            if on { "on" } else { "off" }
-        ));
+        crate::logging::line(&format!("send Win+L: {}", if on { "on" } else { "off" }));
         self.apply_lock(self.state_wish());
     }
 
@@ -251,7 +253,7 @@ impl Grab {
         self.apply_lock(self.state_wish());
     }
 
-    /// Why *Send Win+L to this machine* cannot work in this window now, in
+    /// Why *Send Win+L* cannot work in this window now, in
     /// one sentence for the menu; None while it can.
     pub fn win_l_unusable(&self) -> Option<&'static str> {
         let Some(gate) = &self.lock else {

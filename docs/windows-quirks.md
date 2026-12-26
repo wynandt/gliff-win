@@ -299,12 +299,11 @@ menu, the Ctrl+Alt+Del screen, `LockWorkStation()`) stops too.
 
 The client sets the value only while the window has the keyboard (it is
 focused, or with `--grab-follows hover` the pointer has grabbed it), and only
-for a machine whose *Send Win+L to this machine* switch is on (or with
-`--super-l registry`, below). A pointer resting on a window that does not have
-the keyboard never sets it. The value goes back 300 ms after the window loses
+while *Send Win+L* is on (or with `--super-l registry`, below). A pointer
+resting on a window that does not have the keyboard never sets it. The value goes back 300 ms after the window loses
 the keyboard (so a quick focus flicker does not write the registry twice), and
-at once when the switch is turned off, the window shows a tab whose switch is
-off or no tab, or the computer goes to sleep. A Win tap that the swallowed
+at once when the switch is turned off, the window shows no tab, or the
+computer goes to sleep. A Win tap that the swallowed
 `L` would leave behind is masked with a tagged tap of the unassigned `VK_E8`, so
 Start does not open.
 
@@ -365,7 +364,7 @@ returned. Any other failure to start is returned as that first error and is
 not started again. The log says the helper did not start, and the lock setting
 stays off.
 
-By default no machine's switch is on and `--super-l` is `chord`, so the client
+By default *Send Win+L* is off and `--super-l` is `chord`, so the client
 does not change the setting (it only repairs a dead client's leftover,
 above): Win+L locks
 Windows as usual, even while the window has the keyboard, and Ctrl+Alt+L
@@ -376,23 +375,32 @@ modifiers again. On a tiling window manager such as Hyprland, Super+L is a
 focus binding, not a lock, so on the remote machine the chord moves focus.
 `--super-l off` forwards nothing.
 
-**Send Win+L to this machine** is the opt-in, one machine at a time. Right-click
-a tab, open *Connection settings* and tick it. It is off by default, saved as
-`send_win_l = true` in that machine's `[overrides."user@host"]` table, and
-applies at once, with no reconnect. While the window shows that tab and has
-the keyboard, Windows locking is switched off for your user. That covers Win+L, the Lock entry on the Ctrl+Alt+Del screen
-and the Lock entry in the Start menu. Win+L then goes to the remote machine, and
-with no live session (a failed tab) it does nothing at all. Whether the
-inactivity lock and the password-protected screen saver still work during that
-time has not been tested on Windows (see
-[KNOWN-ISSUES.md](../KNOWN-ISSUES.md)). Until that is
-settled, do not rely on either to lock a machine whose window has the
-keyboard.
-`super_l = "registry"` in `config.toml` turns the switch on for every machine
-that has no choice of its own; a machine's own choice beats it.
-`--super-l registry` on the command line turns it on for every machine, and
-`--super-l chord` or `--super-l off` turns it off for every machine; either
-flag greys the switch in the menu, with the reason under it.
+**Send Win+L** is the opt-in, one switch for every machine. Right-click a
+tab, open *Connection settings* and tick it. It is off by default, saved as
+`super_l = "registry"` in `[settings]`, and applies at once, with no
+reconnect. While the window has the keyboard, Windows locking is switched
+off for your user. That covers Win+L, the Lock entry on the Ctrl+Alt+Del
+screen and the Lock entry in the Start menu. Win+L then goes to the remote
+machine, and with no live session (a failed tab) it does nothing at all.
+Whether the inactivity lock and the password-protected screen saver still
+work during that time has not been tested on Windows (see
+[KNOWN-ISSUES.md](../KNOWN-ISSUES.md)). Until that is settled, do not rely
+on either to lock a machine whose window has the keyboard.
+
+An older file may still have `send_win_l` under `[overrides."user@host"]`.
+Those leftovers still load and still decide for that machine. The first use
+of the menu switch (or the rescue bar's **Enable**) writes `super_l`,
+clears every leftover, and applies the new value to every machine.
+
+If Win+L locks Windows while the window held the keyboard and *Send Win+L*
+is off, a one-time bar appears after unlock. **Enable** turns the switch
+on. **Keep Ctrl+Alt+L** dismisses the bar for good
+(`win_l_prompt_dismissed = true`).
+
+`--super-l registry` on the command line turns the switch on for every
+machine, and `--super-l chord` or `--super-l off` turns it off for every
+machine; either flag greys the switch in the menu, with the reason under
+it.
 
 `gwin-verify` starts its other checks with `--super-l chord`, so only the lock
 step (which starts the client with `--super-l registry`, the same route as the

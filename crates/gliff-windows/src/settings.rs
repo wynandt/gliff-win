@@ -512,6 +512,13 @@ macro_rules! settings {
                     $(Key::$variant => self.$field,)*
                 }
             }
+
+            /// Records that `key` now comes from `source`.
+            pub fn set(&mut self, key: Key, source: Source) {
+                match key {
+                    $(Key::$variant => self.$field = source,)*
+                }
+            }
         }
 
         impl Layer {
@@ -674,7 +681,7 @@ settings! {
     }
     SuperL {
         field: super_l, ty: SuperL, default: SuperL::Chord,
-        class: Restart, key: "super_l", flag: "--super-l",
+        class: Live, key: "super_l", flag: "--super-l",
     }
     LogDir {
         field: log_dir, ty: Option<PathBuf>, default: None,

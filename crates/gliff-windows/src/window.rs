@@ -81,6 +81,7 @@ use windows::Win32::UI::WindowsAndMessaging::WM_ERASEBKGND;
 use windows::Win32::UI::WindowsAndMessaging::WM_EXITMENULOOP;
 use windows::Win32::UI::WindowsAndMessaging::WM_EXITSIZEMOVE;
 use windows::Win32::UI::WindowsAndMessaging::WM_KEYDOWN;
+use windows::Win32::UI::WindowsAndMessaging::WM_KILLFOCUS;
 use windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONDOWN;
 use windows::Win32::UI::WindowsAndMessaging::WM_MBUTTONDOWN;
 use windows::Win32::UI::WindowsAndMessaging::WM_MOUSEMOVE;
@@ -88,9 +89,11 @@ use windows::Win32::UI::WindowsAndMessaging::WM_PAINT;
 use windows::Win32::UI::WindowsAndMessaging::WM_POWERBROADCAST;
 use windows::Win32::UI::WindowsAndMessaging::WM_RBUTTONDOWN;
 use windows::Win32::UI::WindowsAndMessaging::WM_SETCURSOR;
+use windows::Win32::UI::WindowsAndMessaging::WM_SETFOCUS;
 use windows::Win32::UI::WindowsAndMessaging::WM_SIZE;
 use windows::Win32::UI::WindowsAndMessaging::WM_SYSCOMMAND;
 use windows::Win32::UI::WindowsAndMessaging::WM_TIMER;
+use windows::Win32::UI::WindowsAndMessaging::WM_WTSSESSION_CHANGE;
 use windows::Win32::UI::WindowsAndMessaging::WM_XBUTTONDOWN;
 use windows::core::HSTRING;
 use windows::core::PCWSTR;
@@ -111,15 +114,19 @@ use crate::failure_panel::Action as PanelAction;
 use crate::fullscreen::Fullscreen;
 use crate::history::HistoryFile;
 use crate::history::HostTarget;
+use crate::input::SuperL;
 use crate::layout::Filter;
 use crate::layout::Viewport;
 use crate::layout::layout;
+use crate::lock_rescue::LockFacts;
+use crate::lock_rescue::Prompt;
 use crate::machine_choices::Rules;
 use crate::machine_choices::Scale;
 use crate::panel_win::PanelWin;
 use crate::present::Presenter;
 use crate::present_log::PresentLog;
 use crate::present_log::PresentOutcome;
+use crate::rescue_win::RescueWin;
 use crate::resize_gate::Moving;
 use crate::resize_gate::ResizeGate;
 use crate::resize_gate::Settled;
@@ -354,6 +361,9 @@ pub struct App {
     pub(crate) strip: StripWin,
     /// The failure panel over the picture of a tab that gave up.
     pub(crate) panel: PanelWin,
+    /// The one-time Win+L rescue banner over the top of the picture.
+    pub(crate) rescue: RescueWin,
+    prompt: Prompt,
     /// The tab whose panel Close hid, until it is shown again.
     panel_dismissed: Option<crate::tabs::TabId>,
     /// Where the log and ssh's logs are, for Details.
@@ -407,12 +417,14 @@ pub struct AppParts {
     pub input: WindowInput,
     pub strip: StripWin,
     pub panel: PanelWin,
+    pub rescue: RescueWin,
     pub log_dir: PathBuf,
 }
 
 impl App {
     pub fn new(parts: AppParts) -> Self {
         let hwnd = parts.hwnd;
+        let prompt = Prompt::new(parts.files.config.win_l_prompt_dismissed());
         Self {
             hwnd,
             adapter_choice: parts.adapter_choice,
@@ -433,6 +445,8 @@ impl App {
             fullscreen: Fullscreen::default(),
             strip: parts.strip,
             panel: parts.panel,
+            rescue: parts.rescue,
+            prompt,
             panel_dismissed: None,
             log_dir: parts.log_dir,
             started: parts.started,
@@ -1193,6 +1207,7 @@ impl App {
         self.strip.sync(&self.tabs, self.dpi, fullscreen);
         self.strip.hold_bar(self.strip.address.is_open());
         self.sync_panel();
+        self.sync_rescue();
         let typing = self.strip.address.typing();
         if self.typing_sent.update(typing) {
             self.input.grab_mut().typing(typing);
@@ -1272,6 +1287,82 @@ impl App {
             }
             Button::Details => crate::panel_win::open(&self.log_dir.to_string_lossy()),
         }
+    }
+
+    /// Shows or hides the Win+L rescue banner.
+    fn sync_rescue(&mut self) {
+        let top = i32::try_from(self.top()).unwrap_or(0);
+        let (width, _) = client_size(self.hwnd);
+        let width = i32::try_from(width).unwrap_or(0);
+        self.rescue
+            .show(self.prompt.showing(), (0, top, width, 0), self.dpi);
+    }
+
+    /// A click on the rescue banner.
+    pub(crate) fn rescue_click(&mut self, x: i32, y: i32) {
+        match self.rescue.click_at(x, y) {
+            Some(crate::lock_rescue::Action::Enable) => {
+                self.prompt.enable();
+                self.set_send_win_l(true);
+            }
+            Some(crate::lock_rescue::Action::Dismiss) => {
+                self.prompt.dismiss();
+                self.files.config.dismiss_win_l_prompt();
+                if let Err(e) = self.files.config.save() {
+                    crate::logging::line(&format!("config: Win+L prompt dismissal not saved: {e}"));
+                }
+                self.sync_rescue();
+            }
+            None => {}
+        }
+    }
+
+    /// Writes *Send Win+L* globally, applies it to every tab, and saves.
+    fn set_send_win_l(&mut self, on: bool) {
+        if self.rules.send_win_l_locked() {
+            return;
+        }
+        let super_l = if on { SuperL::Registry } else { SuperL::Chord };
+        self.files.config.settings_mut().super_l = Some(super_l);
+        self.files.config.choices().borrow_mut().clear_send_win_l();
+        self.rules.set_file_super_l(super_l);
+        *self.files.config.tabs_mut() = self.tabs.tab_set();
+        if let Err(e) = self.files.config.save() {
+            crate::logging::line(&format!("config: Send Win+L not saved: {e}"));
+        }
+        self.prompt.send_win_l_changed(on);
+        self.sync_win_l();
+        self.sync_rescue();
+    }
+
+    fn prompt_now_ms(&self) -> u32 {
+        u32::try_from(self.ms(Instant::now()) % (u64::from(u32::MAX) + 1)).unwrap_or(0)
+    }
+
+    fn note_grab_for_prompt(&mut self) {
+        let now = self.prompt_now_ms();
+        self.prompt.grab(self.input.grab().mode(), now);
+    }
+
+    fn note_session_lock(&mut self, locked: bool) {
+        let now = self.prompt_now_ms();
+        self.note_grab_for_prompt();
+        if locked {
+            let send = self.input.grab().send_win_l();
+            self.prompt.locked(
+                LockFacts {
+                    send_win_l: send,
+                    cli_locked: self.rules.send_win_l_locked(),
+                    dismissed: self.prompt.dismissed()
+                        || self.files.config.win_l_prompt_dismissed(),
+                    grabbed: self.input.grab().mode() == crate::grab_state::HookMode::Grab,
+                },
+                now,
+            );
+        } else {
+            self.prompt.unlocked();
+        }
+        self.sync_rescue();
     }
 
     /// One strip input. What it asks of the tabs is done here; the popups
@@ -1421,10 +1512,11 @@ impl App {
     /// apply at the next connect. Scale on a live Own screen session is sent
     /// as a Resize on that session at once (a hidden tab keeps it until the
     /// tab is shown); a tab with no session uses it at the next connect.
-    /// The clipboard applies to the tab's session at once, and so does Send
-    /// Win+L when the tab is shown. A row a flag has locked (or Scale in
-    /// Mirror mode) is greyed in the menu and cannot get here; if it did,
-    /// the rules would still ignore it.
+    /// The clipboard applies to the tab's session at once. Send Win+L is
+    /// global: it is written to `[settings] super_l` and applies to every
+    /// tab at once. A row a flag has locked (or Scale in Mirror mode) is
+    /// greyed in the menu and cannot get here; if it did, the rules would
+    /// still ignore it.
     fn choose(&mut self, command: MenuCommand, id: crate::tabs::TabId) {
         let Some(machine) = self.tabs.tab(id).map(|tab| tab.target().clone()) else {
             return;
@@ -1432,6 +1524,10 @@ impl App {
         if matches!(command, MenuCommand::Scale(_))
             && self.rules.connection(&machine).screen == crate::cli::Screen::Mirror
         {
+            return;
+        }
+        if let MenuCommand::SendWinL(send) = command {
+            self.set_send_win_l(send);
             return;
         }
         {
@@ -1443,7 +1539,6 @@ impl App {
                 MenuCommand::ShareClipboard(share) => book.set_share_clipboard(&machine, share),
                 MenuCommand::SharpColour(sharp) => book.set_sharp_colour(&machine, sharp),
                 MenuCommand::GpuDecode(gpu) => book.set_gpu_decode(&machine, gpu),
-                MenuCommand::SendWinL(send) => book.set_send_win_l(&machine, send),
                 _ => return,
             }
         }
@@ -1455,7 +1550,6 @@ impl App {
             MenuCommand::ShareClipboard(_) => {
                 self.share_now(id, self.rules.shares_clipboard(&machine));
             }
-            MenuCommand::SendWinL(_) => self.sync_win_l(),
             MenuCommand::Scale(_) => self.scale_now(id, &machine),
             _ => {}
         }
@@ -1509,7 +1603,8 @@ impl App {
 
     /// Hands the grab the Send Win+L switch of the shown tab's machine (off
     /// with no tab shown). Called with every strip sync, so a tab switch, a
-    /// new tab or a forgotten one is caught up at once.
+    /// new tab or a forgotten one is caught up at once. After a global
+    /// toggle every machine has the same value.
     fn sync_win_l(&mut self) {
         let send = self
             .tabs
@@ -1821,7 +1916,27 @@ impl App {
             self.strip
                 .pointer(Pointer::At(i32::from((lparam.0 >> 16) as u16 as i16)));
         }
+        if matches!(msg, WM_WTSSESSION_CHANGE | WM_SETFOCUS | WM_KILLFOCUS) {
+            self.note_grab_for_prompt();
+        }
         if let Some(result) = self.input.on_message(&view, msg, wparam, lparam) {
+            match msg {
+                WM_WTSSESSION_CHANGE => match wparam.0 {
+                    0x7 => self.note_session_lock(true),
+                    0x8 => self.note_session_lock(false),
+                    _ => {}
+                },
+                WM_SETFOCUS => {
+                    self.prompt.focus(true);
+                    self.note_grab_for_prompt();
+                    self.sync_rescue();
+                }
+                WM_KILLFOCUS => {
+                    self.prompt.focus(false);
+                    self.note_grab_for_prompt();
+                }
+                _ => self.note_grab_for_prompt(),
+            }
             return Some(result);
         }
         match msg {
@@ -1875,7 +1990,10 @@ impl App {
                         self.destroy();
                     }
                     TIMER_STATS => self.on_heartbeat(),
-                    TIMER_GRAB => self.input.on_timer(),
+                    TIMER_GRAB => {
+                        self.input.on_timer();
+                        self.note_grab_for_prompt();
+                    }
                     TIMER_RETRY => self.drain_events(),
                     _ => return None,
                 }
