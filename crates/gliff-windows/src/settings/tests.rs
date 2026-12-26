@@ -360,6 +360,7 @@ fn the_report_gives_each_setting_its_value_source_and_class() {
     assert_eq!(json["output"]["value"], serde_json::Value::Null);
     assert_eq!(json["output"]["class"], "reconnect");
     assert_eq!(json["adapter"]["class"], "restart");
+    assert_eq!(json["super_l"]["class"], "live");
     assert_eq!(json["switch_jump"]["value"], "ctrl+alt");
     assert_eq!(json["local_chords"]["value"], "win+shift+s");
     assert_eq!(json.as_object().expect("an object").len(), Key::ALL.len());

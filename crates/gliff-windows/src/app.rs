@@ -229,6 +229,10 @@ pub fn run(args: Args) -> ExitCode {
         Ok(panel) => panel,
         Err(e) => return fail(&format!("failure panel creation failed: {e}")),
     };
+    let rescue = match crate::rescue_win::create(hwnd) {
+        Ok(rescue) => rescue,
+        Err(e) => return fail(&format!("lock rescue banner creation failed: {e}")),
+    };
     let client = window::client_size(hwnd);
     let presenter = match Presenter::new(hwnd, client, settings.adapter) {
         Ok(p) => p,
@@ -320,6 +324,7 @@ pub fn run(args: Args) -> ExitCode {
         input,
         strip,
         panel,
+        rescue,
         log_dir,
     }));
     if let Err(e) = window::add_menu_item(hwnd) {

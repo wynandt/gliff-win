@@ -624,3 +624,43 @@ fn max_fps_resolves_monitor_refresh_and_omits_default_60_on_ssh() {
     assert_eq!(MaxFps::Monitor.server_arg(1.0), None);
     assert_eq!(MaxFps::Monitor.server_arg(f64::NAN), None);
 }
+
+#[test]
+fn a_leftover_per_machine_send_win_l_is_honoured_until_the_global_toggle() {
+    let send = Choice {
+        send_win_l: Some(true),
+        ..Choice::default()
+    };
+    let (c, _) = connection(&[], "", send);
+    assert_eq!((c.send_win_l, c.send_win_l_origin), (true, Origin::Machine));
+
+    let (resolved, locks) = world(&[], "");
+    let book = super::ChoiceBook::default();
+    book.borrow_mut().set_send_win_l(&host("me@one"), true);
+    let rules = Rules::new(resolved, locks, std::rc::Rc::clone(&book));
+    assert!(rules.connection(&host("me@one")).send_win_l);
+    assert!(!rules.connection(&host("me@two")).send_win_l);
+
+    rules.set_file_super_l(crate::input::SuperL::Registry);
+    assert!(rules.connection(&host("me@one")).send_win_l);
+    assert!(rules.connection(&host("me@two")).send_win_l);
+    assert_eq!(
+        rules.connection(&host("me@two")).send_win_l_origin,
+        Origin::File
+    );
+    assert_eq!(book.borrow().of(&host("me@one")).send_win_l, None);
+
+    rules.set_file_super_l(crate::input::SuperL::Chord);
+    assert!(!rules.connection(&host("me@one")).send_win_l);
+    assert!(!rules.connection(&host("me@two")).send_win_l);
+}
+
+#[test]
+fn a_super_l_flag_ignores_the_global_toggle() {
+    let (resolved, locks) = world(&["--super-l", "chord"], "");
+    let book = super::ChoiceBook::default();
+    let rules = Rules::new(resolved, locks, book);
+    assert!(rules.send_win_l_locked());
+    rules.set_file_super_l(crate::input::SuperL::Registry);
+    assert!(!rules.connection(&host("me@one")).send_win_l);
+}

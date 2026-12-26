@@ -58,6 +58,7 @@ pub mod layout;
 pub mod link;
 pub mod local_chords;
 pub mod lock_policy;
+pub mod lock_rescue;
 #[cfg(windows)]
 pub mod lockreg;
 pub mod logging;
@@ -75,6 +76,8 @@ pub mod present_log;
 pub mod present_math;
 pub mod process_tree;
 pub mod reconnect;
+#[cfg(windows)]
+pub mod rescue_win;
 pub mod resize_gate;
 pub mod route;
 pub mod session;

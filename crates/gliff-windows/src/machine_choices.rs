@@ -3,16 +3,20 @@
 //!
 //! Pure: no Win32, no files. [`crate::config`] reads and writes the file.
 //!
-//! Seven settings can be chosen per machine, from the tab's menu: `screen`
+//! Six settings can be chosen per machine, from the tab's menu: `screen`
 //! (Show as), `scale` (Own screen only), `max_fps` (Max frame rate),
-//! `share_clipboard`, `sharp_colour`, `gpu_decode` and `send_win_l`. A choice
-//! is kept in `config.toml` as `[overrides."user@host"]`. The order for a
-//! machine is: a flag, the machine's choice, the `[settings]` table, the
-//! default. A flag applies to every machine, so it locks the choice: the
-//! menu shows it greyed and says why.
+//! `share_clipboard`, `sharp_colour` and `gpu_decode`. A choice is kept in
+//! `config.toml` as `[overrides."user@host"]`. The order for a machine is: a
+//! flag, the machine's choice, the `[settings]` table, the default. A flag
+//! applies to every machine, so it locks the choice: the menu shows it
+//! greyed and says why.
+//! *Send Win+L* is global: the menu writes `super_l` in `[settings]`
+//! (`registry` when on, `chord` when off). A leftover `send_win_l` in a
+//! machine's override is still read, so an older file keeps its per-machine
+//! value until the menu is used; that first use clears every leftover.
 //! `send_win_l` is locked by any `--super-l` flag (on for `registry`, off for
-//! `chord` and `off`); with no choice, `super_l = "registry"` in the file
-//! turns it on.
+//! `chord` and `off`); with no leftover choice, `super_l = "registry"` in
+//! the file turns it on.
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -258,6 +262,14 @@ impl Choices {
         self.machine(machine).choice.send_win_l = Some(send);
     }
 
+    /// Drops every leftover per-machine `send_win_l`. The global `super_l`
+    /// setting then decides for every machine.
+    pub fn clear_send_win_l(&mut self) {
+        for machine in &mut self.machines {
+            machine.choice.send_win_l = None;
+        }
+    }
+
     /// The machines that have a choice, in file order.
     pub fn machines(&self) -> Vec<(&HostTarget, Choice)> {
         self.machines
@@ -482,7 +494,8 @@ pub struct Connection {
     /// Whether a real Win+L goes to this machine: Windows' own Win+L is
     /// turned off (the per-user `DisableLockWorkstation` setting is set to 1)
     /// while the window shows it and has the keyboard. Live: never part of
-    /// [`Running`].
+    /// [`Running`]. The menu writes this globally; a leftover per-machine
+    /// override still wins until that write.
     pub send_win_l: bool,
     pub send_win_l_origin: Origin,
     pub send_win_l_lock: Option<String>,
@@ -667,10 +680,11 @@ impl Connection {
 
 /// The merged settings, the locks and the book of choices: everything that
 /// decides what one machine runs with. The book is read at each call, so a
-/// choice made in the menu is seen by the next connect.
+/// choice made in the menu is seen by the next connect. `super_l` can change
+/// while the window runs, so the resolved settings sit behind a cell.
 #[derive(Debug)]
 pub struct Rules {
-    resolved: Resolved,
+    resolved: std::cell::RefCell<Resolved>,
     locks: Locks,
     book: ChoiceBook,
 }
@@ -678,7 +692,7 @@ pub struct Rules {
 impl Rules {
     pub fn new(resolved: Resolved, locks: Locks, book: ChoiceBook) -> Self {
         Self {
-            resolved,
+            resolved: std::cell::RefCell::new(resolved),
             locks,
             book,
         }
@@ -686,21 +700,39 @@ impl Rules {
 
     pub fn connection(&self, machine: &HostTarget) -> Connection {
         let choice = self.book.borrow().of(machine);
-        Connection::of(
-            &self.resolved.settings,
-            &self.resolved.sources,
-            &self.locks,
-            choice,
-        )
+        let resolved = self.resolved.borrow();
+        Connection::of(&resolved.settings, &resolved.sources, &self.locks, choice)
     }
 
     pub fn desktop_mode(&self, machine: &HostTarget) -> DesktopMode {
         self.connection(machine)
-            .desktop_mode(&self.resolved.settings)
+            .desktop_mode(&self.resolved.borrow().settings)
     }
 
     pub fn shares_clipboard(&self, machine: &HostTarget) -> bool {
         self.connection(machine).share_clipboard
+    }
+
+    /// Whether `--super-l` locked *Send Win+L* for this window.
+    pub fn send_win_l_locked(&self) -> bool {
+        self.locks.send_win_l.is_some()
+    }
+
+    /// The file's `super_l` after the menu wrote it. A flag still wins: this
+    /// does nothing when [`Locks::send_win_l`] is set. Leftover per-machine
+    /// `send_win_l` choices are cleared so every tab follows the new value.
+    pub fn set_file_super_l(&self, super_l: crate::input::SuperL) {
+        if self.locks.send_win_l.is_some() {
+            return;
+        }
+        {
+            let mut resolved = self.resolved.borrow_mut();
+            resolved.settings.super_l = super_l;
+            resolved
+                .sources
+                .set(crate::settings::Key::SuperL, crate::settings::Source::File);
+        }
+        self.book.borrow_mut().clear_send_win_l();
     }
 }
 

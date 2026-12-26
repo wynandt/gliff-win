@@ -48,9 +48,10 @@ pub enum Command {
     /// Choose whether the machine's session tries the GPU decoder first.
     /// The value is the new choice.
     GpuDecode(bool),
-    /// Choose whether a real Win+L goes to the machine (the Windows lock
-    /// shortcuts are off while the window shows it and has the keyboard).
-    /// Applies at once. The value is the new choice.
+    /// Choose whether a real Win+L goes to every machine (the Windows lock
+    /// shortcuts are off while the window has the keyboard). Applies at
+    /// once and is saved as `super_l` in `[settings]`. The value is the new
+    /// choice.
     SendWinL(bool),
 }
 
@@ -236,7 +237,7 @@ fn connection_rows(
     rows.push(Entry::Separator);
     rows.push(Entry::Choice {
         command: Command::SendWinL(!connection.send_win_l),
-        label: "Send Win+L to this machine",
+        label: "Send Win+L",
         mark: Mark::Check,
         selected: connection.send_win_l,
         enabled: connection.send_win_l_lock.is_none(),
@@ -247,7 +248,7 @@ fn connection_rows(
             .clone()
             .or_else(|| win_l_unusable.map(str::to_owned))
             .unwrap_or_else(|| {
-                "Applies at once. Windows lock shortcuts are off while this window has the keyboard"
+                "Applies at once to every machine. Windows lock shortcuts are off while this window has the keyboard"
                     .to_owned()
             }),
     ));

@@ -724,7 +724,14 @@ fn targets(table: &toml::Table, key: &str, notes: &mut Vec<String>) -> Vec<HostT
 }
 
 /// The top-level keys the client owns; every other key of the file is kept.
-const OWNED_KEYS: [&str; 5] = ["machines", "open", "shown", "settings", "overrides"];
+const OWNED_KEYS: [&str; 6] = [
+    "machines",
+    "open",
+    "shown",
+    "settings",
+    "overrides",
+    "win_l_prompt_dismissed",
+];
 
 /// `config.toml`: the tab set, the `[settings]` table and the per-machine
 /// `[overrides]` tables.
@@ -745,6 +752,8 @@ pub struct ConfigFile {
     /// The per-machine choices of `[overrides]`, which the window changes
     /// and the session starter reads.
     choices: ChoiceBook,
+    /// The Win+L rescue prompt was dismissed. Written only when true.
+    win_l_prompt_dismissed: bool,
     /// What the file held when it was loaded or last written.
     guard: FileGuard,
 }
@@ -768,6 +777,7 @@ impl ConfigFile {
             kept_top: toml::Table::new(),
             kept_settings: toml::Table::new(),
             choices: ChoiceBook::default(),
+            win_l_prompt_dismissed: false,
             guard,
         };
         match read {
@@ -815,6 +825,19 @@ impl ConfigFile {
                         notes.push("overrides in the file is ignored: expected a table".to_owned());
                     }
                 }
+                match table.get("win_l_prompt_dismissed") {
+                    None => {}
+                    Some(toml::Value::Boolean(dismissed)) => {
+                        file.win_l_prompt_dismissed = *dismissed;
+                    }
+                    Some(_) => {
+                        repaired = true;
+                        notes.push(
+                            "win_l_prompt_dismissed in the file is ignored: expected true or false"
+                                .to_owned(),
+                        );
+                    }
+                }
                 file.guard.repaired(repaired);
                 if let Ok(text) = file.render() {
                     file.guard.canonical(&text);
@@ -844,6 +867,16 @@ impl ConfigFile {
 
     pub fn settings_mut(&mut self) -> &mut Layer {
         &mut self.settings
+    }
+
+    /// Whether the Win+L rescue prompt was dismissed.
+    pub fn win_l_prompt_dismissed(&self) -> bool {
+        self.win_l_prompt_dismissed
+    }
+
+    /// Records that the Win+L rescue prompt was dismissed.
+    pub fn dismiss_win_l_prompt(&mut self) {
+        self.win_l_prompt_dismissed = true;
     }
 
     /// Gives a setting no value, and forgets the text the file held for it,
@@ -876,6 +909,12 @@ impl ConfigFile {
         let overrides = self.choices.borrow().to_table();
         if !overrides.is_empty() {
             table.insert("overrides".to_owned(), toml::Value::Table(overrides));
+        }
+        if self.win_l_prompt_dismissed {
+            table.insert(
+                "win_l_prompt_dismissed".to_owned(),
+                toml::Value::Boolean(true),
+            );
         }
         toml::to_string(&table)
             .map_err(|e| FileError::new(&self.path, io::Error::new(io::ErrorKind::InvalidData, e)))
