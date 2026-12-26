@@ -94,8 +94,8 @@ privately through the Security tab, see [SECURITY.md](SECURITY.md).
 Download `gliff-win-vX.Y.Z-x86_64-pc-windows-msvc.zip` from the
 [Releases page](https://github.com/wynandt/gliff-win/releases), unzip it
 anywhere and run `gliff-windows.exe`. It needs no installer and no other
-files. The zip also holds `gwin-verify.exe` (the check program), `LICENSE`,
-`NOTICE`, `README.md` and `CHANGELOG.md`.
+files. The zip also holds `gwin-verify.exe` (the check program), `LICENSE.txt`,
+`NOTICE.txt`, `README.md` and `CHANGELOG.md`.
 
 To check the download, compare its hash with the line for it in the release's
 `SHA256SUMS` file. In PowerShell:

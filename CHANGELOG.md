@@ -7,6 +7,10 @@ release, see [CONTRIBUTING.md](CONTRIBUTING.md#releasing).
 
 ## [Unreleased]
 
+- The Windows release zip now ships `LICENSE.txt` and `NOTICE.txt`, so Windows
+  Explorer opens them on double-click. The repository root keeps the
+  extensionless `LICENSE` and `NOTICE` files for GitHub license detection.
+
 ## [0.7.0]
 
 - **Zero-copy D3D11 GPU decode and HLSL 4:4:4 presentation.** GPU decode now

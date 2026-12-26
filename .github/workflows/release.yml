@@ -1,6 +1,6 @@
 # Release for gliff-win. A pushed `v*` tag builds the Windows programs, signs
 # them with Azure Artifact Signing, and publishes a GitHub release: a zip of
-# both programs with LICENSE, NOTICE, README.md and CHANGELOG.md, SHA256SUMS,
+# both programs with LICENSE.txt, NOTICE.txt, README.md and CHANGELOG.md, SHA256SUMS,
 # a build-provenance attestation, and the CHANGELOG.md section for the version
 # as the notes.
 #
