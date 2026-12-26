@@ -345,7 +345,7 @@ dependencies = [
 
 [[package]]
 name = "gliff-windows"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "bytes",
  "clap",
@@ -366,7 +366,7 @@ dependencies = [
 
 [[package]]
 name = "gwin-verify"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "bytes",

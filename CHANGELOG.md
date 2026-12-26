@@ -7,26 +7,36 @@ release, see [CONTRIBUTING.md](CONTRIBUTING.md#releasing).
 
 ## [Unreleased]
 
+## [0.7.0]
+
+- **Zero-copy D3D11 GPU decode and HLSL 4:4:4 presentation.** GPU decode now
+  shares the presenter's multithread-protected Direct3D 11 video device so
+  decoded NV12 textures stay in VRAM (pooled in `Nv12Pool`) and are converted to
+  4:2:0 or full-resolution 4:4:4 (*Sharp colour*) directly in HLSL (`ps_nv12`,
+  `ps_dual_nv12`), eliminating GPU→CPU staging readbacks, blocking fence stalls,
+  CPU 4:4:4 recombination, and PCIe re-uploads. Live sessions rebind cleanly
+  and request a fresh keyframe if the presenter device is recreated. A torn
+  GPU-device snapshot can no longer leave decode on a stale device, a decoder
+  reset rebinds before the next picture, and a resolution change no longer
+  returns a stale-size texture to the pool.
+- **Pipelined Dual420, off-thread decode, and zero-alloc SPS check.** Dual420
+  feeds both main and aux access units before draining NVDEC, standalone
+  readback fuses NV12→4:4:4 behind a single fence, video decode runs on a
+  dedicated `gliff-decode` thread (draining any in-flight decode and sending its
+  `FrameAck` before `Bye`), and P-frames skip redundant Annex B NAL scans.
+  `gwin-verify decode` gained `--decoder gpu-zero-copy`.
+- **Max frame rate.** Each machine can cap the remote frame rate at 60, 120,
+  144 or 240 fps, or match the Windows monitor refresh rate, from a tab's
+  *Connection settings*, from `max_fps` in `config.toml`, or from `--max-fps`.
+  The default stays 60 fps and omits `--max-fps`, so a stock `gliff-server`
+  keeps working. A value other than 60 is sent at the next connect and needs a
+  server that accepts `--max-fps`. A server that rejects the flag stops with a
+  panel that says to go back to 60 fps or update `gliff-server`.
 - The upstream Gliff crates (`gliff-proto`, `gliff-transport`, `gliff-sw`)
   are pinned to tag v0.5.2
   (`339e4bfdd22364e5b7181356a935e44b1b22dd5d`), and `FEATURE_CLIENT_REPEAT`
   now comes directly from `gliff_proto::msg::FEATURE_CLIENT_REPEAT`.
   (Addresses [#152](https://github.com/wynandt/gliff-win/issues/152))
-- The window title, taskbar button and Alt+Tab name the shown machine
-  first (`user@host — gliff`), and stay `gliff` when no tab is shown or
-  the machine name is empty once trimmed. A reconnect, a session the host
-  ended, or a display re-sync keeps its words after the name. The title
-  is set with `SetWindowTextW` on the UI thread, and only when the text
-  changed.
-  (Addresses [#155](https://github.com/wynandt/gliff-win/issues/155))
-- The native title bar follows Windows' app light or dark appearance.
-  After the top-level window is created and before it is shown, and again
-  when that appearance or a contrast theme changes, the client asks the
-  Desktop Window Manager for a dark caption only when the app colour mode
-  is dark and no contrast theme is on. A contrast theme keeps its own
-  caption. A failed theme read or an unsupported request is logged and the
-  window still opens. The tab strip is unchanged.
-  Part of #124. #124 stays open.
 - **Client-driven key repeat (`client-repeat`).** The client advertises
   `client-repeat` in `Hello` (`gliff-server` v0.5.2 and later, upstream
   pull request #210). When the server's `HelloAck` also
@@ -39,19 +49,28 @@ release, see [CONTRIBUTING.md](CONTRIBUTING.md#releasing).
   `client-repeat`, repeated presses for held keys remain suppressed so the
   remote's own repeat is not doubled.
   (Addresses [#152](https://github.com/wynandt/gliff-win/issues/152))
-- **Zero-copy D3D11 GPU decode and HLSL 4:4:4 presentation.** GPU decode now
-  shares the presenter's multithread-protected Direct3D 11 video device so
-  decoded NV12 textures stay in VRAM (pooled in `Nv12Pool`) and are converted to
-  4:2:0 or full-resolution 4:4:4 (*Sharp colour*) directly in HLSL (`ps_nv12`,
-  `ps_dual_nv12`), eliminating GPU→CPU staging readbacks, blocking fence stalls,
-  CPU 4:4:4 recombination, and PCIe re-uploads. Live sessions rebind cleanly
-  and request a fresh keyframe if the presenter device is recreated.
-- **Pipelined Dual420, off-thread decode, and zero-alloc SPS check.** Dual420
-  feeds both main and aux access units before draining NVDEC, standalone
-  readback fuses NV12→4:4:4 behind a single fence, video decode runs on a
-  dedicated `gliff-decode` thread (draining any in-flight decode and sending its
-  `FrameAck` before `Bye`), and P-frames skip redundant Annex B NAL scans.
-  `gwin-verify decode` gained `--decoder gpu-zero-copy`.
+- The native title bar follows Windows' app light or dark appearance.
+  After the top-level window is created and before it is shown, and again
+  when that appearance or a contrast theme changes, the client asks the
+  Desktop Window Manager for a dark caption only when the app colour mode
+  is dark and no contrast theme is on. A contrast theme keeps its own
+  caption. A failed theme read or an unsupported request is logged and the
+  window still opens. The tab strip is unchanged.
+  (Addresses [#124](https://github.com/wynandt/gliff-win/issues/124))
+- The window title, taskbar button and Alt+Tab name the shown machine
+  first (`user@host — gliff`), and stay `gliff` when no tab is shown or
+  the machine name is empty once trimmed. A reconnect, a session the host
+  ended, or a display re-sync keeps its words after the name. The title
+  is set with `SetWindowTextW` on the UI thread, and only when the text
+  changed.
+  (Addresses [#155](https://github.com/wynandt/gliff-win/issues/155))
+- When the remote machine clears its clipboard, the end-to-end clipboard
+  path now records that it has seen that empty offer, matching the Windows
+  clipboard path. A later session can no longer inherit a stale pending
+  acknowledgement for the same serial.
+- Config, recent-host, stats and end-to-end report files are written through
+  one atomic replace. A failed write keeps the previous file, leftover
+  temporary files are removed, and a missing parent directory is created.
 
 ## [0.6.0]
 
