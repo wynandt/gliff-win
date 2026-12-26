@@ -100,7 +100,7 @@ impl Prompt {
     /// The hook mode now, at `now_ms` since the window started.
     pub fn grab(&mut self, mode: HookMode, now_ms: u32) {
         let grabbed = mode == HookMode::Grab;
-        if grabbed {
+        if grabbed || self.grabbed {
             self.last_grab_ms = Some(now_ms);
         }
         self.grabbed = grabbed;
@@ -109,14 +109,15 @@ impl Prompt {
     /// Windows locked the session.
     pub fn locked(&mut self, facts: LockFacts, now_ms: u32) {
         self.unlocked = false;
-        if self.phase == Phase::Settled || facts.dismissed || self.dismissed {
+        if self.phase == Phase::Settled {
             return;
         }
-        if facts.cli_locked || facts.send_win_l {
-            return;
-        }
-        let grabbed = facts.grabbed || self.grabbed || recent(self.last_grab_ms, now_ms);
-        if grabbed {
+        let resolved = LockFacts {
+            dismissed: facts.dismissed || self.dismissed,
+            grabbed: facts.grabbed || self.grabbed || recent(self.last_grab_ms, now_ms),
+            ..facts
+        };
+        if should_arm(resolved) {
             self.phase = Phase::Armed;
         }
     }
