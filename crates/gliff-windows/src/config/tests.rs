@@ -1417,4 +1417,27 @@ mod config_file {
         let (again, _) = ConfigFile::load(&path);
         assert_eq!(chosen(&again, "me@a").screen, Some(Screen::Own));
     }
+
+    #[test]
+    fn a_leftover_send_win_l_override_loads_and_a_dismissal_round_trips() {
+        let dir = TestDir::new();
+        let path = write(
+            &dir,
+            "win_l_prompt_dismissed = true\n[overrides.\"me@a\"]\nsend_win_l = true\n",
+        );
+        let (mut file, notes) = ConfigFile::load(&path);
+        assert!(notes.is_empty(), "{notes:?}");
+        assert!(file.win_l_prompt_dismissed());
+        assert_eq!(
+            file.choices().borrow().of(&host("me@a")).send_win_l,
+            Some(true)
+        );
+        file.settings_mut().super_l = Some(crate::input::SuperL::Registry);
+        file.choices().borrow_mut().clear_send_win_l();
+        file.save().expect("save");
+        let text = fs::read_to_string(&path).expect("read");
+        assert!(text.contains("win_l_prompt_dismissed = true"), "{text}");
+        assert!(text.contains("super_l = \"registry\""), "{text}");
+        assert!(!text.contains("send_win_l"), "{text}");
+    }
 }

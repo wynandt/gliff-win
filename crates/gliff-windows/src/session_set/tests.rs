@@ -1102,7 +1102,7 @@ fn immediate_settings_take_effect_without_reconnect() {
         "closed gate keeps lock setting off"
     );
 
-    book.borrow_mut().set_send_win_l(&host("a@x"), true);
+    rules.set_file_super_l(crate::input::SuperL::Registry);
     let after = rules.connection(&host("a@x"));
     assert!(after.send_win_l);
     assert!(
@@ -1114,7 +1114,7 @@ fn immediate_settings_take_effect_without_reconnect() {
         gate.policy().is_effective(),
         "open gate turns lock setting on at once"
     );
-    book.borrow_mut().set_send_win_l(&host("a@x"), false);
+    rules.set_file_super_l(crate::input::SuperL::Chord);
     let off = rules.connection(&host("a@x"));
     assert_eq!(
         gate.set(off.send_win_l, Want::On, true, 20),

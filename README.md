@@ -145,6 +145,14 @@ The programs land in `target/x86_64-pc-windows-msvc/release/`. Copy
 
 ## Use
 
+**First things to know**
+
+- `Ctrl+Alt+Home` gives the keyboard back to Windows.
+- Win+L locks Windows by default. Press `Ctrl+Alt+L` to send Super+L to the
+  remote machine, or turn on *Send Win+L* (one switch for every machine).
+  That switch stays off until you opt in, so the client does not change the
+  Windows lock setting on its own.
+
 Start the client with no arguments to get the address bar:
 
 ```
@@ -191,11 +199,11 @@ Each tab shows the machine's full name and a dot:
   Right-click in the address bar for Cut, Copy, Paste and Select All.
 - **Right-click a tab** for Connect, Reconnect, Disconnect, Copy address,
   Connection settings and Forget. Forget removes the tab. Copy address puts
-  `user@host` on the Windows clipboard. Connection settings is a submenu for
-  that machine only: how it is shown (mirror or own screen), its Own screen
-  scale (Auto, 125%, 160% or 200%, greyed out while mirroring), its Max frame
-  rate (60, 120, 144, 240 fps, or Match monitor), whether it shares the
-  clipboard, Sharp colour, GPU decode, and whether Win+L goes to it. A row that
+  `user@host` on the Windows clipboard. Connection settings is a submenu: how
+  that machine is shown (mirror or own screen), its Own screen scale (Auto,
+  125%, 160% or 200%, greyed out while mirroring), its Max frame rate (60,
+  120, 144, 240 fps, or Match monitor), whether it shares the clipboard,
+  Sharp colour, GPU decode, and *Send Win+L* for every machine. A row that
   a flag or `config.toml` has decided for every machine is greyed, with a line
   under it that says which, such as "Locked: this window was started with
   --output, which applies to every machine." See [Options](#options).
@@ -323,7 +331,7 @@ repeat is not doubled.
 | `Ctrl+Alt+PageDown` | Next tab. |
 | `Ctrl+Alt+PageUp` | Previous tab. |
 | `Ctrl+Alt+1` to `9` | Tab by position. |
-| `Ctrl+Alt+L` | Sends Super+L to the remote machine. Win+L still locks Windows, unless *Send Win+L to this machine* is on for the tab. |
+| `Ctrl+Alt+L` | Sends Super+L to the remote machine. Win+L still locks Windows, unless *Send Win+L* is on. |
 | `Win+Shift+S` | Stays on Windows, so a snip goes to the Windows clipboard and from there to the remote machine. |
 
 All of these can be changed in `config.toml`, and all but the release chord can
@@ -374,7 +382,7 @@ rules are in [docs/clipboard.md](docs/clipboard.md).
 | `--grab-timeout-secs <N>` | Let go of the keyboard after N seconds. Off by default. |
 | `--injected-keys <forward\|local>` | Keys that other programs inject (auto-type): send them (default) or keep them on Windows. |
 | `--forward-media-keys` | Send volume and media keys to the remote machine instead of keeping them on Windows. |
-| `--super-l <chord\|registry\|off>` | How Super+L gets through. Default `chord`: the client changes no Windows setting, Win+L locks Windows and `Ctrl+Alt+L` sends Super+L. `registry` turns *Send Win+L to this machine* on for every machine; `chord` and `off` turn it off for every machine. Without the flag, each tab's menu decides; read [Win+L and the lock setting](docs/windows-quirks.md#winl-and-the-lock-setting) first. |
+| `--super-l <chord\|registry\|off>` | How Super+L gets through. Default `chord`: the client changes no Windows setting, Win+L locks Windows and `Ctrl+Alt+L` sends Super+L. `registry` turns *Send Win+L* on for every machine; `chord` and `off` turn it off for every machine. Without the flag, the tab menu's *Send Win+L* switch decides for every machine; read [Win+L and the lock setting](docs/windows-quirks.md#winl-and-the-lock-setting) first. |
 | `--super-l-chord <CHORD>` | The chord that sends Super+L. Default `ctrl+alt+l`. |
 | `--local-chords <LIST>` | Chords that stay on Windows while the keyboard is captured. Default `win+shift+s`; `none` keeps nothing. |
 | `--side-buttons <upstream\|linux-mouse>` | Which codes the two thumb buttons send. Default `upstream`. |
@@ -395,8 +403,9 @@ The keys, the defaults and the chord rules are in
 remote screen, or its own screen), *Scale* (`Auto`, `125%`, `160%` or `200%`
 for Own screen; greyed out in Mirror mode), *Max frame rate* (`60 fps`,
 `120 fps`, `144 fps`, `240 fps`, or `Match monitor`), *Share clipboard*, *Sharp
-colour* (full-resolution colour, off by default), *GPU decode* (on by default)
-and *Send Win+L to this machine* (off by default; it applies at once). The
+colour* (full-resolution colour, off by default) and *GPU decode* (on by
+default). *Send Win+L* is in the same menu and applies to every machine (off
+by default; it applies at once). The
 choice is saved in `config.toml` at once. The screen, the max frame rate, the
 colour and the decoder apply the next time the tab connects. *Scale* on a live
 Own screen tab applies at once: the client sends a Resize on the running
@@ -463,9 +472,9 @@ means no document in this repository plans it.
 5. **A settings window.** The seven connection choices for one machine, "Show
    as" (mirror or own screen), "Scale" (Auto, 125%, 160% or 200% for Own
    screen), "Max frame rate" (60, 120, 144, 240 fps, or Match monitor), "Share
-   clipboard", "Sharp colour", "GPU decode" and "Send Win+L to this machine",
-   are in a tab's right-click menu under *Connection settings*. Share clipboard
-   and Send Win+L apply at once. Scale on a live Own screen tab applies at once
+   clipboard", "Sharp colour" and "GPU decode" are in a tab's right-click
+   menu under *Connection settings*, with *Send Win+L* for every machine.
+   Share clipboard and Send Win+L apply at once. Scale on a live Own screen tab applies at once
    with a Resize on the running session (a hidden tab takes it when next shown;
    *Reconnect now to apply* is not offered for a Scale-only change). Show as,
    Max frame rate, Sharp colour and GPU decode apply the next time the tab
@@ -535,10 +544,11 @@ than 4096 pixels (upstream lists the last two as not built).
   has the keyboard. Press `Ctrl+Alt+L` to send Super+L to the remote machine
   (on a tiling window manager such as Hyprland, Super+L is a focus binding,
   not a lock). To send the real Win+L, right-click the tab, open *Connection
-  settings* and tick *Send Win+L to this machine*: Windows lock shortcuts are
-  then off while the window shows that tab and has the keyboard, and back
-  300 ms after it loses the keyboard (at once if you untick it or show
-  another tab). Windows takes a Win key as down before the client sees it,
+  settings* and tick *Send Win+L*: Windows lock shortcuts are then off while
+  the window has the keyboard, and back 300 ms after it loses the keyboard
+  (at once if you untick it). If Win+L locked Windows while the window had
+  the keyboard and *Send Win+L* was off, a one-time bar offers **Enable**
+  after you unlock. Windows takes a Win key as down before the client sees it,
   so each time the client keeps a Win key's Up for the remote machine it also
   gives Windows an Up for that key; otherwise a plain key could act as a Win
   shortcut after the keyboard comes back. See

@@ -628,7 +628,7 @@ impl<R: Registry> LockPolicy<R> {
 }
 
 /// The lock setting as the window drives it: on only while the shown tab's
-/// machine has *Send Win+L to this machine* on (the gate is open) and the
+/// machine has *Send Win+L* on (the gate is open) and the
 /// window has the keyboard (the wish). A wish that goes off is cleared after
 /// [`CLEAR_DELAY_MS`]; a gate that closes (the switch goes off, the shown tab
 /// changes to a machine without it, no tab is shown, the computer goes to

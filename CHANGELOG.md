@@ -7,6 +7,19 @@ release, see [CONTRIBUTING.md](CONTRIBUTING.md#releasing).
 
 ## [Unreleased]
 
+- *Send Win+L* is one switch for every machine. Turning it on or off writes
+  `super_l` in `[settings]` (`registry` or `chord`) and applies at once to
+  every current tab and every later host. `--super-l` still locks the menu
+  row. An older `config.toml` that still has per-machine `send_win_l` under
+  `[overrides."user@host"]` keeps loading; those leftovers still decide for
+  that machine until the menu switch (or the rescue bar) is used, which
+  clears them. The default stays off, so the client does not write
+  `DisableLockWorkstation` until you opt in.
+- If Win+L locks Windows while the window held the keyboard and *Send Win+L*
+  is off, a one-time bar appears after unlock. **Enable** turns *Send Win+L*
+  on. **Keep Ctrl+Alt+L** writes `win_l_prompt_dismissed = true` and the bar
+  does not return. `--super-l` hides the bar.
+
 ## [0.7.0]
 
 - **Zero-copy D3D11 GPU decode and HLSL 4:4:4 presentation.** GPU decode now
