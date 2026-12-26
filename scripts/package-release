@@ -1,37 +1,144 @@
-#!/bin/bash
+#!/usr/bin/env bash
 # Package gliff-win release: build the zip and SHA256SUMS from signed binaries.
 # Called by the release workflow after signing. Takes VERSION from the environment.
 # Expects gliff-windows.exe and gwin-verify.exe in target/release/.
 # LICENSE and NOTICE stay extensionless at the repository root. The zip stages
 # them as LICENSE.txt and NOTICE.txt so Windows Explorer opens them on
 # double-click.
+#
+# Usage: VERSION=0.7.0 scripts/package-release
+#        scripts/package-release --self-test
 
 set -euo pipefail
 
-if [[ -z "${VERSION:-}" ]]; then
-  echo "VERSION must be set" >&2
-  exit 1
-fi
+package_release() {
+  if [[ -z "${VERSION:-}" ]]; then
+    echo "VERSION must be set" >&2
+    exit 1
+  fi
 
-if [[ ! -f target/release/gliff-windows.exe ]] || [[ ! -f target/release/gwin-verify.exe ]]; then
-  echo "Both programs must exist in target/release/" >&2
-  exit 1
-fi
+  if [[ ! -f target/release/gliff-windows.exe ]] || [[ ! -f target/release/gwin-verify.exe ]]; then
+    echo "Both programs must exist in target/release/" >&2
+    exit 1
+  fi
 
-name="gliff-win-v${VERSION}-x86_64-pc-windows-msvc"
-mkdir -p dist
-mkdir "$name"
-cp target/release/gliff-windows.exe target/release/gwin-verify.exe \
-  README.md CHANGELOG.md "$name/"
-cp LICENSE "$name/LICENSE.txt"
-cp NOTICE "$name/NOTICE.txt"
+  local name
+  name="gliff-win-v${VERSION}-x86_64-pc-windows-msvc"
+  mkdir -p dist
+  stage="$(mktemp -d .package-release.XXXXXX)"
+  trap 'if [[ -n "${stage:-}" ]]; then rm -rf "$stage" || echo "warning: could not remove $stage" >&2; fi' EXIT
 
-7z a "dist/$name.zip" "$name" > /dev/null
+  mkdir "$stage/$name"
+  cp target/release/gliff-windows.exe target/release/gwin-verify.exe \
+    README.md CHANGELOG.md "$stage/$name/"
+  cp LICENSE "$stage/$name/LICENSE.txt"
+  cp NOTICE "$stage/$name/NOTICE.txt"
 
-echo "Programs' hashes (for comparison with unzipped files):"
-(cd "$name" && sha256sum ./*.exe)
+  rm -f "dist/$name.zip"
+  (cd "$stage" && 7z a "../dist/$name.zip" "$name" > /dev/null)
 
-cd dist
-sha256sum "$name.zip" > SHA256SUMS
-echo "Release SHA256SUMS:"
-cat SHA256SUMS
+  echo "Programs' hashes (for comparison with unzipped files):"
+  (cd "$stage/$name" && sha256sum ./*.exe)
+
+  (
+    cd dist
+    sha256sum "$name.zip" > SHA256SUMS
+    echo "Release SHA256SUMS:"
+    cat SHA256SUMS
+  )
+}
+
+self_test() {
+  local script tmp repo name zip_path test_path
+  script="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' RETURN
+
+  repo="$tmp/repo"
+  name="gliff-win-v0.0.0-test-x86_64-pc-windows-msvc"
+  zip_path="$repo/dist/$name.zip"
+  mkdir -p "$repo/target/release" "$repo/dist"
+
+  printf 'fake gliff-windows exe\n' > "$repo/target/release/gliff-windows.exe"
+  printf 'fake gwin-verify exe\n' > "$repo/target/release/gwin-verify.exe"
+  printf 'readme body\n' > "$repo/README.md"
+  printf 'changelog body\n' > "$repo/CHANGELOG.md"
+  printf 'license body\n' > "$repo/LICENSE"
+  printf 'notice body\n' > "$repo/NOTICE"
+
+  test_path="$PATH"
+  if ! command -v 7z >/dev/null 2>&1; then
+    mkdir -p "$tmp/bin"
+    cat > "$tmp/bin/7z" <<'EOF'
+#!/usr/bin/env python3
+import os, sys, zipfile
+assert sys.argv[1] == "a", sys.argv
+out_zip, root_dir = sys.argv[2], sys.argv[3]
+mode = "a" if os.path.exists(out_zip) else "w"
+with zipfile.ZipFile(out_zip, mode, zipfile.ZIP_DEFLATED) as zf:
+    for base, _, files in os.walk(root_dir):
+        for fname in sorted(files):
+            full = os.path.join(base, fname)
+            zf.write(full, arcname=os.path.relpath(full, "."))
+EOF
+    chmod +x "$tmp/bin/7z"
+    test_path="$tmp/bin:$PATH"
+  fi
+
+  # Plant a stale zip containing an extensionless LICENSE (the pre-#166 layout)
+  # to prove re-packaging replaces the archive instead of merging into it.
+  python3 - "$zip_path" "$name" <<'PY'
+import sys, zipfile
+zip_path, name = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+    zf.writestr(f"{name}/LICENSE", "stale extensionless license\n")
+PY
+
+  (cd "$repo" && PATH="$test_path" VERSION="0.0.0-test" "$script" > /dev/null)
+  # A second run in the same workspace must also succeed cleanly.
+  (cd "$repo" && PATH="$test_path" VERSION="0.0.0-test" "$script" > /dev/null)
+
+  python3 - "$zip_path" "$name" "$repo" <<'PY'
+import os, sys, zipfile
+
+zip_path, name, repo = sys.argv[1], sys.argv[2], sys.argv[3]
+expected = sorted([
+    f"{name}/CHANGELOG.md",
+    f"{name}/LICENSE.txt",
+    f"{name}/NOTICE.txt",
+    f"{name}/README.md",
+    f"{name}/gliff-windows.exe",
+    f"{name}/gwin-verify.exe",
+])
+with zipfile.ZipFile(zip_path) as zf:
+    files = sorted(n for n in zf.namelist() if not n.endswith("/"))
+    assert files == expected, f"unexpected zip entries: {files!r} != {expected!r}"
+    assert zf.read(f"{name}/LICENSE.txt") == open(os.path.join(repo, "LICENSE"), "rb").read()
+    assert zf.read(f"{name}/NOTICE.txt") == open(os.path.join(repo, "NOTICE"), "rb").read()
+
+dist_entries = sorted(os.listdir(os.path.join(repo, "dist")))
+assert dist_entries == ["SHA256SUMS", f"{name}.zip"], f"unexpected files in dist/: {dist_entries!r}"
+PY
+
+  (cd "$repo/dist" && sha256sum -c SHA256SUMS > /dev/null)
+
+  if [[ -e "$repo/$name" ]] || compgen -G "$repo/.package-release.*" >/dev/null; then
+    echo "self-test: leftover staging directory in workspace root" >&2
+    return 1
+  fi
+
+  echo "package-release self-test: ok"
+}
+
+case "${1:-}" in
+  --self-test)
+    self_test
+    ;;
+  "")
+    package_release
+    ;;
+  *)
+    echo "usage: VERSION=<ver> $0 | $0 --self-test" >&2
+    exit 2
+    ;;
+esac
