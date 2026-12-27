@@ -1,0 +1,195 @@
+#!/usr/bin/env bash
+# Installs a pinned prebuilt x86_64-unknown-linux-musl security scan binary
+# (cargo-deny or cargo-audit) into $RUNNER_TEMP, checks its SHA-256 before
+# extracting, appends its directory to $GITHUB_PATH (when set), and prints
+# `<tool> --version`.
+#
+# To bump a tool: change its version and SHA-256 together below. A changed
+# download fails the job instead of reaching extraction.
+#
+# Usage: scripts/install-security-tool cargo-deny
+#        scripts/install-security-tool cargo-audit
+#        scripts/install-security-tool --self-test
+set -euo pipefail
+
+# Official x86_64-unknown-linux-musl release archives.
+CARGO_DENY_VERSION="0.20.2"
+CARGO_DENY_SHA256="9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f"
+CARGO_AUDIT_VERSION="0.22.2"
+CARGO_AUDIT_SHA256="7fb9497f8594b389e5fce5ef9b92db08432996895b2e0c5a0167a69ed445c428"
+
+resolve_tool() {
+  local tool="$1"
+  case "$tool" in
+    cargo-deny)
+      TOOL_BIN="cargo-deny"
+      TOOL_DIR="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
+      TOOL_ARCHIVE="${TOOL_DIR}.tar.gz"
+      TOOL_URL="https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/${TOOL_ARCHIVE}"
+      TOOL_SHA256="$CARGO_DENY_SHA256"
+      ;;
+    cargo-audit)
+      TOOL_BIN="cargo-audit"
+      TOOL_DIR="cargo-audit-x86_64-unknown-linux-musl-v${CARGO_AUDIT_VERSION}"
+      TOOL_ARCHIVE="${TOOL_DIR}.tgz"
+      TOOL_URL="https://github.com/rustsec/rustsec/releases/download/cargo-audit/v${CARGO_AUDIT_VERSION}/${TOOL_ARCHIVE}"
+      TOOL_SHA256="$CARGO_AUDIT_SHA256"
+      ;;
+    *)
+      echo "install-security-tool: unknown tool '$tool' (expected cargo-deny or cargo-audit)" >&2
+      return 2
+      ;;
+  esac
+}
+
+install_from_spec() {
+  local tool="$1"
+  local url="$2"
+  local archive_name="$3"
+  local expected_sha256="$4"
+  local extract_dir="$5"
+  local dest="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
+  local archive="$dest/$archive_name"
+
+  curl --fail --location --retry 3 --retry-all-errors --proto '=https' --tlsv1.2 \
+    --output "$archive" \
+    "$url"
+
+  local actual
+  actual="$(sha256sum "$archive" | awk '{print $1}')"
+  if [[ "$actual" != "$expected_sha256" ]]; then
+    echo "$tool archive has SHA-256 $actual, expected $expected_sha256" >&2
+    rm -f "$archive"
+    return 1
+  fi
+
+  tar -xzf "$archive" -C "$dest"
+  local bin="$dest/$extract_dir"
+  if [[ -n "${GITHUB_PATH:-}" ]]; then
+    echo "$bin" >> "$GITHUB_PATH"
+  fi
+  "$bin/$tool" --version
+}
+
+install_tool() {
+  local tool="$1"
+  resolve_tool "$tool"
+  install_from_spec "$TOOL_BIN" "$TOOL_URL" "$TOOL_ARCHIVE" "$TOOL_SHA256" "$TOOL_DIR"
+}
+
+self_test() {
+  local tmp
+  tmp="$(mktemp -d)"
+  trap 'rm -rf "$tmp"' RETURN
+
+  # 1. Both supported tools resolve to HTTPS GitHub release URLs and 64-hex SHA-256 pins.
+  local t
+  for t in cargo-deny cargo-audit; do
+    resolve_tool "$t"
+    if [[ "$TOOL_URL" != https://github.com/* ]]; then
+      echo "self-test: $t URL is not HTTPS GitHub release: $TOOL_URL" >&2
+      return 1
+    fi
+    if [[ ! "$TOOL_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+      echo "self-test: $t SHA-256 is malformed: $TOOL_SHA256" >&2
+      return 1
+    fi
+  done
+
+  # 2. Unknown tool name fails cleanly.
+  if resolve_tool "cargo-unknown" 2>/dev/null; then
+    echo "self-test: unknown tool should have failed" >&2
+    return 1
+  fi
+
+  # 3. Build a synthetic archive and stub curl to test download flags, SHA-256
+  #    enforcement, extraction, GITHUB_PATH update, and --version check offline.
+  local pkg_dir="cargo-deny-0.0.0-test"
+  mkdir -p "$tmp/src/$pkg_dir" "$tmp/stub-bin" "$tmp/runner-good" "$tmp/runner-bad"
+  cat > "$tmp/src/$pkg_dir/cargo-deny" <<'EOF'
+#!/usr/bin/env bash
+echo "cargo-deny 0.0.0-test"
+EOF
+  chmod +x "$tmp/src/$pkg_dir/cargo-deny"
+  tar -czf "$tmp/fixture.tar.gz" -C "$tmp/src" "$pkg_dir"
+  local good_sha
+  good_sha="$(sha256sum "$tmp/fixture.tar.gz" | awk '{print $1}')"
+  local bad_sha="0000000000000000000000000000000000000000000000000000000000000000"
+
+  cat > "$tmp/stub-bin/curl" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+out=""
+proto=""
+tls=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --output) out="$2"; shift 2 ;;
+    --proto) proto="$2"; shift 2 ;;
+    --tlsv1.2) tls="1.2"; shift ;;
+    --retry) shift 2 ;;
+    --fail|--location|--retry-all-errors) shift ;;
+    *) shift ;;
+  esac
+done
+if [[ "$proto" != "=https" || "$tls" != "1.2" ]]; then
+  echo "stub curl: missing strict TLS flags (proto=$proto tls=$tls)" >&2
+  exit 1
+fi
+cp "$STUB_FIXTURE" "$out"
+EOF
+  chmod +x "$tmp/stub-bin/curl"
+
+  local out
+  out="$(
+    PATH="$tmp/stub-bin:$PATH" \
+    STUB_FIXTURE="$tmp/fixture.tar.gz" \
+    RUNNER_TEMP="$tmp/runner-good" \
+    GITHUB_PATH="$tmp/good-path" \
+    install_from_spec "cargo-deny" "https://example.invalid/cargo-deny.tar.gz" "fixture.tar.gz" "$good_sha" "$pkg_dir"
+  )"
+  if [[ "$out" != "cargo-deny 0.0.0-test" ]]; then
+    echo "self-test: unexpected version output: $out" >&2
+    return 1
+  fi
+  if [[ "$(cat "$tmp/good-path")" != "$tmp/runner-good/$pkg_dir" ]]; then
+    echo "self-test: GITHUB_PATH did not record extracted bin dir" >&2
+    return 1
+  fi
+
+  # 4. Mismatched SHA-256 fails before extraction and leaves GITHUB_PATH untouched.
+  local err
+  if err="$(
+    PATH="$tmp/stub-bin:$PATH" \
+    STUB_FIXTURE="$tmp/fixture.tar.gz" \
+    RUNNER_TEMP="$tmp/runner-bad" \
+    GITHUB_PATH="$tmp/bad-path" \
+    install_from_spec "cargo-deny" "https://example.invalid/cargo-deny.tar.gz" "fixture.tar.gz" "$bad_sha" "$pkg_dir" 2>&1
+  )"; then
+    echo "self-test: mismatched SHA-256 should have failed" >&2
+    return 1
+  fi
+  if [[ "$err" != *"$good_sha"* || "$err" != *"$bad_sha"* ]]; then
+    echo "self-test: mismatch error must report actual and expected SHA-256: $err" >&2
+    return 1
+  fi
+  if [[ -e "$tmp/runner-bad/$pkg_dir" || -e "$tmp/bad-path" ]]; then
+    echo "self-test: mismatched archive must not extract or touch GITHUB_PATH" >&2
+    return 1
+  fi
+
+  echo "install-security-tool self-test: ok"
+}
+
+case "${1:-}" in
+  --self-test)
+    self_test
+    ;;
+  "")
+    echo "usage: $0 <cargo-deny|cargo-audit|--self-test>" >&2
+    exit 2
+    ;;
+  *)
+    install_tool "$1"
+    ;;
+esac
