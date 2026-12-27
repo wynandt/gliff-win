@@ -117,6 +117,60 @@ fn a_grab_older_than_the_recent_window_does_not_arm() {
     assert!(!prompt.showing());
 }
 
+#[test]
+fn a_long_grab_that_ends_just_before_lock_still_arms() {
+    let mut prompt = Prompt::new(false);
+    let end_ms = RECENT_MS * 3;
+    prompt.grab(HookMode::Grab, 0);
+    prompt.grab(HookMode::Off, end_ms);
+    prompt.locked(
+        LockFacts {
+            grabbed: false,
+            ..facts()
+        },
+        end_ms + 50,
+    );
+    prompt.unlocked();
+    prompt.focus(true);
+    assert!(prompt.showing());
+}
+
+#[test]
+fn repeated_off_updates_do_not_extend_the_recent_grab_window() {
+    let mut prompt = Prompt::new(false);
+    let end_ms = RECENT_MS * 3;
+    prompt.grab(HookMode::Grab, 0);
+    prompt.grab(HookMode::Off, end_ms);
+    prompt.grab(HookMode::Off, end_ms + RECENT_MS);
+    prompt.locked(
+        LockFacts {
+            grabbed: false,
+            ..facts()
+        },
+        end_ms + RECENT_MS + 1,
+    );
+    prompt.unlocked();
+    prompt.focus(true);
+    assert!(!prompt.showing());
+}
+
+#[test]
+fn prompt_locked_matches_should_arm_for_every_fact_combination() {
+    for bits in 0u8..16 {
+        let f = LockFacts {
+            send_win_l: bits & 1 != 0,
+            cli_locked: bits & 2 != 0,
+            dismissed: bits & 4 != 0,
+            grabbed: bits & 8 != 0,
+        };
+        let mut prompt = Prompt::new(false);
+        prompt.locked(f, 100);
+        prompt.unlocked();
+        prompt.focus(true);
+        assert_eq!(prompt.showing(), should_arm(f), "facts={f:?}");
+    }
+}
+
 fn showing() -> Prompt {
     let mut prompt = Prompt::new(false);
     prompt.grab(HookMode::Grab, 1);
