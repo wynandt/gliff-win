@@ -95,6 +95,9 @@ jobs:
           scripts/lint-ps-vars --self-test
           scripts/lint-ps-vars
 
+      - name: package-release self-test
+        run: scripts/package-release --self-test
+
       - name: fmt
         run: cargo fmt --all --check
 

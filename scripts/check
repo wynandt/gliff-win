@@ -67,6 +67,9 @@ step "lint-ps-vars"
 scripts/lint-ps-vars --self-test
 scripts/lint-ps-vars
 
+step "package-release"
+scripts/package-release --self-test
+
 step "e2e remote"
 scripts/remote/e2e-remote-test.sh
 

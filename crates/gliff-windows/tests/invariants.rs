@@ -1505,3 +1505,51 @@ fn window_config_saves_go_through_one_tab_syncing_helper() {
         "save_config must sync the live tab set before calling .config.save()"
     );
 }
+
+#[test]
+fn release_packaging_renames_license_and_notice_to_txt() {
+    let root = repo_root();
+    assert!(
+        root.join("LICENSE").is_file(),
+        "repo root must keep extensionless LICENSE"
+    );
+    assert!(
+        root.join("NOTICE").is_file(),
+        "repo root must keep extensionless NOTICE"
+    );
+    assert!(
+        !root.join("LICENSE.txt").exists(),
+        "repo root must not duplicate LICENSE as LICENSE.txt"
+    );
+    assert!(
+        !root.join("NOTICE.txt").exists(),
+        "repo root must not duplicate NOTICE as NOTICE.txt"
+    );
+
+    let pkg =
+        fs::read_to_string(root.join("scripts/package-release")).expect("scripts/package-release");
+    let check = fs::read_to_string(root.join("scripts/check")).expect("scripts/check");
+    let ci = fs::read_to_string(root.join(".github/workflows/ci.yml"))
+        .expect(".github/workflows/ci.yml");
+
+    for required in [
+        "LICENSE.txt",
+        "NOTICE.txt",
+        "rm -f \"dist/$name.zip\"",
+        "trap ",
+        "--self-test",
+    ] {
+        assert!(
+            pkg.contains(required),
+            "scripts/package-release must contain `{required}`"
+        );
+    }
+    assert!(
+        check.contains("scripts/package-release --self-test"),
+        "scripts/check must run `scripts/package-release --self-test`"
+    );
+    assert!(
+        ci.contains("scripts/package-release --self-test"),
+        ".github/workflows/ci.yml must run `scripts/package-release --self-test`"
+    );
+}
