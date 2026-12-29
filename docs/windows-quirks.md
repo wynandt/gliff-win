@@ -42,8 +42,10 @@ otherwise.
 - Any other GPU or driver. The video path is CPU decode (or GPU decode when
   a machine's choice is on) and a D3D11 present, and the adapter choice (`--adapter`) is untested beyond the default.
 - Third-party clipboard managers.
-- The native caption's light, dark, and contrast colours. The choice is
-  unit-tested; the pixels are not. See [Native caption](#native-caption).
+- The native caption and native popup/system menu colours (light, dark,
+  contrast, and live theme switches). The choice, version gate, and wiring are
+  unit-tested; the pixels are not. See [Native caption](#native-caption) and
+  [Native popup and system menus](#native-popup-and-system-menus).
 
 ## Windows versions
 
@@ -745,8 +747,10 @@ Windows draws a standard Win32 title bar light until the app opts in, even
 when Settings is set to dark. That is the whole of the light caption: nothing
 in the client asked the Desktop Window Manager for a dark one.
 
-`caption_win::apply`, called from `create_window` after `CreateWindowExW` and
-before `ShowWindow`, reads two facts and then calls `DwmSetWindowAttribute`
+`caption_win::prepare_process` reads the theme appearance once before
+`CreateWindowExW` (so the process menu mode is set before any window or menu
+exists), and `caption_win::apply_prepared`, called after `CreateWindowExW` and
+before `ShowWindow`, applies `DwmSetWindowAttribute`
 with `DWMWA_USE_IMMERSIVE_DARK_MODE`:
 
 - A contrast theme is on or off, from `SystemParametersInfoW` with
@@ -781,10 +785,58 @@ A failed contrast query, a failed colour query, or a failed
 was set, so the caption stays at the system default. A failed colour query
 does not send `FALSE`, which would select a light caption.
 
-The tab strip and the failure panel stay on their own dark palette. Only the
-native caption changes.
+The tab strip and the failure panel stay on their own dark palette.
 
 Not tried on a Windows machine yet. Part of #124. #124 stays open.
+
+## Native popup and system menus
+
+`DWMWA_USE_IMMERSIVE_DARK_MODE` only paints the native title bar. Classic Win32
+popup menus created with `CreatePopupMenu` and `TrackPopupMenuEx` (the tab
+menu, recent-host menu, chevron menu, and address-field edit menu) and the
+window system menu (`GetSystemMenu`) still render in the light style unless the
+process opts into dark mode through `uxtheme.dll`.
+
+Microsoft documents no public Win32 API for dark classic popup menus. The two
+options are undocumented `uxtheme.dll` ordinals or owner-drawing every menu.
+`gliff-win` uses the `uxtheme.dll` ordinals (`menu_theme`, `menu_theme_win`)
+because the process setting covers all five menus — including the native window
+system menu, whose non-client frame and icons owner-drawing does not reach —
+keeps the FFI small and isolated, and falls back quietly to light menus when
+unavailable.
+
+`menu_theme_win` guards every undocumented ordinal behind both a version check
+and a dynamic lookup:
+
+- **Version check:** `RtlGetNtVersionNumbers` from the already-loaded
+  `ntdll.dll` (masking the build number with `0x0FFF_FFFF` to strip the top
+  four checked/free bits). Ordinals are only resolved on Windows 10 1903
+  (build 18362) or later; Windows 10 1809 (build 17763) exported a different
+  function (`AllowDarkModeForApp(bool)`) at ordinal 135 and is skipped.
+- **Safe DLL load and lookup:** `uxtheme.dll` is loaded with `LoadLibraryExW`
+  and `LOAD_LIBRARY_SEARCH_SYSTEM32` (never bare `LoadLibraryW`). Ordinals 135
+  (`SetPreferredAppMode`) and 136 (`FlushMenuThemes`) are required; ordinals
+  104 (`RefreshImmersiveColorPolicyState`), 106
+  (`GetIsImmersiveColorUsingHighContrast`), and 133 (`AllowDarkModeForWindow`)
+  are optional and called when present. If the OS build is too old or a
+  required ordinal is missing, `menu_theme_win` logs one line
+  (`menus: dark mode unavailable:`) and leaves menus light without crashing.
+- **Lifecycle and live theme switches:** Before `CreateWindowExW`,
+  `caption_win::prepare_process` applies the initial `PreferredAppMode`
+  (`AllowDark` for a dark app theme with contrast off; `Default` for light or
+  a contrast theme; untouched when the theme read failed). After the top-level
+  window and the strip and address-field child windows are created,
+  `AllowDarkModeForWindow` is applied to each menu owner window followed by
+  `FlushMenuThemes`. On `WM_THEMECHANGED`, `WM_SYSCOLORCHANGE`, and
+  `WM_SETTINGCHANGE` (`ImmersiveColorSet` or `SPI_SETHIGHCONTRAST`),
+  `App::on_message` refreshes immersive colour and high-contrast policy state,
+  re-applies `SetPreferredAppMode` and `AllowDarkModeForWindow` across the
+  top-level, strip, and edit windows, and calls `FlushMenuThemes` so every menu
+  follows live theme changes without restarting. Caption and menu application
+  are independent: a `DwmSetWindowAttribute` failure does not block menu
+  theming, and unavailable `uxtheme.dll` ordinals do not block the caption.
+
+Not tried on a Windows machine yet. Part of #172.
 
 ## Known limitations
 

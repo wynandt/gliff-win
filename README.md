@@ -434,8 +434,9 @@ for 10 seconds or more
   needs its own design for what closing the window means.
 - **Settings window.** Settings live in `config.toml` and flags. A window that
   edits them is designed ([docs/settings.md](docs/settings.md)), not built.
-- **A theme choice.** The native title bar follows Windows' app light or
-  dark appearance. The strip and panel still use one fixed dark palette.
+- **A theme choice.** The native title bar and native popup and system menus
+  follow Windows' app light or dark appearance and defer to contrast themes.
+  The strip and panel still use one fixed dark palette.
   There is no light theme for those yet. See [What's missing](#whats-missing).
 - **ssh key management.** gliff-win uses your own `ssh` and keys. It does not
   create, copy or store keys, and never asks for a password. The guide is
@@ -483,8 +484,9 @@ means no document in this repository plans it.
    them. The Linux client 0.5.2 has no settings window either, but its open
    pull request [omacom/gliff#98](https://github.com/omacom/gliff/pull/98) adds
    one, and the design here follows it. Planned for a later release.
-6. **Light and dark theme.** The native title bar follows Windows' app light
-   or dark appearance. The strip and panel still use a fixed dark palette. The
+6. **Light and dark theme.** The native title bar and native popup and system
+   menus follow Windows' app light or dark appearance (and defer to contrast
+   themes). The strip and panel still use a fixed dark palette. The
    Linux client follows its desktop theme. The plan is to follow the Windows app
    theme for the rest of the window, in a later release.
 7. **Several monitors and mixed scales.** The window asks to be per-monitor

@@ -43,9 +43,10 @@ settings*. All are off by default except *GPU decode*, which is on, and
   in `config.toml`; see
   [docs/settings.md](docs/settings.md).
 - **A light theme.** The tab strip and the failure panel are always dark.
-  The native title bar follows Windows' app light or dark appearance, and
-  does not paint over a contrast theme. See
-  [Native caption](docs/windows-quirks.md#native-caption).
+  The native title bar and native popup and system menus follow Windows' app
+  light or dark appearance, and do not paint over a contrast theme. See
+  [Native caption](docs/windows-quirks.md#native-caption) and
+  [Native popup and system menus](docs/windows-quirks.md#native-popup-and-system-menus).
 - **Progress and Cancel for big pastes.** Progress is written to the log only.
 - **Virtual files on the clipboard** (zip contents from Explorer, mail
   attachments), and streaming a big file without a spool folder. HTML and rich

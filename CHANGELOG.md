@@ -7,6 +7,14 @@ release, see [CONTRIBUTING.md](CONTRIBUTING.md#releasing).
 
 ## [Unreleased]
 
+- Native Win32 popup menus (tab menu, recent-host menu, chevron menu, and
+  address-field edit menu) and the window system menu now follow Windows' app
+  light or dark appearance and update on live theme switches without restarting
+  the client. Contrast themes keep their own colours. The client probes
+  `uxtheme.dll` (loaded from System32) behind a Windows 10 1903 (build 18362+)
+  version check and ordinal availability checks, falling back quietly to light
+  menus and logging one diagnostic line when unavailable.
+  (Addresses [#172](https://github.com/wynandt/gliff-win/issues/172))
 - *Send Win+L* is one switch for every machine. Turning it on or off writes
   `super_l` in `[settings]` (`registry` or `chord`) and applies at once to
   every current tab and every later host. `--super-l` still locks the menu
