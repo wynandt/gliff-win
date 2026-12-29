@@ -210,8 +210,8 @@ pub fn run(args: Args) -> ExitCode {
         );
     }
     let _restore = LockGuard;
-    let hwnd = match create_window() {
-        Ok(hwnd) => hwnd,
+    let (hwnd, appearance) = match create_window() {
+        Ok(made) => made,
         Err(e) => return fail(&format!("window creation failed: {e}")),
     };
     if let Some(dir) = &args.e2e_dir {
@@ -225,6 +225,7 @@ pub fn run(args: Args) -> ExitCode {
         Ok(strip) => strip,
         Err(e) => return fail(&format!("tab strip creation failed: {e}")),
     };
+    crate::menu_theme_win::apply_windows(&strip.menu_owners(), appearance);
     let panel = match crate::panel_win::create(hwnd) {
         Ok(panel) => panel,
         Err(e) => return fail(&format!("failure panel creation failed: {e}")),
@@ -547,7 +548,8 @@ fn main_loop() {
     }
 }
 
-fn create_window() -> windows::core::Result<HWND> {
+fn create_window() -> windows::core::Result<(HWND, crate::caption::CaptionAppearance)> {
+    let appearance = crate::caption_win::prepare_process();
     // SAFETY: plain Win32 setup; every pointer is to a live local or a
     // static string, and the window procedure is ours.
     unsafe {
@@ -597,8 +599,8 @@ fn create_window() -> windows::core::Result<HWND> {
             None,
         )?;
         crate::app_icon::apply(hwnd, (hicon, hicon_sm));
-        crate::caption_win::apply(hwnd);
-        Ok(hwnd)
+        crate::caption_win::apply_prepared(hwnd, appearance);
+        Ok((hwnd, appearance))
     }
 }
 

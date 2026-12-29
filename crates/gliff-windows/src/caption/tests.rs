@@ -214,7 +214,7 @@ fn the_caption_is_set_after_the_window_exists_and_before_it_is_shown() {
         .find("CreateWindowExW(")
         .expect("CreateWindowExW creates the HWND");
     let applied = body
-        .find("caption_win::apply(")
+        .find("caption_win::apply_prepared(")
         .expect("the caption is applied once the HWND exists");
     assert!(
         created < applied,
