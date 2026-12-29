@@ -31,6 +31,7 @@ use windows::Win32::UI::WindowsAndMessaging::SystemParametersInfoW;
 use windows::core::BOOL;
 
 use crate::caption::AppForeground;
+use crate::caption::CaptionAppearance;
 use crate::caption::Contrast;
 use crate::caption::Rgb;
 use crate::caption::SettingName;
@@ -43,13 +44,61 @@ use crate::caption::preference_failure_line;
 use crate::caption::refreshes_caption;
 use crate::caption::setting_name;
 
-/// Reads the theme and sets the caption. A failed read or a failed DWM
-/// call is logged. The caller still shows the window.
-pub fn apply(hwnd: HWND) {
+/// Reads the current appearance and applies the process-wide menu theme before
+/// any window or menu is created.
+pub fn prepare_process() -> CaptionAppearance {
+    let appearance = read_appearance();
+    crate::menu_theme_win::apply_process(appearance);
+    appearance
+}
+
+/// Applies the already-read `appearance` to the top-level window caption and
+/// its per-window menu dark mode.
+///
+/// Caption and menu application are independent: a failed DWM call is logged
+/// without blocking per-window menu dark mode, and the caller still shows the
+/// window.
+pub fn apply_prepared(hwnd: HWND, appearance: CaptionAppearance) {
+    apply_caption(hwnd, appearance);
+    crate::menu_theme_win::apply_windows(&[hwnd], appearance);
+}
+
+/// Re-applies the caption and native menu theming when `msg` is a theme or
+/// contrast change.
+///
+/// Other messages are ignored. This does not consume `msg`.
+pub fn on_message(hwnd: HWND, menu_owners: &[HWND], msg: u32, wparam: WPARAM, lparam: LPARAM) {
+    let area = if msg == WM_SETTINGCHANGE {
+        setting_area(lparam)
+    } else {
+        None
+    };
+    let wparam = u32::try_from(wparam.0).unwrap_or(u32::MAX);
+    if refreshes_caption(msg, wparam, area) {
+        let appearance = read_appearance();
+        apply_caption(hwnd, appearance);
+        crate::menu_theme_win::apply_all(appearance, hwnd, menu_owners);
+    }
+}
+
+fn apply_caption(hwnd: HWND, appearance: CaptionAppearance) {
     if hwnd.is_invalid() {
         crate::logging::line(&preference_failure_line("no window"));
         return;
     }
+    let Some(dark) = immersive_dark_mode(appearance) else {
+        return;
+    };
+    if let Err(detail) = set_immersive_dark(hwnd, dark) {
+        crate::logging::line(&dwm_failure_line(&detail));
+        return;
+    }
+    if let Some(line) = applied_line(appearance) {
+        crate::logging::line(line);
+    }
+}
+
+fn read_appearance() -> CaptionAppearance {
     let contrast = match read_contrast() {
         Ok(true) => Contrast::On,
         Ok(false) => Contrast::Off,
@@ -69,32 +118,7 @@ pub fn apply(hwnd: HWND) {
     } else {
         AppForeground::Unknown
     };
-    let appearance = caption_appearance(contrast, foreground);
-    let Some(dark) = immersive_dark_mode(appearance) else {
-        return;
-    };
-    if let Err(detail) = set_immersive_dark(hwnd, dark) {
-        crate::logging::line(&dwm_failure_line(&detail));
-        return;
-    }
-    if let Some(line) = applied_line(appearance) {
-        crate::logging::line(line);
-    }
-}
-
-/// Re-applies the caption when `msg` is a theme or contrast change.
-///
-/// Other messages are ignored. This does not consume `msg`.
-pub fn on_message(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) {
-    let area = if msg == WM_SETTINGCHANGE {
-        setting_area(lparam)
-    } else {
-        None
-    };
-    let wparam = u32::try_from(wparam.0).unwrap_or(u32::MAX);
-    if refreshes_caption(msg, wparam, area) {
-        apply(hwnd);
-    }
+    caption_appearance(contrast, foreground)
 }
 
 fn read_contrast() -> Result<bool, String> {

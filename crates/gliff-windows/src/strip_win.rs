@@ -776,6 +776,12 @@ impl StripWin {
     pub fn hwnd(&self) -> HWND {
         self.hwnd
     }
+
+    /// Child windows that pass themselves as the owner `HWND` to
+    /// `TrackPopupMenuEx`: the strip itself and the address-bar edit field.
+    pub fn menu_owners(&self) -> [HWND; 2] {
+        [self.hwnd, self.edit]
+    }
 }
 
 fn signed(lparam: LPARAM) -> (i32, i32) {
