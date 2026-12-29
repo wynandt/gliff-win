@@ -33,7 +33,7 @@ pub const ORDINAL_FLUSH_MENU_THEMES: u16 = 136;
 /// `IMMERSIVE_HC_CACHE_MODE::IHCM_REFRESH` for ordinal 106.
 pub const IHCM_REFRESH: i32 = 1;
 
-/// Unmasked NT kernel version numbers returned by `RtlGetNtVersionNumbers`.
+/// Windows NT kernel version numbers read from `RtlGetNtVersionNumbers`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WindowsVersion {
     /// Major OS version (10 on Windows 10 and Windows 11).

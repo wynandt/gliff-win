@@ -63,11 +63,6 @@ pub fn apply_prepared(hwnd: HWND, appearance: CaptionAppearance) {
     crate::menu_theme_win::apply_windows(&[hwnd], appearance);
 }
 
-/// Reads the theme and applies it to the caption and native menu state.
-pub fn apply(hwnd: HWND) {
-    apply_with_menu_owners(hwnd, &[]);
-}
-
 /// Re-applies the caption and native menu theming when `msg` is a theme or
 /// contrast change.
 ///
@@ -80,18 +75,10 @@ pub fn on_message(hwnd: HWND, menu_owners: &[HWND], msg: u32, wparam: WPARAM, lp
     };
     let wparam = u32::try_from(wparam.0).unwrap_or(u32::MAX);
     if refreshes_caption(msg, wparam, area) {
-        apply_with_menu_owners(hwnd, menu_owners);
+        let appearance = read_appearance();
+        apply_caption(hwnd, appearance);
+        crate::menu_theme_win::apply_all(appearance, hwnd, menu_owners);
     }
-}
-
-fn apply_with_menu_owners(hwnd: HWND, menu_owners: &[HWND]) {
-    if hwnd.is_invalid() {
-        crate::logging::line(&preference_failure_line("no window"));
-        return;
-    }
-    let appearance = read_appearance();
-    apply_caption(hwnd, appearance);
-    crate::menu_theme_win::apply_all(appearance, hwnd, menu_owners);
 }
 
 fn apply_caption(hwnd: HWND, appearance: CaptionAppearance) {

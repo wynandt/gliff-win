@@ -243,9 +243,15 @@ fn theme_messages_refresh_both_top_level_and_strip_menu_owners() {
     let on_message = window
         .find("fn on_message(")
         .expect("App::on_message is the UI-thread window procedure arm");
+    let next = window[on_message + 1..]
+        .find("\n    fn ")
+        .map_or(window.len(), |offset| on_message + 1 + offset);
+    let compact: String = window[on_message..next]
+        .chars()
+        .filter(|ch| !ch.is_whitespace())
+        .collect();
     assert!(
-        window[on_message..].contains("caption_win::on_message(\n            self.hwnd,\n            &self.strip.menu_owners(),")
-            || window[on_message..].contains("caption_win::on_message(self.hwnd, &self.strip.menu_owners(),"),
+        compact.contains("caption_win::on_message(self.hwnd,&self.strip.menu_owners(),"),
         "live theme changes must refresh caption and all menu-owner windows on the UI thread"
     );
 }

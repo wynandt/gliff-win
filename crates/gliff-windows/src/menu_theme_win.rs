@@ -66,13 +66,7 @@ pub fn apply_process(appearance: CaptionAppearance) {
     let Some(procs) = procs() else {
         return;
     };
-    refresh_policy(procs);
-    // SAFETY: `set_preferred_app_mode` was resolved from `uxtheme.dll` ordinal
-    // 135 after verifying Windows 10 1903 (build 18362+), and `plan.app_mode`
-    // is a valid `PreferredAppMode` discriminant.
-    unsafe {
-        (procs.set_preferred_app_mode)(plan.app_mode.as_raw());
-    }
+    set_app_mode(procs, plan.app_mode);
     flush_menus(procs);
     if let Some(line) = applied_line(appearance) {
         crate::logging::line(line);
@@ -101,13 +95,7 @@ pub fn apply_all(appearance: CaptionAppearance, top: HWND, menu_owners: &[HWND])
     let Some(procs) = procs() else {
         return;
     };
-    refresh_policy(procs);
-    // SAFETY: `set_preferred_app_mode` was resolved from `uxtheme.dll` ordinal
-    // 135 after verifying Windows 10 1903 (build 18362+), and `plan.app_mode`
-    // is a valid `PreferredAppMode` discriminant.
-    unsafe {
-        (procs.set_preferred_app_mode)(plan.app_mode.as_raw());
-    }
+    set_app_mode(procs, plan.app_mode);
     apply_window_list(procs, &[top], plan.allow_dark_for_window);
     apply_window_list(procs, menu_owners, plan.allow_dark_for_window);
     flush_menus(procs);
@@ -129,7 +117,13 @@ fn procs() -> Option<&'static UxthemeProcs> {
         .as_ref()
 }
 
-fn refresh_policy(procs: &UxthemeProcs) {
+fn set_app_mode(procs: &UxthemeProcs, mode: crate::menu_theme::PreferredAppMode) {
+    // SAFETY: `set_preferred_app_mode` was resolved from `uxtheme.dll` ordinal
+    // 135 after verifying Windows 10 1903 (build 18362+), and `mode` is a
+    // valid `PreferredAppMode` discriminant.
+    unsafe {
+        (procs.set_preferred_app_mode)(mode.as_raw());
+    }
     if let Some(refresh) = procs.refresh_immersive_color_policy_state {
         // SAFETY: `refresh` is `uxtheme.dll` ordinal 104
         // (`void WINAPI RefreshImmersiveColorPolicyState(void)`), taking no
@@ -155,9 +149,10 @@ fn apply_window_list(procs: &UxthemeProcs, hwnds: &[HWND], allow: bool) {
             continue;
         }
         // SAFETY: `allow_for_window` is `uxtheme.dll` ordinal 133
-        // (`bool WINAPI AllowDarkModeForWindow(HWND, bool)`). `hwnd` is a live
-        // non-null window owned by this thread, `flag` is 0 or 1 in both the
-        // low byte and 32-bit slot, and the return value is read as `u8`.
+        // (`bool WINAPI AllowDarkModeForWindow(HWND, bool)`). Invalid/null
+        // handles are skipped above and callers pass handles created on this
+        // UI thread; `flag` is 0 or 1 in both the low byte and 32-bit slot,
+        // and the return value is read as `u8`.
         let _ = unsafe { allow_for_window(hwnd, flag) };
     }
 }
@@ -279,20 +274,84 @@ fn read_windows_version() -> Result<WindowsVersion, String> {
 
 #[cfg(test)]
 mod tests {
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::CreateWindowExW;
+    use windows::Win32::UI::WindowsAndMessaging::DestroyWindow;
+    use windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE;
+    use windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE;
+    use windows::core::w;
+
     use super::CaptionAppearance;
+    use super::RawProc;
+    use super::apply_all;
     use super::apply_process;
+    use super::apply_windows;
     use super::procs;
     use super::read_windows_version;
-    use crate::menu_theme::MIN_PREFERRED_APP_MODE_BUILD;
+    use super::resolve_ordinal;
     use crate::menu_theme::supports_preferred_app_mode;
 
+    type IsDarkModeAllowedForWindowFn = unsafe extern "system" fn(HWND) -> u8;
+
+    const ORDINAL_IS_DARK_MODE_ALLOWED_FOR_WINDOW: u16 = 137;
+
+    struct HiddenWindow(HWND);
+
+    impl HiddenWindow {
+        fn new() -> Self {
+            // SAFETY: built-in `STATIC` class with null parent and zero size
+            // creates a hidden test window owned by this thread.
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    WINDOW_EX_STYLE::default(),
+                    w!("STATIC"),
+                    w!(""),
+                    WINDOW_STYLE::default(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    None,
+                    None,
+                    None,
+                    None,
+                )
+            }
+            .expect("create hidden test window");
+            Self(hwnd)
+        }
+    }
+
+    impl Drop for HiddenWindow {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` was created on this thread by `HiddenWindow::new`.
+            let _ = unsafe { DestroyWindow(self.0) };
+        }
+    }
+
+    fn resolve_is_dark_allowed() -> Option<IsDarkModeAllowedForWindowFn> {
+        // SAFETY: `uxtheme.dll` is already loaded by `procs()` above;
+        // `GetModuleHandleW` returns a borrowed handle without altering the
+        // reference count.
+        let module = unsafe { GetModuleHandleW(w!("uxtheme.dll")) }.ok()?;
+        // SAFETY: `module` is a live `HMODULE` for `uxtheme.dll`.
+        let raw = unsafe { resolve_ordinal(module, ORDINAL_IS_DARK_MODE_ALLOWED_FOR_WINDOW) }?;
+        // SAFETY: ordinal 137 on Windows 10 1903+ is
+        // `bool WINAPI IsDarkModeAllowedForWindow(HWND)`.
+        Some(unsafe { std::mem::transmute::<RawProc, IsDarkModeAllowedForWindowFn>(raw) })
+    }
+
     #[test]
-    fn windows_ci_reads_nt_version_and_resolves_uxtheme_ordinals() {
+    fn windows_ci_exercises_uxtheme_ordinals_across_theme_transitions() {
         let version = read_windows_version().expect("ntdll RtlGetNtVersionNumbers succeeds");
-        assert!(
-            supports_preferred_app_mode(version),
-            "expected Windows 10 1903+ (build >= {MIN_PREFERRED_APP_MODE_BUILD}), got {version:?}"
-        );
+        if !supports_preferred_app_mode(version) {
+            assert!(
+                procs().is_none(),
+                "older Windows build {version:?} must fall back without resolving ordinals"
+            );
+            return;
+        }
         let resolved = procs().expect("uxtheme dark-mode ordinals resolve on Windows 10 1903+");
         assert!(
             resolved.allow_dark_mode_for_window.is_some(),
@@ -308,6 +367,61 @@ mod tests {
                 .is_some(),
             "ordinal 106 (GetIsImmersiveColorUsingHighContrast) resolves"
         );
-        apply_process(CaptionAppearance::LeaveDefault);
+
+        let is_dark_allowed = resolve_is_dark_allowed();
+        let top = HiddenWindow::new();
+        let child = HiddenWindow::new();
+
+        apply_process(CaptionAppearance::Dark);
+        apply_windows(&[top.0, child.0], CaptionAppearance::Dark);
+        if let Some(check) = is_dark_allowed {
+            // SAFETY: `top.0` and `child.0` are live windows owned by this thread.
+            assert_ne!(
+                unsafe { check(top.0) },
+                0,
+                "top window opted into dark mode"
+            );
+            // SAFETY: `child.0` is a live window owned by this thread.
+            assert_ne!(
+                unsafe { check(child.0) },
+                0,
+                "child menu-owner window opted into dark mode"
+            );
+        }
+
+        apply_all(CaptionAppearance::Light, top.0, &[child.0]);
+        if let Some(check) = is_dark_allowed {
+            // SAFETY: `top.0` and `child.0` are live windows owned by this thread.
+            assert_eq!(unsafe { check(top.0) }, 0, "top window reverted to light");
+            // SAFETY: `child.0` is a live window owned by this thread.
+            assert_eq!(
+                unsafe { check(child.0) },
+                0,
+                "child menu-owner window reverted to light"
+            );
+        }
+
+        apply_all(CaptionAppearance::FollowContrast, top.0, &[child.0]);
+        if let Some(check) = is_dark_allowed {
+            // SAFETY: `top.0` is a live window owned by this thread.
+            assert_eq!(
+                unsafe { check(top.0) },
+                0,
+                "contrast theme leaves dark override off"
+            );
+        }
+
+        apply_all(CaptionAppearance::Dark, top.0, &[child.0]);
+        apply_all(CaptionAppearance::LeaveDefault, top.0, &[child.0]);
+        if let Some(check) = is_dark_allowed {
+            // SAFETY: `top.0` is a live window owned by this thread.
+            assert_ne!(
+                unsafe { check(top.0) },
+                0,
+                "LeaveDefault preserves existing dark window state"
+            );
+        }
+
+        apply_all(CaptionAppearance::Light, top.0, &[child.0]);
     }
 }
