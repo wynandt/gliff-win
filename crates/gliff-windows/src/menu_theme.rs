@@ -1,8 +1,8 @@
 //! Native popup and system menu dark-mode policy.
 //!
 //! Dynamic `ntdll.dll` / `uxtheme.dll` calls stay in `menu_theme_win` on
-//! Windows. Version gating, ordinal numbers, mode selection, and log wording
-//! are pure and tested on every host.
+//! Windows. Version gating, ordinal numbers, mode selection, the first-dark
+//! gate, and log wording are pure and tested on every host.
 
 use crate::caption::CaptionAppearance;
 
@@ -15,13 +15,12 @@ pub const MIN_PREFERRED_APP_MODE_BUILD: u32 = 18_362;
 /// `RtlGetNtVersionNumbers` sets in its build-number output.
 pub const NT_BUILD_MASK: u32 = 0x0FFF_FFFF;
 
-/// `uxtheme.dll` ordinal for `RefreshImmersiveColorPolicyState()`.
-pub const ORDINAL_REFRESH_IMMERSIVE_COLOR_POLICY_STATE: u16 = 104;
-
-/// `uxtheme.dll` ordinal for `GetIsImmersiveColorUsingHighContrast(mode)`.
-pub const ORDINAL_GET_IS_IMMERSIVE_COLOR_USING_HIGH_CONTRAST: u16 = 106;
-
 /// `uxtheme.dll` ordinal for `AllowDarkModeForWindow(hwnd, allow)`.
+///
+/// Kept with [`ORDINAL_SET_PREFERRED_APP_MODE`] and
+/// [`ORDINAL_FLUSH_MENU_THEMES`]: the native window system menu belongs to
+/// the top-level window, and the Windows test reads this opt-in back with
+/// [`ORDINAL_IS_DARK_MODE_ALLOWED_FOR_WINDOW`].
 pub const ORDINAL_ALLOW_DARK_MODE_FOR_WINDOW: u16 = 133;
 
 /// `uxtheme.dll` ordinal for `SetPreferredAppMode(mode)` (build 18362+).
@@ -30,8 +29,10 @@ pub const ORDINAL_SET_PREFERRED_APP_MODE: u16 = 135;
 /// `uxtheme.dll` ordinal for `FlushMenuThemes()`.
 pub const ORDINAL_FLUSH_MENU_THEMES: u16 = 136;
 
-/// `IMMERSIVE_HC_CACHE_MODE::IHCM_REFRESH` for ordinal 106.
-pub const IHCM_REFRESH: i32 = 1;
+/// `uxtheme.dll` ordinal for `IsDarkModeAllowedForWindow(hwnd)`.
+///
+/// Used only by the Windows test to observe [`ORDINAL_ALLOW_DARK_MODE_FOR_WINDOW`].
+pub const ORDINAL_IS_DARK_MODE_ALLOWED_FOR_WINDOW: u16 = 137;
 
 /// Windows NT kernel version numbers read from `RtlGetNtVersionNumbers`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,10 +71,6 @@ pub enum PreferredAppMode {
     Default = 0,
     /// Follow the user's Windows app light/dark setting when contrast is off.
     AllowDark = 1,
-    /// Always dark menus regardless of system setting.
-    ForceDark = 2,
-    /// Always light menus regardless of system setting.
-    ForceLight = 3,
 }
 
 impl PreferredAppMode {
@@ -97,10 +94,14 @@ pub struct MenuThemePlan {
 /// settings.
 ///
 /// Dark mode with contrast off opts in with `AllowDark` and enables per-window
-/// dark mode. Light mode and contrast themes explicitly revert to `Default`
-/// and disable per-window dark mode so contrast themes paint unmodified and
-/// live dark-to-light transitions always restore light menus. A failed theme
-/// read (`LeaveDefault`) returns `None` so `uxtheme` is left untouched.
+/// dark mode. Light mode and contrast themes revert to `Default` and disable
+/// per-window dark mode so contrast themes paint unmodified and a live
+/// dark-to-light transition restores light menus. A failed theme read
+/// (`LeaveDefault`) returns `None` so `uxtheme` is left untouched.
+///
+/// Callers still consult [`should_call_uxtheme`] before using this plan:
+/// light and contrast results do not touch `uxtheme` until dark mode has
+/// first been seen.
 pub const fn menu_theme_plan(appearance: CaptionAppearance) -> Option<MenuThemePlan> {
     match appearance {
         CaptionAppearance::Dark => Some(MenuThemePlan {
@@ -112,6 +113,37 @@ pub const fn menu_theme_plan(appearance: CaptionAppearance) -> Option<MenuThemeP
             allow_dark_for_window: false,
         }),
         CaptionAppearance::LeaveDefault => None,
+    }
+}
+
+/// Whether undocumented `uxtheme` ordinals may be called for `appearance`.
+///
+/// Light mode and contrast themes leave `uxtheme` untouched until Windows has
+/// first reported dark mode. After that first [`CaptionAppearance::Dark`]
+/// result, live switches back to light or contrast still call the ordinals so
+/// menus revert. A failed theme read never calls them.
+pub const fn should_call_uxtheme(appearance: CaptionAppearance, dark_seen: bool) -> bool {
+    match appearance {
+        CaptionAppearance::Dark => true,
+        CaptionAppearance::Light | CaptionAppearance::FollowContrast => dark_seen,
+        CaptionAppearance::LeaveDefault => false,
+    }
+}
+
+/// Records that Windows has reported dark mode at least once.
+pub const fn dark_seen_after(appearance: CaptionAppearance, dark_seen: bool) -> bool {
+    dark_seen || matches!(appearance, CaptionAppearance::Dark)
+}
+
+/// The plan to apply, or `None` when `uxtheme` must stay untouched.
+pub const fn menu_theme_action(
+    appearance: CaptionAppearance,
+    dark_seen: bool,
+) -> Option<MenuThemePlan> {
+    if should_call_uxtheme(appearance, dark_seen) {
+        menu_theme_plan(appearance)
+    } else {
+        None
     }
 }
 

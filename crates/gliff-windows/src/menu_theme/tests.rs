@@ -1,19 +1,30 @@
-use super::IHCM_REFRESH;
+use std::fs;
+use std::path::Path;
+
 use super::MIN_PREFERRED_APP_MODE_BUILD;
 use super::MenuThemePlan;
 use super::ORDINAL_ALLOW_DARK_MODE_FOR_WINDOW;
 use super::ORDINAL_FLUSH_MENU_THEMES;
-use super::ORDINAL_GET_IS_IMMERSIVE_COLOR_USING_HIGH_CONTRAST;
-use super::ORDINAL_REFRESH_IMMERSIVE_COLOR_POLICY_STATE;
+use super::ORDINAL_IS_DARK_MODE_ALLOWED_FOR_WINDOW;
 use super::ORDINAL_SET_PREFERRED_APP_MODE;
 use super::PreferredAppMode;
 use super::WindowsVersion;
 use super::applied_line;
 use super::clean_nt_build;
+use super::dark_seen_after;
+use super::menu_theme_action;
 use super::menu_theme_plan;
+use super::should_call_uxtheme;
 use super::supports_preferred_app_mode;
 use super::unavailable_line;
 use crate::caption::CaptionAppearance;
+
+fn crate_src(name: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join(name);
+    fs::read_to_string(&path).unwrap_or_else(|error| {
+        panic!("read {}: {error}", path.display());
+    })
+}
 
 #[test]
 fn nt_build_mask_strips_checked_and_free_flag_bits() {
@@ -103,15 +114,11 @@ fn version_gate_requires_windows_10_1903_or_later() {
 fn preferred_app_mode_discriminants_and_ordinals_match_uxtheme() {
     assert_eq!(PreferredAppMode::Default.as_raw(), 0);
     assert_eq!(PreferredAppMode::AllowDark.as_raw(), 1);
-    assert_eq!(PreferredAppMode::ForceDark.as_raw(), 2);
-    assert_eq!(PreferredAppMode::ForceLight.as_raw(), 3);
 
-    assert_eq!(ORDINAL_REFRESH_IMMERSIVE_COLOR_POLICY_STATE, 104);
-    assert_eq!(ORDINAL_GET_IS_IMMERSIVE_COLOR_USING_HIGH_CONTRAST, 106);
     assert_eq!(ORDINAL_ALLOW_DARK_MODE_FOR_WINDOW, 133);
     assert_eq!(ORDINAL_SET_PREFERRED_APP_MODE, 135);
     assert_eq!(ORDINAL_FLUSH_MENU_THEMES, 136);
-    assert_eq!(IHCM_REFRESH, 1);
+    assert_eq!(ORDINAL_IS_DARK_MODE_ALLOWED_FOR_WINDOW, 137);
 }
 
 #[test]
@@ -141,6 +148,58 @@ fn light_and_contrast_appearances_revert_to_default_menus() {
 #[test]
 fn unreadable_appearance_leaves_menus_untouched() {
     assert_eq!(menu_theme_plan(CaptionAppearance::LeaveDefault), None);
+}
+
+#[test]
+fn uxtheme_stays_untouched_until_the_first_dark_result() {
+    assert!(!should_call_uxtheme(CaptionAppearance::Light, false));
+    assert!(!should_call_uxtheme(
+        CaptionAppearance::FollowContrast,
+        false
+    ));
+    assert!(!should_call_uxtheme(CaptionAppearance::LeaveDefault, false));
+    assert!(should_call_uxtheme(CaptionAppearance::Dark, false));
+    assert_eq!(
+        menu_theme_action(CaptionAppearance::Light, false),
+        None,
+        "light mode before dark must not produce a uxtheme plan"
+    );
+    assert_eq!(
+        menu_theme_action(CaptionAppearance::FollowContrast, false),
+        None
+    );
+    assert_eq!(
+        menu_theme_action(CaptionAppearance::Dark, false),
+        menu_theme_plan(CaptionAppearance::Dark)
+    );
+}
+
+#[test]
+fn after_dark_is_seen_live_switches_still_call_uxtheme() {
+    let mut dark_seen = false;
+    let sequence = [
+        CaptionAppearance::Light,
+        CaptionAppearance::Dark,
+        CaptionAppearance::Light,
+        CaptionAppearance::FollowContrast,
+        CaptionAppearance::Dark,
+        CaptionAppearance::LeaveDefault,
+        CaptionAppearance::Light,
+    ];
+    let expected_call = [false, true, true, true, true, false, true];
+    for (appearance, should_call) in sequence.into_iter().zip(expected_call) {
+        assert_eq!(
+            should_call_uxtheme(appearance, dark_seen),
+            should_call,
+            "{appearance:?} with dark_seen={dark_seen}"
+        );
+        assert_eq!(
+            menu_theme_action(appearance, dark_seen).is_some(),
+            should_call
+        );
+        dark_seen = dark_seen_after(appearance, dark_seen);
+    }
+    assert!(dark_seen);
 }
 
 #[test]
@@ -180,7 +239,7 @@ fn log_lines_name_unavailability_and_applied_states() {
 
 #[test]
 fn uxtheme_is_loaded_strictly_from_system32() {
-    let source = include_str!("../menu_theme_win.rs");
+    let source = crate_src("menu_theme_win.rs");
     assert!(
         source.contains("LoadLibraryExW(w!(\"uxtheme.dll\"), None, LOAD_LIBRARY_SEARCH_SYSTEM32)"),
         "uxtheme.dll must be loaded with LOAD_LIBRARY_SEARCH_SYSTEM32"
@@ -189,11 +248,16 @@ fn uxtheme_is_loaded_strictly_from_system32() {
         !source.contains("LoadLibraryW(") && !source.contains("LoadLibraryA("),
         "must not use unqualified LoadLibraryW/LoadLibraryA"
     );
+    assert!(
+        !source.contains("RefreshImmersiveColorPolicyState")
+            && !source.contains("GetIsImmersiveColorUsingHighContrast"),
+        "policy-cache ordinals 104 and 106 must not be called"
+    );
 }
 
 #[test]
 fn process_menu_theme_runs_before_window_creation_and_child_owners_are_updated() {
-    let app = include_str!("../app.rs");
+    let app = crate_src("app.rs");
     let create = app
         .find("fn create_window()")
         .expect("create_window builds the top-level window");
@@ -239,7 +303,7 @@ fn process_menu_theme_runs_before_window_creation_and_child_owners_are_updated()
 
 #[test]
 fn theme_messages_refresh_both_top_level_and_strip_menu_owners() {
-    let window = include_str!("../window.rs");
+    let window = crate_src("window.rs");
     let on_message = window
         .find("fn on_message(")
         .expect("App::on_message is the UI-thread window procedure arm");

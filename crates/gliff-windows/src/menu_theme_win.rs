@@ -5,11 +5,14 @@
 //! (`GetSystemMenu`). This module isolates the undocumented `uxtheme.dll`
 //! ordinal FFI behind a kernel version gate (`RtlGetNtVersionNumbers`, Windows
 //! 10 1903 build 18362+) and dynamic lookup via `LoadLibraryExW` with
-//! `LOAD_LIBRARY_SEARCH_SYSTEM32`. If the OS is too old or a required ordinal
-//! is absent, one diagnostic line is logged and every call degrades quietly to
-//! a no-op so menus remain in their standard light style.
+//! `LOAD_LIBRARY_SEARCH_SYSTEM32`. No ordinal is called until Windows first
+//! reports dark mode. If the OS is too old or a required ordinal is absent,
+//! one diagnostic line is logged and every call degrades quietly to a no-op
+//! so menus remain in their standard light style.
 
 use std::sync::OnceLock;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 
 use windows::Win32::Foundation::FreeLibrary;
 use windows::Win32::Foundation::HMODULE;
@@ -23,27 +26,29 @@ use windows::core::s;
 use windows::core::w;
 
 use crate::caption::CaptionAppearance;
-use crate::menu_theme::IHCM_REFRESH;
 use crate::menu_theme::MIN_PREFERRED_APP_MODE_BUILD;
 use crate::menu_theme::ORDINAL_ALLOW_DARK_MODE_FOR_WINDOW;
 use crate::menu_theme::ORDINAL_FLUSH_MENU_THEMES;
-use crate::menu_theme::ORDINAL_GET_IS_IMMERSIVE_COLOR_USING_HIGH_CONTRAST;
-use crate::menu_theme::ORDINAL_REFRESH_IMMERSIVE_COLOR_POLICY_STATE;
 use crate::menu_theme::ORDINAL_SET_PREFERRED_APP_MODE;
 use crate::menu_theme::WindowsVersion;
 use crate::menu_theme::applied_line;
 use crate::menu_theme::clean_nt_build;
-use crate::menu_theme::menu_theme_plan;
+use crate::menu_theme::dark_seen_after;
+use crate::menu_theme::menu_theme_action;
 use crate::menu_theme::supports_preferred_app_mode;
 use crate::menu_theme::unavailable_line;
 
 type RawProc = unsafe extern "system" fn() -> isize;
 type RtlGetNtVersionNumbersFn = unsafe extern "system" fn(*mut u32, *mut u32, *mut u32);
-type RefreshImmersiveColorPolicyStateFn = unsafe extern "system" fn();
-type GetIsImmersiveColorUsingHighContrastFn = unsafe extern "system" fn(i32) -> u8;
 type AllowDarkModeForWindowFn = unsafe extern "system" fn(HWND, i32) -> u8;
 type SetPreferredAppModeFn = unsafe extern "system" fn(i32) -> i32;
 type FlushMenuThemesFn = unsafe extern "system" fn();
+
+/// Whether Windows has reported dark mode at least once in this process.
+static DARK_SEEN: AtomicBool = AtomicBool::new(false);
+
+/// Resolved exports, filled on the first dark-mode apply.
+static PROCS: OnceLock<Option<UxthemeProcs>> = OnceLock::new();
 
 /// Resolved `uxtheme.dll` exports kept for the lifetime of the process.
 ///
@@ -54,13 +59,11 @@ struct UxthemeProcs {
     set_preferred_app_mode: SetPreferredAppModeFn,
     flush_menu_themes: FlushMenuThemesFn,
     allow_dark_mode_for_window: Option<AllowDarkModeForWindowFn>,
-    refresh_immersive_color_policy_state: Option<RefreshImmersiveColorPolicyStateFn>,
-    get_is_immersive_color_using_high_contrast: Option<GetIsImmersiveColorUsingHighContrastFn>,
 }
 
 /// Applies the process-wide menu theme before any window or menu is created.
 pub fn apply_process(appearance: CaptionAppearance) {
-    let Some(plan) = menu_theme_plan(appearance) else {
+    let Some(plan) = planned_action(appearance) else {
         return;
     };
     let Some(procs) = procs() else {
@@ -76,7 +79,7 @@ pub fn apply_process(appearance: CaptionAppearance) {
 /// Applies per-window dark-mode opt-in to `hwnds` and flushes cached menu
 /// themes without logging another process-level line.
 pub fn apply_windows(hwnds: &[HWND], appearance: CaptionAppearance) {
-    let Some(plan) = menu_theme_plan(appearance) else {
+    let Some(plan) = planned_action(appearance) else {
         return;
     };
     let Some(procs) = procs() else {
@@ -89,7 +92,7 @@ pub fn apply_windows(hwnds: &[HWND], appearance: CaptionAppearance) {
 /// Refreshes process and per-window menu theming after a live theme or
 /// contrast change on the UI thread.
 pub fn apply_all(appearance: CaptionAppearance, top: HWND, menu_owners: &[HWND]) {
-    let Some(plan) = menu_theme_plan(appearance) else {
+    let Some(plan) = planned_action(appearance) else {
         return;
     };
     let Some(procs) = procs() else {
@@ -104,8 +107,16 @@ pub fn apply_all(appearance: CaptionAppearance, top: HWND, menu_owners: &[HWND])
     }
 }
 
+fn planned_action(appearance: CaptionAppearance) -> Option<crate::menu_theme::MenuThemePlan> {
+    let dark_seen = DARK_SEEN.load(Ordering::Relaxed);
+    let plan = menu_theme_action(appearance, dark_seen)?;
+    if dark_seen_after(appearance, dark_seen) {
+        DARK_SEEN.store(true, Ordering::Relaxed);
+    }
+    Some(plan)
+}
+
 fn procs() -> Option<&'static UxthemeProcs> {
-    static PROCS: OnceLock<Option<UxthemeProcs>> = OnceLock::new();
     PROCS
         .get_or_init(|| match load_procs() {
             Ok(procs) => Some(procs),
@@ -117,25 +128,18 @@ fn procs() -> Option<&'static UxthemeProcs> {
         .as_ref()
 }
 
+/// Whether `uxtheme` ordinals have already been resolved in this process.
+#[cfg(test)]
+fn procs_already_loaded() -> Option<&'static UxthemeProcs> {
+    PROCS.get().and_then(Option::as_ref)
+}
+
 fn set_app_mode(procs: &UxthemeProcs, mode: crate::menu_theme::PreferredAppMode) {
     // SAFETY: `set_preferred_app_mode` was resolved from `uxtheme.dll` ordinal
     // 135 after verifying Windows 10 1903 (build 18362+), and `mode` is a
     // valid `PreferredAppMode` discriminant.
     unsafe {
         (procs.set_preferred_app_mode)(mode.as_raw());
-    }
-    if let Some(refresh) = procs.refresh_immersive_color_policy_state {
-        // SAFETY: `refresh` is `uxtheme.dll` ordinal 104
-        // (`void WINAPI RefreshImmersiveColorPolicyState(void)`), taking no
-        // arguments and remaining mapped for the life of the process.
-        unsafe { refresh() };
-    }
-    if let Some(refresh_hc) = procs.get_is_immersive_color_using_high_contrast {
-        // SAFETY: `refresh_hc` is `uxtheme.dll` ordinal 106
-        // (`bool WINAPI GetIsImmersiveColorUsingHighContrast(IMMERSIVE_HC_CACHE_MODE)`).
-        // `IHCM_REFRESH` (1) is a valid enum value, and the return byte is
-        // read as `u8` to avoid Rust `bool` validity assumptions.
-        let _ = unsafe { refresh_hc(IHCM_REFRESH) };
     }
 }
 
@@ -195,12 +199,6 @@ fn load_procs() -> Result<UxthemeProcs, String> {
 
     // SAFETY: `module` is a live `HMODULE` from `LoadLibraryExW` above.
     let raw_allow_win = unsafe { resolve_ordinal(module, ORDINAL_ALLOW_DARK_MODE_FOR_WINDOW) };
-    // SAFETY: `module` is a live `HMODULE` from `LoadLibraryExW` above.
-    let raw_refresh =
-        unsafe { resolve_ordinal(module, ORDINAL_REFRESH_IMMERSIVE_COLOR_POLICY_STATE) };
-    // SAFETY: `module` is a live `HMODULE` from `LoadLibraryExW` above.
-    let raw_refresh_hc =
-        unsafe { resolve_ordinal(module, ORDINAL_GET_IS_IMMERSIVE_COLOR_USING_HIGH_CONTRAST) };
 
     // SAFETY: Each pointer comes from `GetProcAddress` on `uxtheme.dll` after
     // confirming Windows build 18362+, where these ordinals match the C ABI
@@ -216,23 +214,11 @@ fn load_procs() -> Result<UxthemeProcs, String> {
         // `bool WINAPI AllowDarkModeForWindow(HWND, bool)`.
         unsafe { std::mem::transmute::<RawProc, AllowDarkModeForWindowFn>(raw) }
     });
-    let refresh_immersive_color_policy_state = raw_refresh.map(|raw| {
-        // SAFETY: see `set_preferred_app_mode` above; ordinal 104 is
-        // `void WINAPI RefreshImmersiveColorPolicyState(void)`.
-        unsafe { std::mem::transmute::<RawProc, RefreshImmersiveColorPolicyStateFn>(raw) }
-    });
-    let get_is_immersive_color_using_high_contrast = raw_refresh_hc.map(|raw| {
-        // SAFETY: see `set_preferred_app_mode` above; ordinal 106 is
-        // `bool WINAPI GetIsImmersiveColorUsingHighContrast(IMMERSIVE_HC_CACHE_MODE)`.
-        unsafe { std::mem::transmute::<RawProc, GetIsImmersiveColorUsingHighContrastFn>(raw) }
-    });
 
     Ok(UxthemeProcs {
         set_preferred_app_mode,
         flush_menu_themes,
         allow_dark_mode_for_window,
-        refresh_immersive_color_policy_state,
-        get_is_immersive_color_using_high_contrast,
     })
 }
 
@@ -288,13 +274,13 @@ mod tests {
     use super::apply_process;
     use super::apply_windows;
     use super::procs;
+    use super::procs_already_loaded;
     use super::read_windows_version;
     use super::resolve_ordinal;
+    use crate::menu_theme::ORDINAL_IS_DARK_MODE_ALLOWED_FOR_WINDOW;
     use crate::menu_theme::supports_preferred_app_mode;
 
     type IsDarkModeAllowedForWindowFn = unsafe extern "system" fn(HWND) -> u8;
-
-    const ORDINAL_IS_DARK_MODE_ALLOWED_FOR_WINDOW: u16 = 137;
 
     struct HiddenWindow(HWND);
 
@@ -330,16 +316,18 @@ mod tests {
         }
     }
 
-    fn resolve_is_dark_allowed() -> Option<IsDarkModeAllowedForWindowFn> {
+    fn resolve_is_dark_allowed() -> IsDarkModeAllowedForWindowFn {
         // SAFETY: `uxtheme.dll` is already loaded by `procs()` above;
         // `GetModuleHandleW` returns a borrowed handle without altering the
         // reference count.
-        let module = unsafe { GetModuleHandleW(w!("uxtheme.dll")) }.ok()?;
+        let module = unsafe { GetModuleHandleW(w!("uxtheme.dll")) }
+            .expect("uxtheme.dll is loaded after resolving dark-mode ordinals");
         // SAFETY: `module` is a live `HMODULE` for `uxtheme.dll`.
-        let raw = unsafe { resolve_ordinal(module, ORDINAL_IS_DARK_MODE_ALLOWED_FOR_WINDOW) }?;
+        let raw = unsafe { resolve_ordinal(module, ORDINAL_IS_DARK_MODE_ALLOWED_FOR_WINDOW) }
+            .expect("uxtheme ordinal 137 (IsDarkModeAllowedForWindow) is required for this test");
         // SAFETY: ordinal 137 on Windows 10 1903+ is
         // `bool WINAPI IsDarkModeAllowedForWindow(HWND)`.
-        Some(unsafe { std::mem::transmute::<RawProc, IsDarkModeAllowedForWindowFn>(raw) })
+        unsafe { std::mem::transmute::<RawProc, IsDarkModeAllowedForWindowFn>(raw) }
     }
 
     fn dark_allowed(check: IsDarkModeAllowedForWindowFn, window: &HiddenWindow) -> bool {
@@ -352,68 +340,70 @@ mod tests {
     fn windows_ci_exercises_uxtheme_ordinals_across_theme_transitions() {
         let version = read_windows_version().expect("ntdll RtlGetNtVersionNumbers succeeds");
         if !supports_preferred_app_mode(version) {
+            apply_process(CaptionAppearance::Dark);
             assert!(
                 procs().is_none(),
                 "older Windows build {version:?} must fall back without resolving ordinals"
             );
             return;
         }
+
+        let top = HiddenWindow::new();
+        let child = HiddenWindow::new();
+
+        apply_process(CaptionAppearance::Light);
+        apply_windows(&[top.0, child.0], CaptionAppearance::Light);
+        apply_all(CaptionAppearance::FollowContrast, top.0, &[child.0]);
+        assert!(
+            procs_already_loaded().is_none(),
+            "light or contrast before the first dark result must not resolve uxtheme ordinals"
+        );
+
+        apply_process(CaptionAppearance::Dark);
+        apply_windows(&[top.0, child.0], CaptionAppearance::Dark);
         let resolved = procs().expect("uxtheme dark-mode ordinals resolve on Windows 10 1903+");
         assert!(
             resolved.allow_dark_mode_for_window.is_some(),
             "ordinal 133 (AllowDarkModeForWindow) resolves"
         );
-        assert!(
-            resolved.refresh_immersive_color_policy_state.is_some(),
-            "ordinal 104 (RefreshImmersiveColorPolicyState) resolves"
-        );
-        assert!(
-            resolved
-                .get_is_immersive_color_using_high_contrast
-                .is_some(),
-            "ordinal 106 (GetIsImmersiveColorUsingHighContrast) resolves"
-        );
 
         let is_dark_allowed = resolve_is_dark_allowed();
-        let top = HiddenWindow::new();
-        let child = HiddenWindow::new();
-
-        apply_process(CaptionAppearance::Dark);
-        apply_windows(&[top.0, child.0], CaptionAppearance::Dark);
-        if let Some(check) = is_dark_allowed {
-            assert!(dark_allowed(check, &top), "top window opted into dark mode");
-            assert!(
-                dark_allowed(check, &child),
-                "child menu-owner window opted into dark mode"
-            );
-        }
+        assert!(
+            dark_allowed(is_dark_allowed, &top),
+            "top window opted into dark mode"
+        );
+        assert!(
+            dark_allowed(is_dark_allowed, &child),
+            "child menu-owner window opted into dark mode"
+        );
 
         apply_all(CaptionAppearance::Light, top.0, &[child.0]);
-        if let Some(check) = is_dark_allowed {
-            assert!(!dark_allowed(check, &top), "top window reverted to light");
-            assert!(
-                !dark_allowed(check, &child),
-                "child menu-owner window reverted to light"
-            );
-        }
+        assert!(
+            !dark_allowed(is_dark_allowed, &top),
+            "top window reverted to light"
+        );
+        assert!(
+            !dark_allowed(is_dark_allowed, &child),
+            "child menu-owner window reverted to light"
+        );
 
         apply_all(CaptionAppearance::FollowContrast, top.0, &[child.0]);
-        if let Some(check) = is_dark_allowed {
-            assert!(
-                !dark_allowed(check, &top),
-                "contrast theme leaves dark override off"
-            );
-        }
+        assert!(
+            !dark_allowed(is_dark_allowed, &top),
+            "contrast theme leaves dark override off"
+        );
 
         apply_all(CaptionAppearance::Dark, top.0, &[child.0]);
         apply_all(CaptionAppearance::LeaveDefault, top.0, &[child.0]);
-        if let Some(check) = is_dark_allowed {
-            assert!(
-                dark_allowed(check, &top),
-                "LeaveDefault preserves existing dark window state"
-            );
-        }
+        assert!(
+            dark_allowed(is_dark_allowed, &top),
+            "LeaveDefault preserves existing dark window state"
+        );
 
         apply_all(CaptionAppearance::Light, top.0, &[child.0]);
+        assert!(
+            !dark_allowed(is_dark_allowed, &top),
+            "light mode after dark still reverts the window opt-in"
+        );
     }
 }

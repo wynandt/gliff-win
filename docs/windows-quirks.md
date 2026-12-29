@@ -42,9 +42,11 @@ otherwise.
 - Any other GPU or driver. The video path is CPU decode (or GPU decode when
   a machine's choice is on) and a D3D11 present, and the adapter choice (`--adapter`) is untested beyond the default.
 - Third-party clipboard managers.
-- The native caption and native popup/system menu colours (light, dark,
-  contrast, and live theme switches). The choice, version gate, and wiring are
-  unit-tested; the pixels are not. See [Native caption](#native-caption) and
+- The native caption colours (light, dark, contrast, and live theme switches).
+  The choice and wiring are unit-tested; the caption pixels are not. See
+  [Native caption](#native-caption).
+- Contrast-theme colours on native popup and system menus. Dark-mode menus
+  and a live light/dark switch were checked on one Windows 11 machine; see
   [Native popup and system menus](#native-popup-and-system-menus).
 
 ## Windows versions
@@ -793,17 +795,24 @@ Not tried on a Windows machine yet. Part of #124. #124 stays open.
 
 `DWMWA_USE_IMMERSIVE_DARK_MODE` only paints the native title bar. Classic Win32
 popup menus created with `CreatePopupMenu` and `TrackPopupMenuEx` (the tab
-menu, recent-host menu, chevron menu, and address-field edit menu) and the
-window system menu (`GetSystemMenu`) still render in the light style unless the
-process opts into dark mode through `uxtheme.dll`.
+menu and its Connection settings submenu, the recent-host menu, the chevron
+menu, and the address-field edit menu) and the window system menu
+(`GetSystemMenu`) still render in the light style unless the process opts into
+dark mode through `uxtheme.dll`.
 
 Microsoft documents no public Win32 API for dark classic popup menus. The two
 options are undocumented `uxtheme.dll` ordinals or owner-drawing every menu.
 `gliff-win` uses the `uxtheme.dll` ordinals (`menu_theme`, `menu_theme_win`)
-because the process setting covers all five menus — including the native window
-system menu, whose non-client frame and icons owner-drawing does not reach —
+because the process setting covers those menus, including the native window
+system menu, whose non-client frame and icons owner-drawing does not reach,
 keeps the FFI small and isolated, and falls back quietly to light menus when
 unavailable.
+
+`menu_theme_win` does not call any undocumented ordinal until Windows first
+reports dark mode. A light-mode or contrast-theme launch leaves `uxtheme`
+untouched, so those menus stay at the system default. After the first dark
+result, later switches back to light or to a contrast theme do call the
+ordinals so menus can revert.
 
 `menu_theme_win` guards every undocumented ordinal behind both a version check
 and a dynamic lookup:
@@ -815,28 +824,35 @@ and a dynamic lookup:
   function (`AllowDarkModeForApp(bool)`) at ordinal 135 and is skipped.
 - **Safe DLL load and lookup:** `uxtheme.dll` is loaded with `LoadLibraryExW`
   and `LOAD_LIBRARY_SEARCH_SYSTEM32` (never bare `LoadLibraryW`). Ordinals 135
-  (`SetPreferredAppMode`) and 136 (`FlushMenuThemes`) are required; ordinals
-  104 (`RefreshImmersiveColorPolicyState`), 106
-  (`GetIsImmersiveColorUsingHighContrast`), and 133 (`AllowDarkModeForWindow`)
-  are optional and called when present. If the OS build is too old or a
-  required ordinal is missing, `menu_theme_win` logs one line
-  (`menus: dark mode unavailable:`) and leaves menus light without crashing.
+  (`SetPreferredAppMode`) and 136 (`FlushMenuThemes`) are required. Ordinal
+  133 (`AllowDarkModeForWindow`) is kept because the native window system menu
+  belongs to the top-level window, and is called when present. Ordinals 104
+  (`RefreshImmersiveColorPolicyState`) and 106
+  (`GetIsImmersiveColorUsingHighContrast`) are not called: this client already
+  reads the app colour from `UISettings` and contrast from
+  `SPI_GETHIGHCONTRAST`. If the OS build is too old or a required ordinal is
+  missing, `menu_theme_win` logs one line (`menus: dark mode unavailable:`)
+  and leaves menus light without crashing.
 - **Lifecycle and live theme switches:** Before `CreateWindowExW`,
-  `caption_win::prepare_process` applies the initial `PreferredAppMode`
-  (`AllowDark` for a dark app theme with contrast off; `Default` for light or
-  a contrast theme; untouched when the theme read failed). After the top-level
-  window and the strip and address-field child windows are created,
-  `AllowDarkModeForWindow` is applied to each menu owner window followed by
-  `FlushMenuThemes`. On `WM_THEMECHANGED`, `WM_SYSCOLORCHANGE`, and
-  `WM_SETTINGCHANGE` (`ImmersiveColorSet` or `SPI_SETHIGHCONTRAST`),
-  `App::on_message` refreshes immersive colour and high-contrast policy state,
-  re-applies `SetPreferredAppMode` and `AllowDarkModeForWindow` across the
-  top-level, strip, and edit windows, and calls `FlushMenuThemes` so every menu
-  follows live theme changes without restarting. Caption and menu application
-  are independent: a `DwmSetWindowAttribute` failure does not block menu
-  theming, and unavailable `uxtheme.dll` ordinals do not block the caption.
+  `caption_win::prepare_process` applies `PreferredAppMode` only when the
+  first appearance is dark (`AllowDark`). Light, contrast, and a failed theme
+  read leave `uxtheme` untouched at launch. After the first dark result, the
+  top-level window and the strip and address-field child windows receive
+  `AllowDarkModeForWindow`, then `FlushMenuThemes`. On `WM_THEMECHANGED`,
+  `WM_SYSCOLORCHANGE`, and `WM_SETTINGCHANGE` (`ImmersiveColorSet` or
+  `SPI_SETHIGHCONTRAST`), `App::on_message` re-applies `SetPreferredAppMode`
+  and `AllowDarkModeForWindow` across the top-level, strip, and edit windows
+  and calls `FlushMenuThemes`, so menus opened after a live switch follow the
+  new appearance without restarting. Caption and menu application are
+  independent: a `DwmSetWindowAttribute` failure does not block menu theming,
+  and unavailable `uxtheme.dll` ordinals do not block the caption.
 
-Not tried on a Windows machine yet. Part of #172.
+On one Windows 11 machine, with Windows app mode set to dark, the tab menu,
+the Connection settings submenu, the recent-host menu, the chevron menu, the
+address-field menu, and the title-bar system menu rendered dark. After a live
+light/dark switch, menus opened again followed the new appearance. Contrast
+themes, Windows 10, and a light-mode launch were not part of that check.
+Part of #172.
 
 ## Known limitations
 
