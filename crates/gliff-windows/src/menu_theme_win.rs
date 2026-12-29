@@ -342,6 +342,12 @@ mod tests {
         Some(unsafe { std::mem::transmute::<RawProc, IsDarkModeAllowedForWindowFn>(raw) })
     }
 
+    fn dark_allowed(check: IsDarkModeAllowedForWindowFn, window: &HiddenWindow) -> bool {
+        // SAFETY: `window.0` is a live window owned by this thread and `check`
+        // is `uxtheme.dll` ordinal 137 (`IsDarkModeAllowedForWindow`).
+        unsafe { check(window.0) != 0 }
+    }
+
     #[test]
     fn windows_ci_exercises_uxtheme_ordinals_across_theme_transitions() {
         let version = read_windows_version().expect("ntdll RtlGetNtVersionNumbers succeeds");
@@ -375,38 +381,26 @@ mod tests {
         apply_process(CaptionAppearance::Dark);
         apply_windows(&[top.0, child.0], CaptionAppearance::Dark);
         if let Some(check) = is_dark_allowed {
-            // SAFETY: `top.0` and `child.0` are live windows owned by this thread.
-            assert_ne!(
-                unsafe { check(top.0) },
-                0,
-                "top window opted into dark mode"
-            );
-            // SAFETY: `child.0` is a live window owned by this thread.
-            assert_ne!(
-                unsafe { check(child.0) },
-                0,
+            assert!(dark_allowed(check, &top), "top window opted into dark mode");
+            assert!(
+                dark_allowed(check, &child),
                 "child menu-owner window opted into dark mode"
             );
         }
 
         apply_all(CaptionAppearance::Light, top.0, &[child.0]);
         if let Some(check) = is_dark_allowed {
-            // SAFETY: `top.0` and `child.0` are live windows owned by this thread.
-            assert_eq!(unsafe { check(top.0) }, 0, "top window reverted to light");
-            // SAFETY: `child.0` is a live window owned by this thread.
-            assert_eq!(
-                unsafe { check(child.0) },
-                0,
+            assert!(!dark_allowed(check, &top), "top window reverted to light");
+            assert!(
+                !dark_allowed(check, &child),
                 "child menu-owner window reverted to light"
             );
         }
 
         apply_all(CaptionAppearance::FollowContrast, top.0, &[child.0]);
         if let Some(check) = is_dark_allowed {
-            // SAFETY: `top.0` is a live window owned by this thread.
-            assert_eq!(
-                unsafe { check(top.0) },
-                0,
+            assert!(
+                !dark_allowed(check, &top),
                 "contrast theme leaves dark override off"
             );
         }
@@ -414,10 +408,8 @@ mod tests {
         apply_all(CaptionAppearance::Dark, top.0, &[child.0]);
         apply_all(CaptionAppearance::LeaveDefault, top.0, &[child.0]);
         if let Some(check) = is_dark_allowed {
-            // SAFETY: `top.0` is a live window owned by this thread.
-            assert_ne!(
-                unsafe { check(top.0) },
-                0,
+            assert!(
+                dark_allowed(check, &top),
                 "LeaveDefault preserves existing dark window state"
             );
         }
