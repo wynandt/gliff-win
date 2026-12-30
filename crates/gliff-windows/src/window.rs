@@ -2,7 +2,8 @@
 //!
 //! The state lives in a thread-local `RefCell`. Win32 re-enters the
 //! window procedure from inside calls the arms make (`SetWindowPos` sends
-//! `WM_SIZE`, `DestroyWindow` sends `WM_DESTROY`); such a nested message
+//! `WM_SIZE`, `DestroyWindow` sends `WM_DESTROY`, `ShowWindow` and
+//! `SetForegroundWindow` send `WM_SETFOCUS`); such a nested message
 //! finds the state borrowed, is queued in `DEFERRED` and handled right
 //! after the arm returns (a `WM_ENDSESSION` also restores the lock setting
 //! on the spot). Every unhandled message reaches
@@ -227,6 +228,8 @@ enum Deferred {
     EndSession,
     /// `WM_POWERBROADCAST`: the computer goes to sleep (`true`) or woke.
     Power(bool),
+    /// `WM_SETFOCUS` (`true`) or `WM_KILLFOCUS` (`false`).
+    Focus(bool),
 }
 
 /// What the starter records for each session it starts, for its view.
@@ -801,6 +804,7 @@ impl App {
                         }
                     }
                     self.bring_to_front();
+                    self.take_focus_after_hand_over();
                 }
                 Some(LRESULT(1))
             }
@@ -814,6 +818,17 @@ impl App {
                 let _ = ShowWindow(self.hwnd, SW_RESTORE);
             }
             let _ = SetForegroundWindow(self.hwnd);
+        }
+    }
+
+    /// After a hand-over, ask Windows whether this window is in front and
+    /// has the keyboard. Restore and `SetForegroundWindow` send
+    /// `WM_SETFOCUS` while this arm still holds the state; the re-check
+    /// takes the grab when that message was missed, and does nothing when
+    /// Windows left another window in front.
+    fn take_focus_after_hand_over(&mut self) {
+        if self.input.grab().holds_keyboard_after_hand_over() {
+            self.apply_keyboard_focus(true);
         }
     }
 
@@ -1914,7 +1929,11 @@ impl App {
             self.strip
                 .pointer(Pointer::At(i32::from((lparam.0 >> 16) as u16 as i16)));
         }
-        if matches!(msg, WM_WTSSESSION_CHANGE | WM_SETFOCUS | WM_KILLFOCUS) {
+        if matches!(msg, WM_SETFOCUS | WM_KILLFOCUS) {
+            self.apply_keyboard_focus(msg == WM_SETFOCUS);
+            return Some(LRESULT(0));
+        }
+        if msg == WM_WTSSESSION_CHANGE {
             self.note_grab_for_prompt();
         }
         if let Some(result) = self.input.on_message(&view, msg, wparam, lparam) {
@@ -1924,15 +1943,6 @@ impl App {
                     0x8 => self.note_session_lock(false),
                     _ => {}
                 },
-                WM_SETFOCUS => {
-                    self.prompt.focus(true);
-                    self.note_grab_for_prompt();
-                    self.sync_rescue();
-                }
-                WM_KILLFOCUS => {
-                    self.prompt.focus(false);
-                    self.note_grab_for_prompt();
-                }
                 _ => self.note_grab_for_prompt(),
             }
             return Some(result);
@@ -2067,6 +2077,22 @@ impl App {
             Deferred::Destroy => self.on_destroy(),
             Deferred::EndSession => self.input.shutdown(),
             Deferred::Power(suspended) => self.input.grab_mut().suspend(suspended),
+            Deferred::Focus(gained) => self.apply_keyboard_focus(gained),
+        }
+    }
+
+    /// The main window gained or lost the keyboard: grab, prompt, and the
+    /// lock-rescue bar follow.
+    fn apply_keyboard_focus(&mut self, gained: bool) {
+        self.note_grab_for_prompt();
+        self.input.keyboard_focus(gained);
+        if gained {
+            self.prompt.focus(true);
+            self.note_grab_for_prompt();
+            self.sync_rescue();
+        } else {
+            self.prompt.focus(false);
+            self.note_grab_for_prompt();
         }
     }
 }
@@ -2185,6 +2211,8 @@ pub extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPA
         Handled::Busy => {
             let deferred = match msg {
                 WM_SIZE => Some(Deferred::Size),
+                WM_SETFOCUS => Some(Deferred::Focus(true)),
+                WM_KILLFOCUS => Some(Deferred::Focus(false)),
                 WM_DESTROY => Some(Deferred::Destroy),
                 // Platform: Windows may end the process as soon as WM_ENDSESSION returns.
                 WM_ENDSESSION if wparam.0 != 0 => {

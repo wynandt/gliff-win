@@ -24,6 +24,7 @@ use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Input::Ime::HIMC;
 use windows::Win32::UI::Input::Ime::ImmAssociateContext;
 use windows::Win32::UI::Input::KeyboardAndMouse::GetCapture;
+use windows::Win32::UI::Input::KeyboardAndMouse::GetFocus;
 use windows::Win32::UI::Input::KeyboardAndMouse::TME_LEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::TRACKMOUSEEVENT;
 use windows::Win32::UI::Input::KeyboardAndMouse::TrackMouseEvent;
@@ -39,6 +40,7 @@ use windows::Win32::UI::WindowsAndMessaging::WindowFromPoint;
 use crate::altgr::Origin;
 use crate::altgr::RawKey;
 use crate::chord_watch::SwitchChords;
+use crate::foreground_watch::Foreground;
 use crate::foreground_watch::ForegroundWatch;
 use crate::foreground_watch::Relation;
 use crate::foreground_watch::classify;
@@ -288,6 +290,16 @@ impl Grab {
     pub fn focus(&mut self, focus: Focus) {
         self.foreground_watch.focus_message();
         self.dispatch(Event::Focus(focus));
+    }
+
+    /// After a hand-over: Windows says this window is in front and the main
+    /// window has the keyboard. Restore and `SetForegroundWindow` send
+    /// `WM_SETFOCUS` while the hand-over still holds the window state.
+    pub fn holds_keyboard_after_hand_over(&self) -> bool {
+        let in_front = classify(read_relation(self.hwnd)) == Foreground::Ours;
+        // SAFETY: no arguments; the returned handle is compared only.
+        let has_keyboard = unsafe { GetFocus() } == self.hwnd;
+        crate::grab_state::after_hand_over(in_front, has_keyboard).is_some()
     }
 
     /// The address bar's edit field has the keyboard (or lost it): while it
