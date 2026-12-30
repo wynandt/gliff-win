@@ -201,6 +201,22 @@ otherwise.
   back. `--grab-follows hover` is not checked: there the keyboard follows the
   pointer, not the foreground. The check was not run against a real game: that
   needs a live test.
+- **A second launch can restore the window without the grab seeing focus.**
+  The running client handles the hand-over (`WM_COPYDATA`) while it holds the
+  window state. Restore (`ShowWindow`) and `SetForegroundWindow` send
+  `WM_SETFOCUS` on that same call, and a focus message that finds the state
+  borrowed used to be dropped. The window could then be in front with the
+  hook still in `SuperLOnly` and `focused=false`, until a click away and
+  back. The window procedure now keeps `WM_SETFOCUS` and `WM_KILLFOCUS` that
+  arrive while the state is borrowed, and after the hand-over the window
+  asks `GetForegroundWindow` and `GetFocus` and takes the grab when this
+  window is in front and has the keyboard. The once-a-second foreground
+  check does not cover this: it only runs while the keyboard is already
+  grabbed. The second launch already calls `AllowSetForegroundWindow` for
+  the running process, which is the documented hand-off. Windows can still
+  refuse `SetForegroundWindow` when the window is visible behind another
+  window; restoring a minimized window is a separate path and does bring it
+  forward. That refusal is left as Windows foreground policy.
 - **Caps Lock and Num Lock follow Windows when the server lists `lock-state`.**
   gliff-server 0.5.0 and later advertise that feature
   ([omacom/gliff#143](https://github.com/omacom/gliff/pull/143)). The client

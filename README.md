@@ -173,10 +173,13 @@ others connect in the background. With no target, the client reopens the
 machines the last run left open.
 
 Starting the client again with a target adds it to the window that is already
-open. With no target, that window is brought forward. If the single-instance
-lock cannot be created or checked, the client shows a message box that names
-the error, writes that error on the exit line, and stops before it opens a
-window.
+open. With no target, that window is brought forward. After that hand-over the
+window re-checks whether it is in front and has the keyboard, and takes the
+grab when it does. Windows may refuse to bring forward a window that is
+already visible behind another; a minimized window is restored. If the
+single-instance lock cannot be created or checked, the client shows a message
+box that names the error, writes that error on the exit line, and stops before
+it opens a window.
 
 ### The tab strip
 
