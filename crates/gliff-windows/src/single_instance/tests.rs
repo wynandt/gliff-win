@@ -222,6 +222,44 @@ fn an_open_request_checks_every_target_as_the_command_line_does() {
 }
 
 #[test]
+fn a_hand_over_rechecks_focus_and_keeps_a_busy_focus_message() {
+    let window = include_str!("../window.rs");
+    let copy = window
+        .find("fn on_copy_data(")
+        .expect("App::on_copy_data handles the second launch");
+    let bring = window[copy..]
+        .find("fn bring_to_front(")
+        .expect("bring_to_front follows on_copy_data");
+    let after_bring = window[copy + bring..]
+        .find("\n    fn ")
+        .expect("a method follows bring_to_front");
+    let hand_over = &window[copy..copy + bring + after_bring];
+    assert!(
+        hand_over.contains("self.bring_to_front()"),
+        "a hand-over still brings the window forward"
+    );
+    assert!(
+        hand_over.contains("take_focus_after_hand_over"),
+        "after the hand-over the window re-checks whether it is in front and focused"
+    );
+
+    let busy = window
+        .find("Handled::Busy =>")
+        .expect("wndproc queues messages that find the state borrowed");
+    let busy_arm = &window[busy..];
+    let end = busy_arm.find("enum Handled").unwrap_or(busy_arm.len());
+    let busy_arm = &busy_arm[..end];
+    assert!(
+        busy_arm.contains("WM_SETFOCUS"),
+        "WM_SETFOCUS that arrives during the hand-over is kept"
+    );
+    assert!(
+        busy_arm.contains("WM_KILLFOCUS"),
+        "WM_KILLFOCUS that arrives during the hand-over is kept"
+    );
+}
+
+#[test]
 fn too_many_targets_are_refused() {
     let mut message = String::from("gliff-forward 1\nopen");
     for n in 0..=MAX_TARGETS {

@@ -257,6 +257,22 @@ impl GrabState {
     }
 }
 
+/// After a second launch has asked the running window to come forward:
+/// whether the grab should treat the keyboard as gained.
+///
+/// `in_front` is true when Windows reports this window, or one it owns, as
+/// the foreground window. `has_keyboard` is true when the main window itself
+/// has the keyboard. Both must hold: a child such as the address bar can
+/// have the keyboard while the window is in front, and keys then belong to
+/// that field.
+pub fn after_hand_over(in_front: bool, has_keyboard: bool) -> Option<Focus> {
+    if in_front && has_keyboard {
+        Some(Focus::Gained)
+    } else {
+        None
+    }
+}
+
 /// What is under the pointer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hit {

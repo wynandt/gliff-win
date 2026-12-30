@@ -7,6 +7,11 @@ release, see [CONTRIBUTING.md](CONTRIBUTING.md#releasing).
 
 ## [Unreleased]
 
+- After a second launch hands its request to the running window, the window
+  re-checks whether it is in front and has the keyboard and takes the grab
+  when it does. Focus messages that arrive while the hand-over holds the
+  window state are kept and applied afterwards.
+  (Addresses [#4](https://github.com/wynandt/gliff-win/issues/4))
 - Native Win32 popup menus (tab menu, recent-host menu, chevron menu, and
   address-field edit menu) and the window system menu now follow Windows' app
   light or dark appearance and update on live theme switches without restarting

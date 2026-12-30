@@ -180,7 +180,7 @@ const EN_CHANGE: usize = 0x0300;
 
 /// A keyboard change the strip makes, never from inside the window state:
 /// the messages it sends (`WM_SETFOCUS` and the like) would find the state
-/// busy and be lost.
+/// busy.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Later {
     /// Give the edit field the keyboard.

@@ -91,10 +91,13 @@ The client has run on one Windows machine. Not tried yet
 
 ## Open issues
 
-- **Launching again may not take the keyboard grab**
-  ([#4](https://github.com/wynandt/gliff-win/issues/4)). A second launch hands
-  its targets to the open window and brings it to the front. If the window
-  misses the focus change, keys go to Windows until you click away and back.
+- **A second launch may not bring a background window forward**
+  ([#4](https://github.com/wynandt/gliff-win/issues/4)). After a hand-over the
+  window re-checks focus and takes the keyboard grab when it is in front and
+  has the keyboard. Windows can still refuse to bring forward a window that
+  is visible behind another window; the second launch already grants the
+  running process the right to set the foreground, and a minimized window is
+  restored. Click the taskbar button if the window stays behind.
 - **The keyboard hook could time out during a local chord**
   ([#5](https://github.com/wynandt/gliff-win/issues/5)). The hook sends a kept
   chord to Windows while it holds a lock, and Windows drops a hook that is too
