@@ -169,6 +169,19 @@ impl WindowInput {
         self.grab.tick();
     }
 
+    /// The main window gained (`true`) or lost the keyboard. The same work
+    /// `WM_SETFOCUS` and `WM_KILLFOCUS` do.
+    pub fn keyboard_focus(&mut self, gained: bool) {
+        if gained {
+            self.grab.focus(Focus::Gained);
+            self.check_keymap(Reason::Focus);
+            self.report_locks();
+        } else {
+            self.grab.focus(Focus::Lost);
+            self.release_buttons();
+        }
+    }
+
     /// One window message. `None`: not input, or not ours to handle.
     pub fn on_message(
         &mut self,
@@ -179,14 +192,11 @@ impl WindowInput {
     ) -> Option<LRESULT> {
         match msg {
             WM_SETFOCUS => {
-                self.grab.focus(Focus::Gained);
-                self.check_keymap(Reason::Focus);
-                self.report_locks();
+                self.keyboard_focus(true);
                 Some(LRESULT(0))
             }
             WM_KILLFOCUS => {
-                self.grab.focus(Focus::Lost);
-                self.release_buttons();
+                self.keyboard_focus(false);
                 Some(LRESULT(0))
             }
             // Platform: DefWindowProc must also see it to switch the system's layout state.

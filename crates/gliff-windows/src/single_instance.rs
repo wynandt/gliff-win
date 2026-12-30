@@ -5,8 +5,10 @@
 //! Two clients would fight over the keyboard hook and the clipboard, so a
 //! second launch must not start a second client. It forwards what it was asked
 //! for to the first one and exits: a target opens a tab there, and a launch
-//! with no target brings the window back. If the lock cannot be created or
-//! checked, the launch stops. That is not the already-running case.
+//! with no target brings the window back. After that hand-over the window
+//! re-checks whether it is in front and has the keyboard, and takes the grab
+//! when it does. If the lock cannot be created or checked, the launch stops.
+//! That is not the already-running case.
 //!
 //! The instance name comes from the configuration folder, so a test with its
 //! own folder runs beside a real client. The mutex is taken by the client
