@@ -162,6 +162,23 @@ impl ClipRouter {
             .filter(|shown| self.running.contains(shown) && !self.off.contains(shown))
     }
 
+    /// Who may receive a copy the clipboard still holds from another
+    /// session: the shown sharing session, unless that session owns the copy.
+    pub fn relay_target(&self) -> Option<SessionId> {
+        let shown = self.offer_target()?;
+        let owner = self.fetch_target()?;
+        match crate::clip_core::next_offer(
+            crate::clip_core::Scan::Rescan,
+            crate::clip_core::Source::Remote {
+                session: owner.get(),
+            },
+            Some(shown.get()),
+        ) {
+            crate::clip_core::NextOffer::Relay => Some(shown),
+            crate::clip_core::NextOffer::Skip | crate::clip_core::NextOffer::Local => None,
+        }
+    }
+
     /// Who answers a paste: the session that owns the remote offer on the
     /// clipboard.
     pub fn fetch_target(&self) -> Option<SessionId> {

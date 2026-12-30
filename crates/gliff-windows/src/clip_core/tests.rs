@@ -3,7 +3,12 @@ use gliff_proto::ClipboardFile;
 use super::Debounce;
 use super::EchoGuard;
 use super::LocalChange;
+use super::NextOffer;
+use super::Scan;
+use super::Source;
 use super::local_change;
+use super::next_offer;
+use super::relay_mimes;
 use super::remote_write;
 use crate::clip_formats::Render;
 use crate::clip_formats::WinFormat;
@@ -158,6 +163,65 @@ fn a_private_picture_is_not_offered() {
         local_change(&[WinFormat::Png, WinFormat::DibV5], true),
         LocalChange::Withdraw
     );
+}
+
+#[test]
+fn a_copy_from_one_tab_is_offered_when_another_tab_is_shown() {
+    assert_eq!(
+        next_offer(Scan::Rescan, Source::Remote { session: 1 }, Some(2)),
+        NextOffer::Relay
+    );
+}
+
+#[test]
+fn a_session_is_never_offered_its_own_remote_copy() {
+    assert_eq!(
+        next_offer(Scan::Rescan, Source::Remote { session: 1 }, Some(1)),
+        NextOffer::Skip
+    );
+    assert_eq!(
+        next_offer(Scan::Change, Source::Remote { session: 1 }, Some(1)),
+        NextOffer::Skip
+    );
+}
+
+#[test]
+fn a_local_copy_is_offered_on_a_change_and_on_a_rescan() {
+    assert_eq!(
+        next_offer(Scan::Change, Source::Local, Some(2)),
+        NextOffer::Local
+    );
+    assert_eq!(
+        next_offer(Scan::Rescan, Source::Local, Some(2)),
+        NextOffer::Local
+    );
+}
+
+#[test]
+fn a_rescan_with_nothing_shown_offers_nothing_from_a_remote_copy() {
+    assert_eq!(
+        next_offer(Scan::Rescan, Source::Remote { session: 1 }, None),
+        NextOffer::Skip
+    );
+}
+
+#[test]
+fn text_from_another_tab_is_relayed_and_files_and_secrets_are_not() {
+    let text = relay_mimes(&strings(&["text/plain"]), false);
+    assert!(
+        text.iter().any(|mime| mime.starts_with("text/plain")),
+        "text is offered: {text:?}"
+    );
+    assert_eq!(
+        relay_mimes(&strings(&["text/plain", "text/uri-list"]), false),
+        text,
+        "a tab switch must not list the other host's files"
+    );
+    assert!(
+        relay_mimes(&strings(&["text/uri-list"]), false).is_empty(),
+        "a files-only copy has nothing to offer without listing files"
+    );
+    assert!(relay_mimes(&strings(&["text/plain", "x-kde-passwordManagerHint"]), true).is_empty());
 }
 
 #[test]

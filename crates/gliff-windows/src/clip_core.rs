@@ -1,11 +1,13 @@
 //! The clipboard rules that need no Windows and no network: what a local
-//! change turns into, what a remote offer turns into, and how the client
-//! tells its own clipboard writes from another program's.
+//! change turns into, what a remote offer turns into, how the client tells
+//! its own clipboard writes from another program's, and which flavours of a
+//! remote copy may be offered to another tab.
 //!
 //! The Win32 thread (`clip_win`) gathers the facts and acts on the answers;
 //! the transfer bookkeeping (serials, revocation) is in `clip_engine`.
 
 use gliff_proto::ClipboardFile;
+use gliff_proto::clipboard;
 
 use crate::clip_formats;
 use crate::clip_formats::RemotePlan;
@@ -67,6 +69,76 @@ pub fn remote_write(
         files,
         private: !allow_history || clip_formats::remote_is_sensitive(mimes),
     })
+}
+
+/// Who supplied the contents now on the clipboard.
+///
+/// A local copy belongs to Windows. A remote copy belongs to the session
+/// whose host offered it. The echo guard still recognises this client's own
+/// writes; this type records which session those writes came from, so a
+/// rescan can offer the copy to a different session without echoing it back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// A program on Windows copied, or the clipboard is not this client's.
+    Local,
+    /// Session `session` offered this copy, and this client wrote it.
+    Remote { session: u32 },
+}
+
+/// Why the clipboard is being read for an offer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scan {
+    /// The clipboard contents changed.
+    Change,
+    /// The shown tab changed, or sharing was turned back on.
+    Rescan,
+}
+
+/// What a scan of the clipboard should send.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NextOffer {
+    /// Send nothing: this client's write echoing, the owning session, a
+    /// secret, or a copy with no flavour that may cross tabs.
+    Skip,
+    /// Offer the Windows clipboard as a local copy.
+    Local,
+    /// Offer another session's remote copy to the session shown now.
+    Relay,
+}
+
+/// The offer a scan produces for `shown`.
+///
+/// A change of a [`Source::Remote`] clipboard is this client's own write and
+/// is not offered. A rescan offers a [`Source::Local`] clipboard to the
+/// shown session, and a remote copy to a different shown session. The
+/// session that supplied the copy never receives it back.
+pub fn next_offer(scan: Scan, source: Source, shown: Option<u32>) -> NextOffer {
+    match (scan, source, shown) {
+        (_, Source::Local, _) => NextOffer::Local,
+        (Scan::Change, Source::Remote { .. }, _) => NextOffer::Skip,
+        (Scan::Rescan, Source::Remote { .. }, None) => NextOffer::Skip,
+        (Scan::Rescan, Source::Remote { session }, Some(shown)) if session == shown => {
+            NextOffer::Skip
+        }
+        (Scan::Rescan, Source::Remote { .. }, Some(_)) => NextOffer::Relay,
+    }
+}
+
+/// The flavours of a remote copy that may be offered to another tab.
+///
+/// Files are left out: listing them would fetch and spool the other host's
+/// files on a tab switch. A secret is left out entirely. An empty result
+/// means nothing is offered.
+pub fn relay_mimes(mime_types: &[String], sensitive: bool) -> Vec<String> {
+    if sensitive {
+        return Vec::new();
+    }
+    let kept: Vec<String> = mime_types
+        .iter()
+        .filter(|mime| *mime != clip_formats::PASSWORD_HINT_MIME && !clipboard::is_file_mime(mime))
+        .cloned()
+        .collect();
+    clipboard::forwardable_mimes(&kept)
 }
 
 /// Tells the client's own clipboard writes from other programs'.

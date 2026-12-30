@@ -156,6 +156,36 @@ fn a_local_change_revokes_every_running_session_and_offers_the_shown_one() {
 }
 
 #[test]
+fn a_copy_from_one_tab_is_relayed_to_the_tab_shown_next() {
+    let mut router = router(&[1, 2], Some(1));
+    router.remote_offer(id(1), false);
+    router.show(Some(id(2)));
+    assert_eq!(router.relay_target(), Some(id(2)));
+    assert_eq!(router.offer_target(), Some(id(2)));
+}
+
+#[test]
+fn a_session_is_never_relayed_its_own_copy() {
+    let mut router = router(&[1, 2], Some(1));
+    router.remote_offer(id(1), false);
+    assert_eq!(router.relay_target(), None);
+    router.show(Some(id(2)));
+    router.show(Some(id(1)));
+    assert_eq!(router.relay_target(), None, "switching back does not echo");
+}
+
+#[test]
+fn a_local_clipboard_is_still_offered_to_the_shown_session() {
+    let router = router(&[1, 2], Some(2));
+    assert_eq!(router.offer_target(), Some(id(2)));
+    assert_eq!(
+        router.relay_target(),
+        None,
+        "a relay needs a remote owner; a local copy uses offer_target"
+    );
+}
+
+#[test]
 fn nothing_is_offered_when_nothing_is_shown_or_the_shown_one_is_gone() {
     let mut router = router(&[1], None);
     assert_eq!(router.offer_target(), None);
