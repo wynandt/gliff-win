@@ -11,8 +11,10 @@
 //! - A program on Windows copies: `WM_CLIPBOARDUPDATE`, debounced 50 ms, the
 //!   echo guard, the formats read, an offer sent to the engine.
 //! - A tab is shown: `WM_APP_RESCAN`. A local copy is offered as above. A
-//!   remote copy this window still holds is relayed without files, and the
-//!   hub withholds it from the session that supplied it.
+//!   remote copy this window still holds is fetched from the owning session
+//!   once, written as real data, then relayed without files. The hub
+//!   withholds it from the session that supplied it. A fetch that fails
+//!   offers nothing.
 //! - The other machine copies: a `HostEvent::RemoteOffer` writes the formats
 //!   as promises (`SetClipboardData(format, NULL)`) plus the marker and, by
 //!   default, the formats that keep the copy out of history and sync.
@@ -95,6 +97,7 @@ use windows::core::PCWSTR;
 use windows::core::w;
 
 use crate::clip_core;
+use crate::clip_core::Bytes;
 use crate::clip_core::Debounce;
 use crate::clip_core::EchoGuard;
 use crate::clip_core::LocalChange;
@@ -241,6 +244,7 @@ struct Remote {
     write: RemoteWrite,
     mime_types: Vec<String>,
     sensitive: bool,
+    bytes: Bytes,
 }
 
 struct State {
@@ -558,7 +562,7 @@ fn local_changed(hwnd: HWND) {
     let rescan = with_state(|state| std::mem::replace(&mut state.rescan, false)).unwrap_or(false);
     if own != Own::No {
         if rescan {
-            relay_held(sequence);
+            relay_held(hwnd);
         }
         return;
     }
@@ -711,9 +715,39 @@ fn remote_offered(hwnd: HWND, serial: u32, mimes: &[String], files: &[ClipboardF
 }
 
 /// Offers the remote copy this window still holds, without listing files.
-fn relay_held(sequence: u32) {
+///
+/// Promised bytes are fetched from the owner and written first, so the
+/// newly shown host is not offered a copy this client cannot serve.
+fn relay_held(hwnd: HWND) {
+    let Some((bytes, mime_types)) = with_state(|state| {
+        let remote = state.remote.as_ref()?;
+        Some((
+            remote.bytes,
+            clip_core::relay_mimes(&remote.mime_types, remote.sensitive),
+        ))
+    })
+    .flatten() else {
+        return;
+    };
+    if mime_types.is_empty() {
+        return;
+    }
+    match bytes {
+        Bytes::Missing => return,
+        Bytes::Promised => {
+            if !materialize(hwnd) {
+                return;
+            }
+        }
+        Bytes::Held => {}
+    }
+    // SAFETY: no arguments.
+    let sequence = unsafe { GetClipboardSequenceNumber() };
     let Some((input, generation, mime_types)) = with_state(|state| {
         let remote = state.remote.as_ref()?;
+        if remote.bytes != Bytes::Held {
+            return None;
+        }
         let mime_types = clip_core::relay_mimes(&remote.mime_types, remote.sensitive);
         if mime_types.is_empty() {
             return None;
@@ -732,6 +766,87 @@ fn relay_held(sequence: u32) {
         mime_types,
         generation,
     }));
+}
+
+/// Fetches every promised format from the owner and writes the bodies.
+///
+/// True when the clipboard now holds the bytes. A failed fetch marks the
+/// copy [`Bytes::Missing`] and offers nothing. A busy clipboard leaves the
+/// promises in place for a later rescan.
+fn materialize(hwnd: HWND) -> bool {
+    let Some((input, serial, plans)) = with_state(|state| {
+        let remote = state.remote.as_ref()?;
+        Some((
+            state.input.clone(),
+            remote.serial,
+            remote.write.plans.clone(),
+        ))
+    })
+    .flatten() else {
+        return false;
+    };
+    let mut fetched: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut ready: Vec<(u32, Vec<u8>)> = Vec::new();
+    for plan in &plans {
+        let body = if let Some((_, body)) = fetched.iter().find(|(mime, _)| mime == &plan.mime) {
+            body.clone()
+        } else {
+            let Some(body) = fetch_mime(&input, serial, &plan.mime) else {
+                mark_bytes(Bytes::Missing);
+                return false;
+            };
+            fetched.push((plan.mime.clone(), body.clone()));
+            body
+        };
+        let Ok(bytes) = clip_formats::render(plan.render, &body) else {
+            mark_bytes(Bytes::Missing);
+            return false;
+        };
+        ready.push((format_id(&plan.format), bytes));
+    }
+    let Some(clipboard) = open(hwnd) else {
+        clip_log::emit(Log::Busy {
+            at: BusyAt::PutRemote,
+        });
+        return false;
+    };
+    for (id, bytes) in &ready {
+        if !set_bytes(&clipboard, *id, bytes) {
+            drop(clipboard);
+            return false;
+        }
+    }
+    drop(clipboard);
+    mark_bytes(Bytes::Held);
+    with_state(|state| {
+        // SAFETY: no arguments.
+        state.echo.wrote(unsafe { GetClipboardSequenceNumber() });
+    });
+    true
+}
+
+fn mark_bytes(bytes: Bytes) {
+    with_state(|state| {
+        if let Some(remote) = state.remote.as_mut() {
+            remote.bytes = bytes;
+        }
+    });
+}
+
+/// The body of `mime` of remote offer `serial`, fetched through the engine.
+fn fetch_mime(input: &UnboundedSender<EngineIn>, serial: u32, mime: &str) -> Option<Vec<u8>> {
+    let (result, answer) = oneshot::channel();
+    input
+        .send(EngineIn::Command(Command::FetchMime {
+            mime_type: mime.to_owned(),
+            serial,
+            result,
+        }))
+        .ok()?;
+    match answer.blocking_recv() {
+        Ok(Ok(body)) => Some(body),
+        Ok(Err(_)) | Err(_) => None,
+    }
 }
 
 /// An offer with nothing Windows can use: take back the promises, if they
@@ -780,6 +895,7 @@ fn put_remote(hwnd: HWND, serial: u32, mime_types: &[String], write: RemoteWrite
             write,
             mime_types: mime_types.to_vec(),
             sensitive: clip_formats::remote_is_sensitive(mime_types),
+            bytes: Bytes::Promised,
         });
     });
     for plan in &plans {
@@ -857,23 +973,15 @@ fn rendered(
         .plans
         .iter()
         .find(|plan| format_id(&plan.format) == id)?;
-    let (result, answer) = oneshot::channel();
-    input
-        .send(EngineIn::Command(Command::FetchMime {
-            mime_type: plan.mime.clone(),
-            serial,
-            result,
-        }))
-        .ok()?;
-    match answer.blocking_recv() {
-        Ok(Ok(body)) => match clip_formats::render(plan.render, &body) {
+    match fetch_mime(input, serial, &plan.mime) {
+        Some(body) => match clip_formats::render(plan.render, &body) {
             Ok(bytes) => Some(bytes),
             Err(_) => {
                 clip_log::emit(Log::Notice(Notice::PasteNotConverted));
                 None
             }
         },
-        Ok(Err(_)) | Err(_) => None,
+        None => None,
     }
 }
 

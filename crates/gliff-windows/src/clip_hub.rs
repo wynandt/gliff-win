@@ -16,8 +16,9 @@
 //!
 //! The echo guard of the Windows thread still recognises this client's own
 //! writes. A change of that write is not offered back. On a tab switch the
-//! Windows thread asks to relay the held remote copy; the hub offers it to
-//! the session shown now unless that session owns the copy.
+//! Windows thread fetches a still-promised remote copy from its owner, then
+//! asks to relay the held bytes; the hub offers them to the session shown
+//! now unless that session owns the copy.
 
 use std::collections::HashMap;
 use std::collections::VecDeque;
