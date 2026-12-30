@@ -7,9 +7,10 @@
 //!
 //! - Commands from the Windows thread are sent on to the right engines
 //!   (`RevokeLocal` to all, `LocalOffer` to the shown one, `RelayOffer` to
-//!   the shown one unless that session owns the copy, a paste to the
-//!   owner of the offer on the clipboard, a cancel to the engine that numbered
-//!   the transfer, `SawServerOffer` to the engine whose offer was seen).
+//!   the shown one, or back to the owner after that copy was relayed, a
+//!   paste to the owner of the offer on the clipboard, a cancel to the
+//!   engine that numbered the transfer, `SawServerOffer` to the engine
+//!   whose offer was seen).
 //! - Events from an engine pass through a per-session [`Host`] that drops a
 //!   background session's remote offer, refuses its read of the local
 //!   clipboard, and gives its transfers ids that do not clash.
@@ -18,7 +19,9 @@
 //! writes. A change of that write is not offered back. On a tab switch the
 //! Windows thread fetches a still-promised remote copy from its owner, then
 //! asks to relay the held bytes; the hub offers them to the session shown
-//! now unless that session owns the copy.
+//! now. The originating tab is not offered the copy until it has been
+//! relayed; then the held bytes are restored to that tab so a shared host
+//! clipboard still has a live source.
 
 use std::collections::HashMap;
 use std::collections::VecDeque;
@@ -207,6 +210,9 @@ fn dispatch(shared: &Shared, mut output: UnboundedReceiver<EngineIn>) {
                 generation,
             } => {
                 if let Some(session) = state.router.relay_target() {
+                    if state.router.fetch_target() != Some(session) {
+                        state.router.mark_relayed();
+                    }
                     state.send(
                         session,
                         Command::LocalOffer {

@@ -170,8 +170,20 @@ fn a_session_is_never_relayed_its_own_copy() {
     router.remote_offer(id(1), false);
     assert_eq!(router.relay_target(), None);
     router.show(Some(id(2)));
+    assert_eq!(router.relay_target(), Some(id(2)));
+    router.mark_relayed();
     router.show(Some(id(1)));
-    assert_eq!(router.relay_target(), None, "switching back does not echo");
+    assert_eq!(
+        router.relay_target(),
+        Some(id(1)),
+        "after a relay the originating tab is offered the held copy again"
+    );
+    router.show(None);
+    assert_eq!(
+        router.relay_target(),
+        Some(id(1)),
+        "with no tab shown the owner is offered the held copy"
+    );
 }
 
 #[test]

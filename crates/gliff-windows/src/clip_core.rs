@@ -120,6 +120,12 @@ pub enum NextOffer {
     /// Offer another session's remote copy to the session shown now. The
     /// bytes are already held.
     Relay,
+    /// Offer the held copy back to the tab that supplied it, after that
+    /// copy was relayed to another tab. The echo rule is per tab: the
+    /// originating tab is not offered a copy it still holds alone. Once
+    /// another tab has taken the host selection, the originating tab needs
+    /// the held bytes again so a shared host clipboard still has a source.
+    Restore,
 }
 
 /// The offer a scan produces for `shown`.
@@ -129,20 +135,36 @@ pub enum NextOffer {
 /// shown session. A remote copy offered to a different shown session is
 /// fetched first when its bytes are still a promise, offered when they are
 /// held, and left unoffered when the owner could not supply them. The
-/// session that supplied the copy never receives it back.
-pub fn next_offer(scan: Scan, source: Source, bytes: Bytes, shown: Option<u32>) -> NextOffer {
+/// session that supplied the copy is not offered it back until that copy
+/// has been relayed; then a held copy is restored to the originating tab,
+/// or to the owner when no tab is shown.
+pub fn next_offer(
+    scan: Scan,
+    source: Source,
+    bytes: Bytes,
+    shown: Option<u32>,
+    relayed: bool,
+) -> NextOffer {
     match (scan, source, shown) {
         (_, Source::Local, _) => NextOffer::Local,
         (Scan::Change, Source::Remote { .. }, _) => NextOffer::Skip,
-        (Scan::Rescan, Source::Remote { .. }, None) => NextOffer::Skip,
+        (Scan::Rescan, Source::Remote { .. }, None) => restore_or_skip(bytes, relayed),
         (Scan::Rescan, Source::Remote { session }, Some(shown)) if session == shown => {
-            NextOffer::Skip
+            restore_or_skip(bytes, relayed)
         }
         (Scan::Rescan, Source::Remote { .. }, Some(_)) => match bytes {
             Bytes::Promised => NextOffer::Materialize,
             Bytes::Held => NextOffer::Relay,
             Bytes::Missing => NextOffer::Skip,
         },
+    }
+}
+
+fn restore_or_skip(bytes: Bytes, relayed: bool) -> NextOffer {
+    if relayed && bytes == Bytes::Held {
+        NextOffer::Restore
+    } else {
+        NextOffer::Skip
     }
 }
 
@@ -181,7 +203,13 @@ pub fn relay_traffic(path: RelayPath, bytes: Bytes, owner_ok: bool, asks: u32) -
     if path == RelayPath::AdvertisePromises {
         return advertise_promised(bytes, owner_ok, asks);
     }
-    match next_offer(Scan::Rescan, Source::Remote { session: 1 }, bytes, Some(2)) {
+    match next_offer(
+        Scan::Rescan,
+        Source::Remote { session: 1 },
+        bytes,
+        Some(2),
+        false,
+    ) {
         NextOffer::Skip | NextOffer::Local => RelayTraffic::default(),
         NextOffer::Materialize => {
             let mut traffic = RelayTraffic {
@@ -195,7 +223,7 @@ pub fn relay_traffic(path: RelayPath, bytes: Bytes, owner_ok: bool, asks: u32) -
             traffic.served = asks;
             traffic
         }
-        NextOffer::Relay => serve_held(asks),
+        NextOffer::Relay | NextOffer::Restore => serve_held(asks),
     }
 }
 
@@ -296,6 +324,124 @@ impl Debounce {
     /// The timer fired: the burst is over. Returns whether to react.
     pub fn settle(&mut self) -> bool {
         std::mem::replace(&mut self.pending, false)
+    }
+}
+
+/// Two sessions that share one host clipboard, as two tabs on one machine.
+///
+/// A host copy is owned by the shown session. Relaying that copy to the
+/// other session replaces the host selection with the client's offer.
+/// Leaving that session withdraws the offer. The host can paste only while
+/// the original copy is still the selection, or while a session still holds
+/// a live offer of the held bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SharedHost {
+    shown: Option<u32>,
+    owner: Option<u32>,
+    bytes: Bytes,
+    relayed: bool,
+    serving: Option<u32>,
+    host_copy: bool,
+    owner_fetches: u32,
+}
+
+impl SharedHost {
+    /// Two live tabs; tab `shown` is in front. The host clipboard is empty.
+    pub fn two_tabs(shown: u32) -> Self {
+        Self {
+            shown: Some(shown),
+            owner: None,
+            bytes: Bytes::Promised,
+            relayed: false,
+            serving: None,
+            host_copy: false,
+            owner_fetches: 0,
+        }
+    }
+
+    /// The host copied. The shown session owns the Windows promise.
+    pub fn host_copied(&mut self) {
+        self.owner = self.shown;
+        self.bytes = Bytes::Promised;
+        self.relayed = false;
+        self.serving = None;
+        self.host_copy = true;
+    }
+
+    /// Show `session`, withdraw the tab that was left, then rescan.
+    pub fn show(&mut self, session: u32) {
+        if self.shown != Some(session)
+            && let Some(left) = self.shown
+            && self.serving == Some(left)
+        {
+            self.serving = None;
+            self.host_copy = false;
+        }
+        self.shown = Some(session);
+        self.rescan();
+    }
+
+    /// `session` ended or its tab closed. Its offer dies with it.
+    pub fn drop_session(&mut self, session: u32) {
+        if self.serving == Some(session) {
+            self.serving = None;
+            self.host_copy = false;
+        }
+        if self.shown == Some(session) {
+            self.shown = None;
+        }
+        if self.owner == Some(session) {
+            self.owner = None;
+            self.host_copy = false;
+        }
+        self.rescan();
+    }
+
+    /// Whether a paste on the shared host clipboard returns the copy.
+    pub fn host_can_paste(&self) -> bool {
+        self.host_copy || self.serving.is_some()
+    }
+
+    /// How many times the owning session was fetched.
+    pub fn owner_fetches(&self) -> u32 {
+        self.owner_fetches
+    }
+
+    fn rescan(&mut self) {
+        let Some(owner) = self.owner else {
+            return;
+        };
+        match next_offer(
+            Scan::Rescan,
+            Source::Remote { session: owner },
+            self.bytes,
+            self.shown,
+            self.relayed,
+        ) {
+            NextOffer::Skip | NextOffer::Local => {}
+            NextOffer::Materialize => {
+                self.owner_fetches += 1;
+                self.bytes = Bytes::Held;
+                self.offer_target();
+            }
+            NextOffer::Relay | NextOffer::Restore => self.offer_target(),
+        }
+    }
+
+    fn offer_target(&mut self) {
+        let target = match self.shown {
+            Some(shown) if self.owner != Some(shown) || self.relayed => Some(shown),
+            None if self.relayed => self.owner,
+            _ => None,
+        };
+        let Some(target) = target else {
+            return;
+        };
+        self.serving = Some(target);
+        self.host_copy = false;
+        if self.owner != Some(target) {
+            self.relayed = true;
+        }
     }
 }
 

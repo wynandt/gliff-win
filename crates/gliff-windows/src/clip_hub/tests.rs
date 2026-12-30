@@ -208,13 +208,45 @@ fn a_session_is_never_offered_its_own_remote_copy() {
         "the owning session must not receive its own copy back"
     );
     fx.hub.show(Some(SessionId::from_raw(2)));
+    relay(&fx);
+    let _ = drained(&mut fx);
     fx.hub.show(Some(SessionId::from_raw(1)));
     relay(&fx);
     assert_eq!(
         drained(&mut fx),
-        [vec!["revoke"], vec!["revoke"], vec!["revoke"]],
-        "switching back to the owner still does not echo"
+        [vec!["revoke", "offer"], vec!["revoke"], vec!["revoke"]],
+        "after a relay the originating tab is offered the held copy again"
     );
+}
+
+#[test]
+fn dropping_the_relayed_session_restores_the_held_copy_to_the_owner() {
+    let mut fx = fixture(1);
+    offer(&fx.hosts[0], "text/plain");
+    fx.hub.show(Some(SessionId::from_raw(2)));
+    relay(&fx);
+    let _ = drained(&mut fx);
+    fx.hub.show(None);
+    fx.hub.session_gone(SessionId::from_raw(2));
+    relay(&fx);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let mut owner = Vec::new();
+    let mut gone = Vec::new();
+    while owner.last() != Some(&"offer") || gone.last() != Some(&"stop") {
+        owner.extend(kinds(&mut fx.engines[0]));
+        gone.extend(kinds(&mut fx.engines[1]));
+        assert!(
+            std::time::Instant::now() < deadline,
+            "restore offer or stop never arrived"
+        );
+        std::thread::yield_now();
+    }
+    assert_eq!(
+        owner,
+        ["revoke", "offer"],
+        "with the second session gone the owner is offered the held copy"
+    );
+    assert_eq!(gone, ["stop"]);
 }
 
 #[test]

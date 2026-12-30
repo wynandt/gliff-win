@@ -8,6 +8,7 @@ use super::NextOffer;
 use super::RelayPath;
 use super::RelayTraffic;
 use super::Scan;
+use super::SharedHost;
 use super::Source;
 use super::local_change;
 use super::next_offer;
@@ -170,7 +171,13 @@ fn a_private_picture_is_not_offered() {
 }
 
 fn remote_rescan(bytes: Bytes, shown: Option<u32>) -> NextOffer {
-    next_offer(Scan::Rescan, Source::Remote { session: 1 }, bytes, shown)
+    next_offer(
+        Scan::Rescan,
+        Source::Remote { session: 1 },
+        bytes,
+        shown,
+        false,
+    )
 }
 
 #[test]
@@ -197,10 +204,22 @@ fn a_session_is_never_offered_its_own_remote_copy() {
     assert_eq!(remote_rescan(Bytes::Promised, Some(1)), NextOffer::Skip);
     assert_eq!(
         next_offer(
+            Scan::Rescan,
+            Source::Remote { session: 1 },
+            Bytes::Held,
+            Some(1),
+            true,
+        ),
+        NextOffer::Restore,
+        "after a relay the originating tab is offered the held copy again"
+    );
+    assert_eq!(
+        next_offer(
             Scan::Change,
             Source::Remote { session: 1 },
             Bytes::Promised,
-            Some(1)
+            Some(1),
+            false,
         ),
         NextOffer::Skip
     );
@@ -209,11 +228,11 @@ fn a_session_is_never_offered_its_own_remote_copy() {
 #[test]
 fn a_local_copy_is_offered_on_a_change_and_on_a_rescan() {
     assert_eq!(
-        next_offer(Scan::Change, Source::Local, Bytes::Held, Some(2)),
+        next_offer(Scan::Change, Source::Local, Bytes::Held, Some(2), false),
         NextOffer::Local
     );
     assert_eq!(
-        next_offer(Scan::Rescan, Source::Local, Bytes::Held, Some(2)),
+        next_offer(Scan::Rescan, Source::Local, Bytes::Held, Some(2), false),
         NextOffer::Local
     );
 }
@@ -263,6 +282,55 @@ fn a_successful_fetch_before_the_offer_serves_the_other_tab() {
         },
         "the other tab is served from the held bytes, with no further owner fetch"
     );
+}
+
+#[test]
+fn a_shared_host_copy_still_pastes_after_returning_to_the_first_tab() {
+    let mut host = SharedHost::two_tabs(0);
+    host.host_copied();
+    host.show(1);
+    assert!(
+        host.host_can_paste(),
+        "the second tab is offered the held copy"
+    );
+    assert_eq!(host.owner_fetches(), 1);
+    host.show(0);
+    assert!(
+        host.host_can_paste(),
+        "returning to the first tab must leave a live source on the shared host"
+    );
+    assert_eq!(
+        host.owner_fetches(),
+        1,
+        "the owner is fetched once per copy"
+    );
+}
+
+#[test]
+fn a_newer_shared_host_copy_replaces_the_relayed_one() {
+    let mut host = SharedHost::two_tabs(0);
+    host.host_copied();
+    host.show(1);
+    host.host_copied();
+    assert!(host.host_can_paste());
+    assert_eq!(
+        host.owner_fetches(),
+        1,
+        "a newer host copy does not fetch the old owner again by itself"
+    );
+}
+
+#[test]
+fn a_shared_host_copy_still_pastes_when_the_second_session_drops() {
+    let mut host = SharedHost::two_tabs(0);
+    host.host_copied();
+    host.show(1);
+    host.drop_session(1);
+    assert!(
+        host.host_can_paste(),
+        "dropping the second session must restore a live source on the shared host"
+    );
+    assert_eq!(host.owner_fetches(), 1);
 }
 
 #[test]
