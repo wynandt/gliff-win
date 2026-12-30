@@ -37,9 +37,10 @@ release, see [CONTRIBUTING.md](CONTRIBUTING.md#releasing).
   clears them. The default stays off, so the client does not write
   `DisableLockWorkstation` until you opt in.
 - If Win+L locks Windows while the window held the keyboard and *Send Win+L*
-  is off, a one-time bar appears after unlock. **Enable** turns *Send Win+L*
-  on. **Keep Ctrl+Alt+L** writes `win_l_prompt_dismissed = true` and the bar
-  does not return. `--super-l` hides the bar.
+  is off, a one-time box appears in the centre of the picture after unlock.
+  **Enable** turns *Send Win+L* on. **Keep Ctrl+Alt+L** writes
+  `win_l_prompt_dismissed = true` and the box does not return. `--super-l`
+  hides the box.
 - The Windows release zip now ships `LICENSE.txt` and `NOTICE.txt`, so Windows
   Explorer opens them on double-click. The repository root keeps the
   extensionless `LICENSE` and `NOTICE` files for GitHub license detection.

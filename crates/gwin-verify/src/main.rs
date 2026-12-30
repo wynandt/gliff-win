@@ -25,6 +25,7 @@ mod pattern;
 mod placement;
 mod png_out;
 mod present_check;
+mod rescue_shot;
 mod size;
 mod ssh_check;
 mod stream_check;
@@ -303,6 +304,21 @@ enum Check {
     PanelShot {
         /// The pictures go here.
         #[arg(long, default_value = "gwin-verify-logs/panel")]
+        out: PathBuf,
+        /// Only these scales in percent (repeat; default all four).
+        #[arg(long = "scale")]
+        scales: Vec<u32>,
+        /// Shapes only, no words, on Windows too.
+        #[arg(long)]
+        shapes_only: bool,
+    },
+    /// Draw the Win+L rescue box in a normal and a narrow picture at 100,
+    /// 125, 150 and 200% into `rescue-<size>-<scale>pct.png` and judge each
+    /// picture. Needs no input: no window, keyboard, mouse or clipboard is
+    /// touched. On Windows it draws the words too; elsewhere the shapes only.
+    RescueShot {
+        /// The pictures go here.
+        #[arg(long, default_value = "gwin-verify-logs/rescue")]
         out: PathBuf,
         /// Only these scales in percent (repeat; default all four).
         #[arg(long = "scale")]
@@ -890,6 +906,15 @@ fn run(check: Check, report: &mut Report) -> anyhow::Result<()> {
             scales,
             shapes_only,
         } => report.emit(panel_shot::run(&panel_shot::Options {
+            out,
+            scales,
+            shapes_only,
+        })),
+        Check::RescueShot {
+            out,
+            scales,
+            shapes_only,
+        } => report.emit(rescue_shot::run(&rescue_shot::Options {
             out,
             scales,
             shapes_only,

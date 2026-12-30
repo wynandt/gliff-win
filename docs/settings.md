@@ -56,14 +56,14 @@ before enabling.
 
 An older `config.toml` may still have `send_win_l` in
 `[overrides."user@host"]`. Those leftovers still load and still decide for
-that machine until you use the menu switch (or the rescue bar's **Enable**).
+that machine until you use the menu switch (or the rescue box's **Enable**).
 That first global write clears every leftover `send_win_l` and applies the
 new value to every current and future machine.
 
 If Win+L locks Windows while this window held the keyboard and *Send Win+L*
-is still off, a one-time bar offers **Enable** after unlock. **Keep
-Ctrl+Alt+L** writes `win_l_prompt_dismissed = true` at the top of
-`config.toml` and the bar does not return.
+is still off, a one-time box in the centre of the picture offers **Enable**
+after unlock. **Keep Ctrl+Alt+L** writes `win_l_prompt_dismissed = true` at
+the top of `config.toml` and the box does not return.
 
 ## Sharp colour
 

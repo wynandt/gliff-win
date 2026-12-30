@@ -47,5 +47,5 @@ Windows UX and architectural principles for `gliff-win`, grounded in the current
 ## Small, verifiable units
 
 - **Fast host feedback:** Keep state transitions and rendering math verifiable on Linux without a desktop (`scripts/check --host-only`, ~1,600 workspace tests against `gwin-fake-server`).
-- **Offscreen visual checks and goldens:** Check strip and failure-panel geometry across 100%, 125%, 150%, and 200% scales with `gwin-verify strip-shot`, `gwin-verify panel-shot`, and `failure_panel/panel.golden`.
+- **Offscreen visual checks and goldens:** Check strip, failure-panel, and Win+L rescue-box geometry across 100%, 125%, 150%, and 200% scales with `gwin-verify strip-shot`, `gwin-verify panel-shot`, `gwin-verify rescue-shot`, and `failure_panel/panel.golden`.
 - **Formal and live gates where they belong:** Model-check held-key release rules with `formal/held-keys/run`, compile/test Windows-only code on `x86_64-pc-windows-msvc`, and verify the live round trip against a real Hyprland host with `scripts/e2e.ps1` ([e2e.md](e2e.md)).

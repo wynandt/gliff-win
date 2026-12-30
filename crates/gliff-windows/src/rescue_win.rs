@@ -1,19 +1,22 @@
-//! The lock-rescue banner's window: a child over the top of the picture
-//! that draws [`crate::lock_rescue`] and reports what was clicked. Layout
+//! The lock-rescue box's window: a child over the picture that draws
+//! [`crate::lock_rescue`] and reports what was clicked. Layout
 //! and look stay in the pure module.
 
 use windows::Win32::Foundation::HWND;
 use windows::Win32::Foundation::LPARAM;
 use windows::Win32::Foundation::LRESULT;
+use windows::Win32::Foundation::RECT;
 use windows::Win32::Foundation::WPARAM;
 use windows::Win32::Graphics::Gdi::BeginPaint;
 use windows::Win32::Graphics::Gdi::BitBlt;
+use windows::Win32::Graphics::Gdi::CreateRoundRectRgn;
 use windows::Win32::Graphics::Gdi::EndPaint;
 use windows::Win32::Graphics::Gdi::GetDC;
 use windows::Win32::Graphics::Gdi::InvalidateRect;
 use windows::Win32::Graphics::Gdi::PAINTSTRUCT;
 use windows::Win32::Graphics::Gdi::ReleaseDC;
 use windows::Win32::Graphics::Gdi::SRCCOPY;
+use windows::Win32::Graphics::Gdi::SetWindowRgn;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::TME_LEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::TRACKMOUSEEVENT;
@@ -57,19 +60,20 @@ use crate::window::with_app;
 
 const CLASS: PCWSTR = w!("GwinLockRescue");
 
-/// The banner's window and what it draws from.
+/// The box's window and what it draws from.
 pub struct RescueWin {
     hwnd: HWND,
+    parent: HWND,
     fonts: Fonts,
     palette: Palette,
     layout: Option<Layout>,
     hover: Option<Action>,
     tracking: bool,
     visible: bool,
-    size: (i32, i32),
+    at: (i32, i32, i32, i32),
 }
 
-/// Creates the banner under `parent`, hidden.
+/// Creates the box under `parent`, hidden.
 pub fn create(parent: HWND) -> windows::core::Result<RescueWin> {
     // SAFETY: plain Win32 setup with static strings; the window procedure is
     // ours and the parent is ours.
@@ -102,32 +106,35 @@ pub fn create(parent: HWND) -> windows::core::Result<RescueWin> {
         )?;
         Ok(RescueWin {
             hwnd,
+            parent,
             fonts: Fonts::new(),
             palette: Palette::DARK,
             layout: None,
             hover: None,
             tracking: false,
             visible: false,
-            size: (0, 0),
+            at: (0, 0, 0, 0),
         })
     }
 }
 
 impl RescueWin {
-    /// Shows the banner over the rectangle (`x`, `y`, `width`, `height`) of
-    /// the parent, or hides it when `show` is false.
+    /// Shows the box over the picture rectangle (`x`, `y`, `width`, `height`)
+    /// of the parent, or hides it when `show` is false.
     pub fn show(&mut self, show: bool, at: (i32, i32, i32, i32), dpi: u32) {
         if !show {
             self.layout = None;
             self.hover = None;
             if self.visible {
+                let old = self.at;
                 // SAFETY: our own window.
                 let _ = unsafe { ShowWindow(self.hwnd, SW_HIDE) };
                 self.visible = false;
+                self.invalidate_parent(old);
             }
             return;
         }
-        let (x, y, width, _) = at;
+        let (x, y, width, height) = at;
         // SAFETY: a DC of our window, released before return.
         let placed = unsafe {
             let hdc = GetDC(Some(self.hwnd));
@@ -135,14 +142,15 @@ impl RescueWin {
                 hdc,
                 fonts: &self.fonts,
             };
-            let placed = layout(&Metrics::at(dpi), width, &measure);
+            let placed = layout(&Metrics::at(dpi), width, height, &measure);
             ReleaseDC(Some(self.hwnd), hdc);
             placed
         };
-        let height = placed.height;
-        if self.layout.as_ref() != Some(&placed) || self.size != (width, height) {
+        let next = (x + placed.left, y + placed.top, placed.width, placed.height);
+        let moved = self.visible && self.at != next;
+        let old = self.at;
+        if self.layout.as_ref() != Some(&placed) {
             self.layout = Some(placed);
-            self.size = (width, height);
             self.hover = None;
         }
         let flags = if self.visible {
@@ -151,14 +159,55 @@ impl RescueWin {
             SWP_SHOWWINDOW | SWP_NOACTIVATE
         };
         // SAFETY: our own window.
-        let _ = unsafe { SetWindowPos(self.hwnd, Some(HWND_TOP), x, y, width, height, flags) };
+        let _ = unsafe {
+            SetWindowPos(
+                self.hwnd,
+                Some(HWND_TOP),
+                next.0,
+                next.1,
+                next.2,
+                next.3,
+                flags,
+            )
+        };
+        self.clip_round(next.2, next.3, Metrics::at(dpi).box_radius);
+        self.at = next;
         self.visible = true;
+        if moved {
+            self.invalidate_parent(old);
+        }
         self.invalidate();
+    }
+
+    fn clip_round(&self, width: i32, height: i32, radius: i32) {
+        let diameter = (radius * 2).max(1);
+        // SAFETY: a region of our size; SetWindowRgn takes ownership of it.
+        unsafe {
+            let rgn = CreateRoundRectRgn(0, 0, width + 1, height + 1, diameter, diameter);
+            if !rgn.is_invalid() {
+                let _ = SetWindowRgn(self.hwnd, Some(rgn), true);
+            }
+        }
     }
 
     fn invalidate(&self) {
         // SAFETY: our own window; None invalidates all of it.
         let _ = unsafe { InvalidateRect(Some(self.hwnd), None, false) };
+    }
+
+    fn invalidate_parent(&self, at: (i32, i32, i32, i32)) {
+        let (x, y, w, h) = at;
+        if w <= 0 || h <= 0 {
+            return;
+        }
+        let rect = RECT {
+            left: x,
+            top: y,
+            right: x + w,
+            bottom: y + h,
+        };
+        // SAFETY: our parent; the rectangle is in the parent's client area.
+        let _ = unsafe { InvalidateRect(Some(self.parent), Some(&rect), false) };
     }
 
     fn paint(&self) {
