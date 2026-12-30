@@ -12,6 +12,12 @@ in [docs/windows-quirks.md#clipboard](windows-quirks.md#clipboard).
   remote copies stay out of Windows clipboard history and cloud sync (`Win+V`)
   unless `--clipboard-history` is set.
 - **No echo loops**: empty connect offers never revoke an existing remote copy.
+  A copy written from one session is not offered back to that session.
+- **Across tabs**: switching tabs offers the current clipboard to the newly
+  shown machine, including a copy made on the machine you just left. Files
+  and password-manager secrets are not offered on that switch. The newly
+  shown host can request the advertised formats without a paste, as with a
+  local copy.
 
 ## Pictures and snips
 
