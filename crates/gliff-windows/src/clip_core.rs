@@ -1,7 +1,8 @@
 //! The clipboard rules that need no Windows and no network: what a local
 //! change turns into, what a remote offer turns into, how the client tells
-//! its own clipboard writes from another program's, and which flavours of a
-//! remote copy may be offered to another tab.
+//! its own clipboard writes from another program's, which flavours of a
+//! remote copy may be offered to another tab, and whether those bytes are
+//! still a promise or already held.
 //!
 //! The Win32 thread (`clip_win`) gathers the facts and acts on the answers;
 //! the transfer bookkeeping (serials, revocation) is in `clip_engine`.
@@ -94,15 +95,30 @@ pub enum Scan {
     Rescan,
 }
 
+/// Whether the bytes of a remote copy can be served without the owner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bytes {
+    /// Delayed-render promises: a paste still fetches the owning session.
+    Promised,
+    /// Fetched from the owner and written as real clipboard data.
+    Held,
+    /// The owner could not supply the bytes. Nothing is offered.
+    Missing,
+}
+
 /// What a scan of the clipboard should send.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NextOffer {
     /// Send nothing: this client's write echoing, the owning session, a
-    /// secret, or a copy with no flavour that may cross tabs.
+    /// secret, a copy with no flavour that may cross tabs, or a remote copy
+    /// whose bytes the owner could not supply.
     Skip,
     /// Offer the Windows clipboard as a local copy.
     Local,
-    /// Offer another session's remote copy to the session shown now.
+    /// Fetch the owning session once, write the bytes, then offer them.
+    Materialize,
+    /// Offer another session's remote copy to the session shown now. The
+    /// bytes are already held.
     Relay,
 }
 
@@ -110,9 +126,11 @@ pub enum NextOffer {
 ///
 /// A change of a [`Source::Remote`] clipboard is this client's own write and
 /// is not offered. A rescan offers a [`Source::Local`] clipboard to the
-/// shown session, and a remote copy to a different shown session. The
+/// shown session. A remote copy offered to a different shown session is
+/// fetched first when its bytes are still a promise, offered when they are
+/// held, and left unoffered when the owner could not supply them. The
 /// session that supplied the copy never receives it back.
-pub fn next_offer(scan: Scan, source: Source, shown: Option<u32>) -> NextOffer {
+pub fn next_offer(scan: Scan, source: Source, bytes: Bytes, shown: Option<u32>) -> NextOffer {
     match (scan, source, shown) {
         (_, Source::Local, _) => NextOffer::Local,
         (Scan::Change, Source::Remote { .. }, _) => NextOffer::Skip,
@@ -120,7 +138,92 @@ pub fn next_offer(scan: Scan, source: Source, shown: Option<u32>) -> NextOffer {
         (Scan::Rescan, Source::Remote { session }, Some(shown)) if session == shown => {
             NextOffer::Skip
         }
-        (Scan::Rescan, Source::Remote { .. }, Some(_)) => NextOffer::Relay,
+        (Scan::Rescan, Source::Remote { .. }, Some(_)) => match bytes {
+            Bytes::Promised => NextOffer::Materialize,
+            Bytes::Held => NextOffer::Relay,
+            Bytes::Missing => NextOffer::Skip,
+        },
+    }
+}
+
+/// Counts from showing another tab that holds a remote copy, then the newly
+/// shown host asking `asks` times for the body.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RelayTraffic {
+    /// Offers sent to the newly shown session.
+    pub offers: u32,
+    /// Fetches of the owning session.
+    pub owner_fetches: u32,
+    /// Requests refused because the body was not there.
+    pub refusals: u32,
+    /// Requests answered with the body.
+    pub served: u32,
+}
+
+/// How a tab switch offers a remote copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RelayPath {
+    /// Offer while the bytes are still a promise. Each host request then
+    /// fetches the owner.
+    AdvertisePromises,
+    /// Fetch once, then offer held bytes, or offer nothing.
+    FetchThenOffer,
+}
+
+/// Traffic from a tab switch that holds a remote copy.
+///
+/// [`RelayPath::AdvertisePromises`] offers while the bytes are still a
+/// promise: each host request then fetches the owner. When that fetch
+/// fails, every request is refused and the host asks again.
+/// [`RelayPath::FetchThenOffer`] follows [`next_offer`]: fetch once, then
+/// offer held bytes, or offer nothing.
+pub fn relay_traffic(path: RelayPath, bytes: Bytes, owner_ok: bool, asks: u32) -> RelayTraffic {
+    if path == RelayPath::AdvertisePromises {
+        return advertise_promised(bytes, owner_ok, asks);
+    }
+    match next_offer(Scan::Rescan, Source::Remote { session: 1 }, bytes, Some(2)) {
+        NextOffer::Skip | NextOffer::Local => RelayTraffic::default(),
+        NextOffer::Materialize => {
+            let mut traffic = RelayTraffic {
+                owner_fetches: 1,
+                ..RelayTraffic::default()
+            };
+            if !owner_ok {
+                return traffic;
+            }
+            traffic.offers = 1;
+            traffic.served = asks;
+            traffic
+        }
+        NextOffer::Relay => serve_held(asks),
+    }
+}
+
+fn advertise_promised(bytes: Bytes, owner_ok: bool, asks: u32) -> RelayTraffic {
+    let mut traffic = RelayTraffic {
+        offers: 1,
+        ..RelayTraffic::default()
+    };
+    if bytes == Bytes::Held {
+        traffic.served = asks;
+        return traffic;
+    }
+    for _ in 0..asks {
+        traffic.owner_fetches += 1;
+        if owner_ok && bytes == Bytes::Promised {
+            traffic.served += 1;
+        } else {
+            traffic.refusals += 1;
+        }
+    }
+    traffic
+}
+
+fn serve_held(asks: u32) -> RelayTraffic {
+    RelayTraffic {
+        offers: 1,
+        served: asks,
+        ..RelayTraffic::default()
     }
 }
 

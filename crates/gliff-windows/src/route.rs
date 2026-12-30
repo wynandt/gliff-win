@@ -172,10 +172,13 @@ impl ClipRouter {
             crate::clip_core::Source::Remote {
                 session: owner.get(),
             },
+            crate::clip_core::Bytes::Held,
             Some(shown.get()),
         ) {
             crate::clip_core::NextOffer::Relay => Some(shown),
-            crate::clip_core::NextOffer::Skip | crate::clip_core::NextOffer::Local => None,
+            crate::clip_core::NextOffer::Skip
+            | crate::clip_core::NextOffer::Local
+            | crate::clip_core::NextOffer::Materialize => None,
         }
     }
 
