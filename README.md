@@ -5,8 +5,8 @@ desktop for Hyprland. gliff-win shows the Hyprland session of another machine
 in a normal, resizable Windows window, with one tab for each machine. All it
 needs between the two machines is ssh: no open ports, no accounts, no relay.
 
-This is version 0.7. It works and is used daily, and has been tried on one
-set of hardware. See [Not in 0.7](#not-in-07) and
+This is version 0.8. It works and is used daily, and has been tried on one
+set of hardware. See [Not in 0.8](#not-in-08) and
 [Verification](#verification).
 
 ## Status and contributing
@@ -446,7 +446,7 @@ remote desktop's own display settings is not supported and blanks the picture
 for 10 seconds or more
 ([details](docs/settings.md#scale)).
 
-## Not in 0.7
+## Not in 0.8
 
 - **System tray.** The window is the only place the client lives. A tray
   needs its own design for what closing the window means.
