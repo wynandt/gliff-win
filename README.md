@@ -66,10 +66,11 @@ privately through the Security tab, see [SECURITY.md](SECURITY.md).
   client exited. See
   [Why a session or the client ended](#why-a-session-or-the-client-ended).
 - **Clipboard.** Copy and paste text, images and files in both directions.
-  Nothing is sent until something pastes. Remote copies stay out of Win+V
-  history and cloud sync. A copy made on one machine is offered to the
-  machine in the tab you switch to next, so you can paste it there. Copied
-  files do not cross between tabs.
+  Nothing is sent until something pastes, except a tab switch, which
+  fetches a still-promised remote copy once before offering it. Remote
+  copies stay out of Win+V history and cloud sync. A copy made on one
+  machine is offered to the machine in the tab you switch to next, so you
+  can paste it there. Copied files do not cross between tabs.
 - **ssh is the only transport and the only authentication.** The server opens
   no port, and the client never asks for a password.
 - **The stock `gliff-server` and upstream's protocol**, unchanged.
@@ -224,9 +225,11 @@ Duplicate requests are compared with the latest requested size and scale.
 
 A remote clipboard copy stays on the Windows clipboard when you switch tabs,
 and is offered to the machine in the tab you switch to, except files and
-copies marked as secrets. The session that supplied the copy is not offered
-it back. An empty clipboard offer from another tab cannot withdraw that
-copy; the owning tab can withdraw its own offer.
+copies marked as secrets. The bytes are fetched from the owning session
+once before that offer, so the newly shown machine can paste them. If the
+fetch fails, nothing is offered. The session that supplied the copy is not
+offered it back. An empty clipboard offer from another tab cannot withdraw
+that copy; the owning tab can withdraw its own offer.
 
 ### Stream statistics
 
@@ -362,9 +365,10 @@ and the client continues.
 
 Copy on one machine and paste on the other: text, pictures and files. The
 other side only learns what kinds of data are available, and the data moves
-when something pastes. Switching tabs offers the current clipboard to the
-machine now shown, including a copy made on the machine you just left, so
-you can paste it there. Copied files and secrets do not cross between tabs.
+when something pastes. Switching tabs fetches a still-promised remote copy
+once, then offers it to the machine now shown, including a copy made on the
+machine you just left, so you can paste it there. Copied files and secrets
+do not cross between tabs.
 A paste over 32 MiB is refused. Text read from the
 Windows clipboard stops at twice that plus 4096 bytes; PNG, JPEG, GIF, HTML
 and rich text stop at 32 MiB plus 4096 bytes. The server trusts the machine

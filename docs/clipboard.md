@@ -7,7 +7,8 @@ in [docs/windows-quirks.md#clipboard](windows-quirks.md#clipboard).
 ## What the user sees
 
 - **Lazy paste**: copies are offered on metadata first; bytes transfer only when
-  the other side pastes.
+  the other side pastes. A tab switch is the exception: a still-promised
+  remote copy is fetched from the owning session once, then offered.
 - **Privacy**: copies tagged private by password managers are skipped, and
   remote copies stay out of Windows clipboard history and cloud sync (`Win+V`)
   unless `--clipboard-history` is set.
@@ -15,9 +16,13 @@ in [docs/windows-quirks.md#clipboard](windows-quirks.md#clipboard).
   A copy written from one session is not offered back to that session.
 - **Across tabs**: switching tabs offers the current clipboard to the newly
   shown machine, including a copy made on the machine you just left. Files
-  and password-manager secrets are not offered on that switch. The newly
-  shown host can request the advertised formats without a paste, as with a
-  local copy.
+  and password-manager secrets are not offered on that switch. A remote copy
+  whose bytes are still a delayed-render promise is fetched from the owning
+  session once and written to the Windows clipboard before it is offered, so
+  the newly shown host can request the advertised formats without a paste.
+  If that fetch fails, nothing is offered. Two tabs on the same machine share
+  one host clipboard: fetching before the offer keeps the source available,
+  and the held bytes serve the other tab after the host clipboard moves.
 
 ## Pictures and snips
 
