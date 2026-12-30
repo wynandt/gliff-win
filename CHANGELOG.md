@@ -18,7 +18,7 @@ release, see [CONTRIBUTING.md](CONTRIBUTING.md#releasing).
   diagnostic line when unavailable.
   (Addresses [#172](https://github.com/wynandt/gliff-win/issues/172))
 - A copy made on the host of one tab is now offered to the next tab you show,
-  but never back to the host it came from. Files and password-manager secrets
+  but never back to the tab it came from. Files and password-manager secrets
   are not passed on.
   (Addresses [#122](https://github.com/wynandt/gliff-win/issues/122))
 - *Send Win+L* is one switch for every machine. Turning it on or off writes
