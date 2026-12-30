@@ -11,6 +11,7 @@ use super::PointerWatch;
 use super::Release;
 use super::Session;
 use super::Typing;
+use super::after_hand_over;
 use crate::lock_policy::Want;
 
 fn run(state: &mut GrabState, events: &[Event]) -> Output {
@@ -90,6 +91,39 @@ mod focus {
         let o = run(&mut s, &[GAIN]);
         assert_eq!(o.mode, HookMode::Grab);
         assert_eq!(o.release, Release::Nothing);
+    }
+
+    #[test]
+    fn a_hand_over_that_leaves_the_window_in_front_takes_the_grab() {
+        let mut s = state();
+        let o = run(&mut s, &[ENTER]);
+        assert_eq!(
+            (o.mode, s.describe().contains("focused=false")),
+            (HookMode::SuperLOnly, true),
+            "minimized or behind: the pointer may still be over the window"
+        );
+        let focus = after_hand_over(true, true).expect("in front with the keyboard");
+        let o = s.handle(Event::Focus(focus));
+        assert_eq!(o.mode, HookMode::Grab);
+        assert!(
+            s.describe().contains("focused=true"),
+            "the hand-over feeds the same Focus(Gained) a real focus message would"
+        );
+    }
+
+    #[test]
+    fn a_hand_over_that_leaves_the_window_behind_does_not_take_the_grab() {
+        let mut s = state();
+        run(&mut s, &[ENTER]);
+        assert_eq!(after_hand_over(false, false), None);
+        assert_eq!(
+            after_hand_over(true, false),
+            None,
+            "the address bar can hold the keyboard while the window is in front"
+        );
+        assert_eq!(after_hand_over(false, true), None);
+        assert_eq!(s.mode(), HookMode::SuperLOnly);
+        assert!(s.describe().contains("focused=false"));
     }
 
     #[test]
