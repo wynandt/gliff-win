@@ -37,7 +37,7 @@ fn a_lock_while_grabbed_with_send_win_l_off_arms_the_prompt() {
 }
 
 #[test]
-fn a_lock_without_a_grab_does_not_show_the_banner() {
+fn a_lock_without_a_grab_does_not_show_the_box() {
     let mut prompt = Prompt::new(false);
     prompt.locked(
         LockFacts {
@@ -72,7 +72,7 @@ fn send_win_l_cli_lock_or_a_prior_dismissal_does_not_arm() {
 }
 
 #[test]
-fn the_banner_shows_only_after_unlock_and_focus() {
+fn the_box_shows_only_after_unlock_and_focus() {
     let mut prompt = Prompt::new(false);
     prompt.grab(HookMode::Grab, 10);
     prompt.locked(facts(), 30);
@@ -181,7 +181,7 @@ fn showing() -> Prompt {
 }
 
 #[test]
-fn enable_hides_the_banner_and_does_not_mark_a_dismissal() {
+fn enable_hides_the_box_and_does_not_mark_a_dismissal() {
     let mut prompt = showing();
     prompt.enable();
     assert!(!prompt.showing());
@@ -189,7 +189,7 @@ fn enable_hides_the_banner_and_does_not_mark_a_dismissal() {
 }
 
 #[test]
-fn dismiss_hides_the_banner_and_never_shows_it_again() {
+fn dismiss_hides_the_box_and_never_shows_it_again() {
     let mut prompt = showing();
     prompt.dismiss();
     assert!(!prompt.showing());
@@ -254,16 +254,44 @@ fn cli_lock_at_lock_does_not_arm() {
     assert!(!prompt.showing());
 }
 
-#[test]
-fn the_banner_layout_holds_the_title_note_and_both_buttons() {
-    let metrics = Metrics::at(96);
-    let layout = layout(&metrics, 640, &Fixed);
-    assert!(layout.height > 0);
+const DPIS: [u32; 4] = [96, 120, 144, 192];
+
+fn lay(dpi: u32, width: i32, height: i32) -> super::Layout {
+    layout(&Metrics::at(dpi), width, height, &Fixed)
+}
+
+fn inside_box(layout: &super::Layout, r: crate::strip::Rect) -> bool {
+    r.left >= 0 && r.top >= 0 && r.right <= layout.width && r.bottom <= layout.height
+}
+
+fn overlap(a: crate::strip::Rect, b: crate::strip::Rect) -> bool {
+    a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+}
+
+fn centred(layout: &super::Layout, width: i32, height: i32) {
     assert!(
-        layout
-            .enable
-            .contains(layout.enable.left + 1, layout.enable.top + 1)
+        (layout.left * 2 + layout.width - width).abs() <= 1,
+        "left {} width {} picture {width}",
+        layout.left,
+        layout.width
     );
+    assert!(
+        (layout.top * 2 + layout.height - height).abs() <= 1,
+        "top {} height {} picture {height}",
+        layout.top,
+        layout.height
+    );
+    assert!(layout.left >= 0 && layout.top >= 0);
+    assert!(layout.left + layout.width <= width);
+    assert!(layout.top + layout.height <= height);
+}
+
+fn buttons_usable(layout: &super::Layout) {
+    assert!(inside_box(layout, layout.enable), "{:?}", layout.enable);
+    assert!(inside_box(layout, layout.dismiss), "{:?}", layout.dismiss);
+    assert!(!overlap(layout.enable, layout.dismiss));
+    assert!(layout.enable.width() > 0 && layout.enable.bottom > layout.enable.top);
+    assert!(layout.dismiss.width() > 0 && layout.dismiss.bottom > layout.dismiss.top);
     assert_eq!(
         layout.hit(layout.enable.left + 1, layout.enable.top + 1),
         Some(Action::Enable)
@@ -272,7 +300,29 @@ fn the_banner_layout_holds_the_title_note_and_both_buttons() {
         layout.hit(layout.dismiss.left + 1, layout.dismiss.top + 1),
         Some(Action::Dismiss)
     );
+    assert_eq!(
+        layout.hit_picture(
+            layout.left + layout.enable.left + 1,
+            layout.top + layout.enable.top + 1
+        ),
+        Some(Action::Enable)
+    );
+    assert_eq!(
+        layout.hit_picture(
+            layout.left + layout.dismiss.left + 1,
+            layout.top + layout.dismiss.top + 1
+        ),
+        Some(Action::Dismiss)
+    );
+}
+
+#[test]
+fn the_box_layout_holds_the_title_note_and_both_buttons() {
+    let layout = lay(96, 800, 600);
+    assert!(layout.height > 0);
+    buttons_usable(&layout);
     assert_eq!(layout.hit(0, 0), None);
+    assert_eq!(layout.hit_picture(0, 0), None);
     let drawn = ops(&layout, &Palette::DARK, None);
     let texts: Vec<_> = drawn
         .iter()
@@ -281,8 +331,107 @@ fn the_banner_layout_holds_the_title_note_and_both_buttons() {
             _ => None,
         })
         .collect();
-    assert!(texts.contains(&TITLE), "{texts:?}");
-    assert!(texts.contains(&NOTE), "{texts:?}");
+    let title = layout
+        .titles
+        .iter()
+        .map(|line| line.text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let note = layout
+        .notes
+        .iter()
+        .map(|line| line.text.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert_eq!(title, TITLE);
+    assert_eq!(note, NOTE);
     assert!(texts.contains(&ENABLE), "{texts:?}");
     assert!(texts.contains(&DISMISS), "{texts:?}");
+    assert!(
+        drawn.iter().any(|op| matches!(
+            op,
+            crate::strip::draw::Op::Rect { fill, .. } if *fill == Palette::DARK.accent
+        )),
+        "the box has a border"
+    );
+}
+
+#[test]
+fn the_box_is_compact_and_centred_in_a_normal_picture() {
+    let layout = lay(96, 800, 600);
+    assert!(
+        layout.width < 800,
+        "a full-width bar would be as wide as the picture"
+    );
+    assert!(layout.width <= Metrics::at(96).max_width);
+    centred(&layout, 800, 600);
+    assert!(
+        layout.top > 40,
+        "a bar at the top of the picture would sit at y=0"
+    );
+}
+
+#[test]
+fn a_narrow_picture_keeps_both_buttons_and_wraps_the_note() {
+    let layout = lay(96, 220, 400);
+    centred(&layout, 220, 400);
+    buttons_usable(&layout);
+    assert!(layout.notes.len() >= 2, "{:?}", layout.notes);
+    assert_eq!(
+        layout
+            .notes
+            .iter()
+            .map(|line| line.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" "),
+        NOTE
+    );
+    for line in layout.titles.iter().chain(layout.notes.iter()) {
+        assert!(inside_box(&layout, line.rect), "{:?}", line.rect);
+        assert!(
+            line.rect.right <= layout.width,
+            "{:?} is cut off",
+            line.text
+        );
+    }
+}
+
+#[test]
+fn a_short_picture_keeps_the_box_and_both_buttons_inside() {
+    let layout = lay(96, 640, 120);
+    centred(&layout, 640, 120);
+    buttons_usable(&layout);
+    assert!(layout.height <= 120);
+}
+
+#[test]
+fn several_dpi_values_keep_the_box_centred_and_inside() {
+    for dpi in DPIS {
+        let scale = dpi as i32;
+        let width = 800 * scale / 96;
+        let height = 600 * scale / 96;
+        let layout = lay(dpi, width, height);
+        centred(&layout, width, height);
+        buttons_usable(&layout);
+        assert!(layout.width < width, "dpi {dpi}");
+        let narrow = lay(dpi, 220 * scale / 96, 400 * scale / 96);
+        centred(&narrow, 220 * scale / 96, 400 * scale / 96);
+        buttons_usable(&narrow);
+    }
+}
+
+#[test]
+fn a_click_outside_the_box_in_picture_coordinates_misses_both_buttons() {
+    let layout = lay(96, 800, 600);
+    assert_eq!(layout.hit_picture(layout.left - 1, layout.top + 4), None);
+    assert_eq!(
+        layout.hit_picture(layout.left + layout.width, layout.top + 4),
+        None
+    );
+    assert_eq!(layout.hit_picture(layout.left + 4, layout.top - 1), None);
+    assert_eq!(
+        layout.hit_picture(4, 4),
+        None,
+        "the old bar put Enable near the top-left of the picture"
+    );
 }

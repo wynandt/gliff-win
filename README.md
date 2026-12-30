@@ -567,8 +567,8 @@ than 4096 pixels (upstream lists the last two as not built).
   settings* and tick *Send Win+L*: Windows lock shortcuts are then off while
   the window has the keyboard, and back 300 ms after it loses the keyboard
   (at once if you untick it). If Win+L locked Windows while the window had
-  the keyboard and *Send Win+L* was off, a one-time bar offers **Enable**
-  after you unlock. Windows takes a Win key as down before the client sees it,
+  the keyboard and *Send Win+L* was off, a one-time box in the centre of the
+  picture offers **Enable** after you unlock. Windows takes a Win key as down before the client sees it,
   so each time the client keeps a Win key's Up for the remote machine it also
   gives Windows an Up for that key; otherwise a plain key could act as a Win
   shortcut after the keyboard comes back. See
@@ -598,7 +598,9 @@ What is proven, and where. Numbers are from this repository's records.
   at 100, 125, 150 and 200%, 104 pictures, and judges each (no overlap, dot size, the
   Failed dot's red, names whole). `gwin-verify panel-shot` draws the failure
   panel for each of the fourteen failures at the same four scales, 56 pictures,
-  and judges them. Neither opens a window or touches input.
+  and judges them. `gwin-verify rescue-shot` draws the Win+L rescue box in a
+  normal and a narrow picture at the same four scales. None of them opens a
+  window or touches input.
 - **Hardware gates** on a real Windows 11 machine against a real
   `gliff-server`:
   - Keys and pointer (an earlier build): 40 of 40 key checks, 20 of 20 pointer clicks at 200%,

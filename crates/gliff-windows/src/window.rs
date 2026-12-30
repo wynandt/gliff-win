@@ -364,7 +364,7 @@ pub struct App {
     pub(crate) strip: StripWin,
     /// The failure panel over the picture of a tab that gave up.
     pub(crate) panel: PanelWin,
-    /// The one-time Win+L rescue banner over the top of the picture.
+    /// The one-time Win+L rescue box over the picture.
     pub(crate) rescue: RescueWin,
     prompt: Prompt,
     /// The tab whose panel Close hid, until it is shown again.
@@ -1310,16 +1310,22 @@ impl App {
         }
     }
 
-    /// Shows or hides the Win+L rescue banner.
+    /// Shows or hides the Win+L rescue box.
     fn sync_rescue(&mut self) {
         let top = i32::try_from(self.top()).unwrap_or(0);
-        let (width, _) = client_size(self.hwnd);
-        let width = i32::try_from(width).unwrap_or(0);
-        self.rescue
-            .show(self.prompt.showing(), (0, top, width, 0), self.dpi);
+        let (width, height) = client_size(self.hwnd);
+        let (width, height) = (
+            i32::try_from(width).unwrap_or(0),
+            i32::try_from(height).unwrap_or(0),
+        );
+        self.rescue.show(
+            self.prompt.showing(),
+            (0, top, width, (height - top).max(0)),
+            self.dpi,
+        );
     }
 
-    /// A click on the rescue banner.
+    /// A click on the rescue box.
     pub(crate) fn rescue_click(&mut self, x: i32, y: i32) {
         match self.rescue.click_at(x, y) {
             Some(crate::lock_rescue::Action::Enable) => {
@@ -2082,7 +2088,7 @@ impl App {
     }
 
     /// The main window gained or lost the keyboard: grab, prompt, and the
-    /// lock-rescue bar follow.
+    /// lock-rescue box follow.
     fn apply_keyboard_focus(&mut self, gained: bool) {
         self.note_grab_for_prompt();
         self.input.keyboard_focus(gained);
