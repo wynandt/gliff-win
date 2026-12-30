@@ -232,7 +232,7 @@ pub fn run(args: Args) -> ExitCode {
     };
     let rescue = match crate::rescue_win::create(hwnd) {
         Ok(rescue) => rescue,
-        Err(e) => return fail(&format!("lock rescue banner creation failed: {e}")),
+        Err(e) => return fail(&format!("lock rescue box creation failed: {e}")),
     };
     let client = window::client_size(hwnd);
     let presenter = match Presenter::new(hwnd, client, settings.adapter) {

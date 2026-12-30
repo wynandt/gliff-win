@@ -6,7 +6,7 @@ What exercises each surface. "Needs hardware" means a Windows machine and, where
 | --- | --- | --- |
 | Unit and integration tests | `cargo test --workspace --locked` inside `scripts/check` | No |
 | Held keys (model) | `formal/held-keys/run` inside `scripts/check` | No |
-| Tab strip and failure panel pictures | `gwin-verify strip-shot`, `gwin-verify panel-shot` | No. Drawing only; no window and no input |
+| Tab strip, failure panel, and Win+L rescue box pictures | `gwin-verify strip-shot`, `gwin-verify panel-shot`, `gwin-verify rescue-shot` | No. Drawing only; no window and no input |
 | Loopback client against the fake server | `.cursor/skills/verify-gliff-win/scripts/gwin-native.ps1` | A Windows machine. Not a live `gliff-server` |
 | Frames, CPU decode, SHA-256, headless monitor | `scripts/e2e.ps1` `frames-cpu` | Yes |
 | Resize of the client window and the headless output | `scripts/e2e.ps1` `resize` | Yes |

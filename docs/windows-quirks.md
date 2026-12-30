@@ -409,13 +409,13 @@ on either to lock a machine whose window has the keyboard.
 
 An older file may still have `send_win_l` under `[overrides."user@host"]`.
 Those leftovers still load and still decide for that machine. The first use
-of the menu switch (or the rescue bar's **Enable**) writes `super_l`,
+of the menu switch (or the rescue box's **Enable**) writes `super_l`,
 clears every leftover, and applies the new value to every machine.
 
 If Win+L locks Windows while the window held the keyboard and *Send Win+L*
-is off, a one-time bar appears after unlock. **Enable** turns the switch
-on. **Keep Ctrl+Alt+L** dismisses the bar for good
-(`win_l_prompt_dismissed = true`).
+is off, a one-time box appears in the centre of the picture after unlock.
+**Enable** turns the switch on. **Keep Ctrl+Alt+L** dismisses the box for
+good (`win_l_prompt_dismissed = true`).
 
 `--super-l registry` on the command line turns the switch on for every
 machine, and `--super-l chord` or `--super-l off` turns it off for every

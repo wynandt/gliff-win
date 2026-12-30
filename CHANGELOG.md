@@ -14,13 +14,14 @@ release, see [CONTRIBUTING.md](CONTRIBUTING.md#releasing).
   every current tab and every later host. `--super-l` still locks the menu
   row. An older `config.toml` that still has per-machine `send_win_l` under
   `[overrides."user@host"]` keeps loading; those leftovers still decide for
-  that machine until the menu switch or the rescue bar's **Enable** is used,
+  that machine until the menu switch or the rescue box's **Enable** is used,
   which clears them. The default stays off, so the client does not write
   `DisableLockWorkstation` until you opt in.
 - If Win+L locks Windows while the window held the keyboard and *Send Win+L*
-  is off, a one-time bar appears after unlock. **Enable** turns *Send Win+L*
-  on. **Keep Ctrl+Alt+L** writes `win_l_prompt_dismissed = true` and the bar
-  does not return. `--super-l` hides the bar.
+  is off, a one-time compact box appears centred over the picture after
+  unlock. **Enable** turns *Send Win+L* on. **Keep Ctrl+Alt+L** writes
+  `win_l_prompt_dismissed = true` and the box does not return. `--super-l`
+  hides the box.
 - A copy made on the host of one tab is now offered to the next tab you show.
   The originating tab is not offered that copy until it has been relayed.
   After a relay, returning to the originating tab, or losing the second tab,
