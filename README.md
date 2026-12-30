@@ -230,9 +230,12 @@ A remote clipboard copy stays on the Windows clipboard when you switch tabs,
 and is offered to the machine in the tab you switch to, except files and
 copies marked as secrets. The bytes are fetched from the owning session
 once before that offer, so the newly shown machine can paste them. If the
-fetch fails, nothing is offered. The session that supplied the copy is not
-offered it back. An empty clipboard offer from another tab cannot withdraw
-that copy; the owning tab can withdraw its own offer.
+fetch fails, nothing is offered. The tab that supplied the copy is not
+offered it back until that copy has been relayed. After a relay, returning
+to that tab, or losing the second tab, offers the held copy back so a
+machine opened under two addresses still pastes. An empty clipboard offer
+from another tab cannot withdraw that copy; the owning tab can withdraw
+its own offer.
 
 ### Stream statistics
 
