@@ -1,9 +1,19 @@
 use gliff_proto::ClipboardFile;
 
+use super::Bytes;
 use super::Debounce;
 use super::EchoGuard;
 use super::LocalChange;
+use super::NextOffer;
+use super::RelayPath;
+use super::RelayTraffic;
+use super::Scan;
+use super::SharedHost;
+use super::Source;
 use super::local_change;
+use super::next_offer;
+use super::relay_mimes;
+use super::relay_traffic;
 use super::remote_write;
 use crate::clip_formats::Render;
 use crate::clip_formats::WinFormat;
@@ -158,6 +168,202 @@ fn a_private_picture_is_not_offered() {
         local_change(&[WinFormat::Png, WinFormat::DibV5], true),
         LocalChange::Withdraw
     );
+}
+
+fn remote_rescan(bytes: Bytes, shown: Option<u32>) -> NextOffer {
+    next_offer(
+        Scan::Rescan,
+        Source::Remote { session: 1 },
+        bytes,
+        shown,
+        false,
+    )
+}
+
+#[test]
+fn a_held_copy_from_one_tab_is_offered_when_another_tab_is_shown() {
+    assert_eq!(remote_rescan(Bytes::Held, Some(2)), NextOffer::Relay);
+}
+
+#[test]
+fn a_promised_copy_is_fetched_before_it_is_offered_to_another_tab() {
+    assert_eq!(
+        remote_rescan(Bytes::Promised, Some(2)),
+        NextOffer::Materialize
+    );
+}
+
+#[test]
+fn a_copy_the_owner_could_not_supply_is_not_offered() {
+    assert_eq!(remote_rescan(Bytes::Missing, Some(2)), NextOffer::Skip);
+}
+
+#[test]
+fn a_session_is_never_offered_its_own_remote_copy() {
+    assert_eq!(remote_rescan(Bytes::Held, Some(1)), NextOffer::Skip);
+    assert_eq!(remote_rescan(Bytes::Promised, Some(1)), NextOffer::Skip);
+    assert_eq!(
+        next_offer(
+            Scan::Rescan,
+            Source::Remote { session: 1 },
+            Bytes::Held,
+            Some(1),
+            true,
+        ),
+        NextOffer::Restore,
+        "after a relay the originating tab is offered the held copy again"
+    );
+    assert_eq!(
+        next_offer(
+            Scan::Change,
+            Source::Remote { session: 1 },
+            Bytes::Promised,
+            Some(1),
+            false,
+        ),
+        NextOffer::Skip
+    );
+}
+
+#[test]
+fn a_local_copy_is_offered_on_a_change_and_on_a_rescan() {
+    assert_eq!(
+        next_offer(Scan::Change, Source::Local, Bytes::Held, Some(2), false),
+        NextOffer::Local
+    );
+    assert_eq!(
+        next_offer(Scan::Rescan, Source::Local, Bytes::Held, Some(2), false),
+        NextOffer::Local
+    );
+}
+
+#[test]
+fn a_rescan_with_nothing_shown_offers_nothing_from_a_remote_copy() {
+    assert_eq!(remote_rescan(Bytes::Held, None), NextOffer::Skip);
+    assert_eq!(remote_rescan(Bytes::Promised, None), NextOffer::Skip);
+}
+
+#[test]
+fn offering_a_promised_copy_storms_when_the_owner_cannot_serve() {
+    assert_eq!(
+        relay_traffic(RelayPath::AdvertisePromises, Bytes::Promised, false, 3),
+        RelayTraffic {
+            offers: 1,
+            owner_fetches: 3,
+            refusals: 3,
+            served: 0,
+        },
+        "each host request fetches the owner and is refused"
+    );
+}
+
+#[test]
+fn a_failed_fetch_before_the_offer_does_not_storm() {
+    assert_eq!(
+        relay_traffic(RelayPath::FetchThenOffer, Bytes::Promised, false, 3),
+        RelayTraffic {
+            offers: 0,
+            owner_fetches: 1,
+            refusals: 0,
+            served: 0,
+        }
+    );
+}
+
+#[test]
+fn a_successful_fetch_before_the_offer_serves_the_other_tab() {
+    assert_eq!(
+        relay_traffic(RelayPath::FetchThenOffer, Bytes::Promised, true, 3),
+        RelayTraffic {
+            offers: 1,
+            owner_fetches: 1,
+            refusals: 0,
+            served: 3,
+        },
+        "the other tab is served from the held bytes, with no further owner fetch"
+    );
+}
+
+#[test]
+fn a_shared_host_copy_still_pastes_after_returning_to_the_first_tab() {
+    let mut host = SharedHost::two_tabs(0);
+    host.host_copied();
+    host.show(1);
+    assert!(
+        host.host_can_paste(),
+        "the second tab is offered the held copy"
+    );
+    assert_eq!(host.owner_fetches(), 1);
+    host.show(0);
+    assert!(
+        host.host_can_paste(),
+        "returning to the first tab must leave a live source on the shared host"
+    );
+    assert_eq!(
+        host.owner_fetches(),
+        1,
+        "the owner is fetched once per copy"
+    );
+}
+
+#[test]
+fn a_newer_shared_host_copy_replaces_the_relayed_one() {
+    let mut host = SharedHost::two_tabs(0);
+    host.host_copied();
+    host.show(1);
+    host.host_copied();
+    assert!(host.host_can_paste());
+    assert_eq!(
+        host.owner_fetches(),
+        1,
+        "a newer host copy does not fetch the old owner again by itself"
+    );
+}
+
+#[test]
+fn a_shared_host_copy_still_pastes_when_the_second_session_drops() {
+    let mut host = SharedHost::two_tabs(0);
+    host.host_copied();
+    host.show(1);
+    host.drop_session(1);
+    assert!(
+        host.host_can_paste(),
+        "dropping the second session must restore a live source on the shared host"
+    );
+    assert_eq!(host.owner_fetches(), 1);
+}
+
+#[test]
+fn a_held_copy_is_served_without_fetching_the_owner_again() {
+    assert_eq!(
+        relay_traffic(RelayPath::FetchThenOffer, Bytes::Held, false, 3),
+        RelayTraffic {
+            offers: 1,
+            owner_fetches: 0,
+            refusals: 0,
+            served: 3,
+        },
+        "same-host: the owner can no longer serve, and the held bytes still can"
+    );
+}
+
+#[test]
+fn text_from_another_tab_is_relayed_and_files_and_secrets_are_not() {
+    let text = relay_mimes(&strings(&["text/plain"]), false);
+    assert!(
+        text.iter().any(|mime| mime.starts_with("text/plain")),
+        "text is offered: {text:?}"
+    );
+    assert_eq!(
+        relay_mimes(&strings(&["text/plain", "text/uri-list"]), false),
+        text,
+        "a tab switch must not list the other host's files"
+    );
+    assert!(
+        relay_mimes(&strings(&["text/uri-list"]), false).is_empty(),
+        "a files-only copy has nothing to offer without listing files"
+    );
+    assert!(relay_mimes(&strings(&["text/plain", "x-kde-passwordManagerHint"]), true).is_empty());
 }
 
 #[test]

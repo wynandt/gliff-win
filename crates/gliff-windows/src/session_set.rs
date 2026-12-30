@@ -144,6 +144,7 @@ impl ClipSide for HubClip {
 
     fn gone(&mut self, session: SessionId) {
         self.hub.session_gone(session);
+        (self.rescan)();
     }
 
     fn set_sharing(&mut self, session: SessionId, share: bool) {

@@ -70,7 +70,7 @@ For vulnerability reporting, supported versions, and disclosure policy, see [SEC
 - **Physical access:** Attacks requiring physical access to the Windows machine or to an unlocked remote Linux machine's monitors/keyboard.
 - **User-chosen SSH or client options:** Honor explicit user configuration (`--ssh`, `~/.ssh/config` `ProxyCommand`/`LocalCommand`, `--clipboard-history`, `--injected-keys forward`, *Send Win+L*). Do not add a second transport crypto layer or override OpenSSH's own config.
 - **Remote Linux host and upstream server security:** Hardening `sshd`, Hyprland, or `gliff-server` belongs on the Linux host and upstream in [omacom/gliff](https://github.com/omacom/gliff).
-- **Interactive paste gates for trusted hosts:** Once clipboard sharing is enabled for a machine, remote offers/requests within protocol caps are expected; the control for untrusted hosts is `--no-clipboard` (or unticking *Share clipboard*).
+- **Interactive paste gates for trusted hosts:** Once clipboard sharing is enabled for a machine, remote offers/requests within protocol caps are expected, including formats advertised after a tab switch from a copy made on another connected machine; the control for untrusted hosts is `--no-clipboard` (or unticking *Share clipboard*).
 - **Speculative memory zeroization / anti-forensics:** Do not add custom zeroizing wrappers or allocators around video frames, UI strings, or config structs unless tied to a concrete threat above.
 
 ## Handling security issues

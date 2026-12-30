@@ -84,6 +84,9 @@ pub struct ClipRouter {
     /// Running sessions whose sharing was turned off: they get nothing from
     /// the clipboard and give it nothing.
     off: BTreeSet<SessionId>,
+    /// The current remote copy has been offered to a tab other than its
+    /// owner. A later rescan may restore the held bytes to the owner.
+    relayed: bool,
     /// Transfer ids as engines number them, to one id for the Windows side.
     to_global: HashMap<(SessionId, u32), u32>,
     from_global: HashMap<u32, (SessionId, u32)>,
@@ -120,6 +123,7 @@ impl ClipRouter {
         let withdraw_remote = self.owner == Some(session);
         if withdraw_remote {
             self.owner = None;
+            self.relayed = false;
         }
         Gone { withdraw_remote }
     }
@@ -137,6 +141,7 @@ impl ClipRouter {
         let withdraw_remote = self.owner == Some(session);
         if withdraw_remote {
             self.owner = None;
+            self.relayed = false;
         }
         Gone { withdraw_remote }
     }
@@ -162,6 +167,36 @@ impl ClipRouter {
             .filter(|shown| self.running.contains(shown) && !self.off.contains(shown))
     }
 
+    /// Who may receive a copy the clipboard still holds from another
+    /// session: the shown sharing session, unless that session owns the copy
+    /// and the copy has not been relayed. After a relay, the originating
+    /// tab is offered the held bytes again. When no tab is shown, the owner
+    /// is offered them so a shared host clipboard still has a source.
+    pub fn relay_target(&self) -> Option<SessionId> {
+        let owner = self.fetch_target()?;
+        let shown = self.offer_target();
+        match crate::clip_core::next_offer(
+            crate::clip_core::Scan::Rescan,
+            crate::clip_core::Source::Remote {
+                session: owner.get(),
+            },
+            crate::clip_core::Bytes::Held,
+            shown.map(SessionId::get),
+            self.relayed,
+        ) {
+            crate::clip_core::NextOffer::Relay => shown,
+            crate::clip_core::NextOffer::Restore => shown.or(Some(owner)),
+            crate::clip_core::NextOffer::Skip
+            | crate::clip_core::NextOffer::Local
+            | crate::clip_core::NextOffer::Materialize => None,
+        }
+    }
+
+    /// Records that the held copy was offered to a tab other than its owner.
+    pub fn mark_relayed(&mut self) {
+        self.relayed = true;
+    }
+
     /// Who answers a paste: the session that owns the remote offer on the
     /// clipboard.
     pub fn fetch_target(&self) -> Option<SessionId> {
@@ -176,6 +211,7 @@ impl ClipRouter {
             return false;
         }
         self.owner = if empty { None } else { Some(from) };
+        self.relayed = false;
         true
     }
 
@@ -183,6 +219,7 @@ impl ClipRouter {
     /// if it shares (the others were revoked).
     pub fn read_local_allowed(&self, from: SessionId) -> bool {
         self.shares(from)
+            || (self.shown.is_none() && self.relayed && self.fetch_target() == Some(from))
     }
 
     /// The id the Windows side sees for an engine's transfer.

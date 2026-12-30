@@ -520,7 +520,9 @@ behaviour:
   without opening the clipboard, because the requester holds it open.
   `WM_RENDERALLFORMATS` arrives when the owner exits. The client runs its
   clipboard window on its own thread, so a render that waits for the network
-  blocks that thread and the program that asked, not the picture.
+  blocks that thread and the program that asked, not the picture. A tab
+  switch fills those promises first: the owner is fetched once, the bodies
+  are written with the clipboard open, and only then is the copy offered.
 - **Change notification** comes from `AddClipboardFormatListener` on a
   message-only window.
 - **Synthesized formats.** Windows makes `CF_TEXT` from `CF_UNICODETEXT`, and

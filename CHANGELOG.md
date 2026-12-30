@@ -22,6 +22,12 @@ release, see [CONTRIBUTING.md](CONTRIBUTING.md#releasing).
   availability checks, falling back quietly to light menus and logging one
   diagnostic line when unavailable.
   (Addresses [#172](https://github.com/wynandt/gliff-win/issues/172))
+- A copy made on the host of one tab is now offered to the next tab you show.
+  The originating tab is not offered that copy until it has been relayed.
+  After a relay, returning to the originating tab, or losing the second tab,
+  offers the held copy back, so two tabs on the same machine still paste.
+  Files and password-manager secrets are not passed on.
+  (Addresses [#122](https://github.com/wynandt/gliff-win/issues/122))
 - *Send Win+L* is one switch for every machine. Turning it on or off writes
   `super_l` in `[settings]` (`registry` or `chord`) and applies at once to
   every current tab and every later host. `--super-l` still locks the menu
