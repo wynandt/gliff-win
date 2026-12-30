@@ -81,6 +81,14 @@ pub enum Command {
         /// so it can refuse a read for an offer it has since moved past.
         generation: u64,
     },
+    /// Another session's remote copy is still on the clipboard, and the tab
+    /// shown now may receive its non-file flavours. The hub turns this into
+    /// a [`Command::LocalOffer`] for the shown session, unless that session
+    /// owns the copy.
+    RelayOffer {
+        mime_types: Vec<String>,
+        generation: u64,
+    },
     /// An application pastes `mime_type` from the remote offer with `serial`.
     FetchMime {
         mime_type: String,
@@ -318,6 +326,10 @@ impl Engine {
                 files,
                 generation,
             } => self.local_offer(mime_types, files, generation),
+            Command::RelayOffer {
+                mime_types,
+                generation,
+            } => self.local_offer(mime_types, Default::default(), generation),
             Command::FetchMime {
                 mime_type,
                 serial,

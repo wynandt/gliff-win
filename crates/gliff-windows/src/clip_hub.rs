@@ -6,16 +6,18 @@
 //! The hub sits between them and applies [`ClipRouter`]'s rules:
 //!
 //! - Commands from the Windows thread are sent on to the right engines
-//!   (`RevokeLocal` to all, `LocalOffer` to the shown one, a paste to the
+//!   (`RevokeLocal` to all, `LocalOffer` to the shown one, `RelayOffer` to
+//!   the shown one unless that session owns the copy, a paste to the
 //!   owner of the offer on the clipboard, a cancel to the engine that numbered
 //!   the transfer, `SawServerOffer` to the engine whose offer was seen).
 //! - Events from an engine pass through a per-session [`Host`] that drops a
 //!   background session's remote offer, refuses its read of the local
 //!   clipboard, and gives its transfers ids that do not clash.
 //!
-//! The echo guard of the Windows thread is untouched: what a remote offer
-//! wrote to the clipboard is never sent back out, so a copy made in one tab is
-//! not offered to another on a switch.
+//! The echo guard of the Windows thread still recognises this client's own
+//! writes. A change of that write is not offered back. On a tab switch the
+//! Windows thread asks to relay the held remote copy; the hub offers it to
+//! the session shown now unless that session owns the copy.
 
 use std::collections::HashMap;
 use std::collections::VecDeque;
@@ -197,6 +199,21 @@ fn dispatch(shared: &Shared, mut output: UnboundedReceiver<EngineIn>) {
             offer @ Command::LocalOffer { .. } => {
                 if let Some(session) = state.router.offer_target() {
                     state.send(session, offer);
+                }
+            }
+            Command::RelayOffer {
+                mime_types,
+                generation,
+            } => {
+                if let Some(session) = state.router.relay_target() {
+                    state.send(
+                        session,
+                        Command::LocalOffer {
+                            mime_types,
+                            files: Default::default(),
+                            generation,
+                        },
+                    );
                 }
             }
             fetch @ (Command::FetchMime { .. } | Command::FetchFiles { .. }) => {

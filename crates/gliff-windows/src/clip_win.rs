@@ -10,6 +10,9 @@
 //! What this thread does, in order of a copy:
 //! - A program on Windows copies: `WM_CLIPBOARDUPDATE`, debounced 50 ms, the
 //!   echo guard, the formats read, an offer sent to the engine.
+//! - A tab is shown: `WM_APP_RESCAN`. A local copy is offered as above. A
+//!   remote copy this window still holds is relayed without files, and the
+//!   hub withholds it from the session that supplied it.
 //! - The other machine copies: a `HostEvent::RemoteOffer` writes the formats
 //!   as promises (`SetClipboardData(format, NULL)`) plus the marker and, by
 //!   default, the formats that keep the copy out of history and sync.
@@ -236,6 +239,8 @@ fn hwnd_of(value: isize) -> HWND {
 struct Remote {
     serial: u32,
     write: RemoteWrite,
+    mime_types: Vec<String>,
+    sensitive: bool,
 }
 
 struct State {
@@ -250,6 +255,9 @@ struct State {
     /// clipboard's sequence number when it was read.
     generation: u64,
     local_sequence: u32,
+    /// A tab switch (or sharing turned back on) asked for a rescan. Distinct
+    /// from `WM_CLIPBOARDUPDATE`, which must not relay this client's write.
+    rescan: bool,
 }
 
 thread_local! {
@@ -300,6 +308,7 @@ fn thread_main(
             remote: None,
             generation: 0,
             local_sequence: 0,
+            rescan: false,
         });
     });
     let _ = ready.send(Ok(hwnd.0 as isize));
@@ -344,7 +353,8 @@ fn create_window() -> windows::core::Result<HWND> {
 
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
-        WM_CLIPBOARDUPDATE | WM_APP_RESCAN => on_update(hwnd),
+        WM_CLIPBOARDUPDATE => on_update(hwnd, false),
+        WM_APP_RESCAN => on_update(hwnd, true),
         WM_TIMER if wparam.0 == DEBOUNCE_TIMER => on_timer(hwnd),
         WM_APP_HOST => on_host_events(hwnd),
         WM_RENDERFORMAT => render_requested(wparam.0 as u32),
@@ -509,8 +519,14 @@ fn owner_is(hwnd: HWND) -> bool {
     unsafe { GetClipboardOwner() }.is_ok_and(|owner| owner == hwnd)
 }
 
-fn on_update(hwnd: HWND) {
-    if with_state(|state| state.debounce.update()) == Some(true) {
+fn on_update(hwnd: HWND, rescan: bool) {
+    if with_state(|state| {
+        if rescan {
+            state.rescan = true;
+        }
+        state.debounce.update()
+    }) == Some(true)
+    {
         arm_timer(hwnd, DEBOUNCE_MS);
     }
 }
@@ -539,7 +555,11 @@ fn local_changed(hwnd: HWND) {
         return;
     };
     clip_log::emit(Log::LocalChange { sequence, own });
+    let rescan = with_state(|state| std::mem::replace(&mut state.rescan, false)).unwrap_or(false);
     if own != Own::No {
+        if rescan {
+            relay_held(sequence);
+        }
         return;
     }
     let Some(clipboard) = open(hwnd) else {
@@ -685,9 +705,33 @@ fn on_host_events(hwnd: HWND) {
 fn remote_offered(hwnd: HWND, serial: u32, mimes: &[String], files: &[ClipboardFile]) {
     let allow_history = with_state(|state| state.allow_history).unwrap_or(false);
     match clip_core::remote_write(mimes, files, allow_history) {
-        Some(write) => put_remote(hwnd, serial, write),
+        Some(write) => put_remote(hwnd, serial, mimes, write),
         None => clear_if_ours(hwnd, serial),
     }
+}
+
+/// Offers the remote copy this window still holds, without listing files.
+fn relay_held(sequence: u32) {
+    let Some((input, generation, mime_types)) = with_state(|state| {
+        let remote = state.remote.as_ref()?;
+        let mime_types = clip_core::relay_mimes(&remote.mime_types, remote.sensitive);
+        if mime_types.is_empty() {
+            return None;
+        }
+        state.generation += 1;
+        state.local_sequence = sequence;
+        Some((state.input.clone(), state.generation, mime_types))
+    })
+    .flatten() else {
+        return;
+    };
+    let _ = input.send(EngineIn::Command(Command::RevokeLocal(
+        RevokeWhy::LocalChange,
+    )));
+    let _ = input.send(EngineIn::Command(Command::RelayOffer {
+        mime_types,
+        generation,
+    }));
 }
 
 /// An offer with nothing Windows can use: take back the promises, if they
@@ -717,7 +761,7 @@ fn clear_if_ours(hwnd: HWND, serial: u32) {
 }
 
 /// Promises the formats of a remote offer on the clipboard.
-fn put_remote(hwnd: HWND, serial: u32, write: RemoteWrite) {
+fn put_remote(hwnd: HWND, serial: u32, mime_types: &[String], write: RemoteWrite) {
     let Some(clipboard) = open(hwnd) else {
         clip_log::emit(Log::Busy {
             at: BusyAt::PutRemote,
@@ -730,7 +774,14 @@ fn put_remote(hwnd: HWND, serial: u32, write: RemoteWrite) {
     let plans = write.plans.clone();
     let files = write.files;
     let private = write.private;
-    with_state(|state| state.remote = Some(Remote { serial, write }));
+    with_state(|state| {
+        state.remote = Some(Remote {
+            serial,
+            write,
+            mime_types: mime_types.to_vec(),
+            sensitive: clip_formats::remote_is_sensitive(mime_types),
+        });
+    });
     for plan in &plans {
         promise(&clipboard, format_id(&plan.format));
     }

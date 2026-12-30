@@ -77,7 +77,7 @@ fn kinds(rx: &mut mpsc::UnboundedReceiver<EngineIn>) -> Vec<&'static str> {
     while let Ok(message) = rx.try_recv() {
         out.push(match message {
             EngineIn::Command(Command::RevokeLocal(_)) => "revoke",
-            EngineIn::Command(Command::LocalOffer { .. }) => "offer",
+            EngineIn::Command(Command::LocalOffer { .. } | Command::RelayOffer { .. }) => "offer",
             EngineIn::Command(Command::FetchMime { .. }) => "fetch",
             EngineIn::Command(Command::FetchFiles { .. }) => "fetch-files",
             EngineIn::Command(Command::CancelTransfer(_)) => "cancel",
@@ -166,6 +166,66 @@ fn after_a_switch_the_new_shown_engine_gets_the_offer() {
     assert_eq!(
         drained(&mut fx),
         [vec!["revoke"], vec!["revoke"], vec!["revoke", "offer"]]
+    );
+}
+
+fn relay(fixture: &Fixture) {
+    fixture
+        .input
+        .send(EngineIn::Command(Command::RevokeLocal(
+            RevokeWhy::LocalChange,
+        )))
+        .expect("send");
+    fixture
+        .input
+        .send(EngineIn::Command(Command::RelayOffer {
+            mime_types: vec!["text/plain".to_owned()],
+            generation: 1,
+        }))
+        .expect("send");
+}
+
+#[test]
+fn a_copy_from_one_tab_is_offered_to_the_tab_shown_next() {
+    let mut fx = fixture(1);
+    offer(&fx.hosts[0], "text/plain");
+    fx.hub.show(Some(SessionId::from_raw(2)));
+    relay(&fx);
+    assert_eq!(
+        drained(&mut fx),
+        [vec!["revoke"], vec!["revoke", "offer"], vec!["revoke"]]
+    );
+}
+
+#[test]
+fn a_session_is_never_offered_its_own_remote_copy() {
+    let mut fx = fixture(1);
+    offer(&fx.hosts[0], "text/plain");
+    relay(&fx);
+    assert_eq!(
+        drained(&mut fx),
+        [vec!["revoke"], vec!["revoke"], vec!["revoke"]],
+        "the owning session must not receive its own copy back"
+    );
+    fx.hub.show(Some(SessionId::from_raw(2)));
+    fx.hub.show(Some(SessionId::from_raw(1)));
+    relay(&fx);
+    assert_eq!(
+        drained(&mut fx),
+        [vec!["revoke"], vec!["revoke"], vec!["revoke"]],
+        "switching back to the owner still does not echo"
+    );
+}
+
+#[test]
+fn a_local_copy_still_goes_to_the_shown_session_after_a_remote_copy() {
+    let mut fx = fixture(1);
+    offer(&fx.hosts[0], "text/plain");
+    fx.hub.show(Some(SessionId::from_raw(2)));
+    local_change(&fx);
+    assert_eq!(
+        drained(&mut fx),
+        [vec!["revoke"], vec!["revoke", "offer"], vec!["revoke"]]
     );
 }
 
