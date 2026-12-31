@@ -630,8 +630,14 @@ To run the checks yourself:
 ```
 scripts/check              # lints, held-keys, fmt, clippy, tests, then the Windows clippy and release build
 scripts/check --host-only  # the same without the Windows steps
+scripts/check-known-issues # fail if KNOWN-ISSUES.md or docs/ present a closed GitHub issue as open
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\e2e.ps1 -Host user@linux-host -Client .\target\release\gliff-windows.exe
 ```
+
+`scripts/check-known-issues` reads KNOWN-ISSUES.md and `docs/`, asks GitHub
+whether each issue those pages present as open or known is still open, and
+fails naming every closed one with file and line. The release workflow runs
+it before anything is built.
 
 ## More
 

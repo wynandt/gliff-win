@@ -1,0 +1,492 @@
+#!/usr/bin/env python3
+"""Fails when KNOWN-ISSUES.md or docs/ presents a closed GitHub issue as open.
+
+The rule, kept narrow so a historical mention does not fail a release:
+
+A this-repo issue reference counts as presented as open or known when any of
+these is true, and the surrounding item does not say the issue is closed:
+
+1. It sits in KNOWN-ISSUES.md. That file is the known-issues list.
+2. It sits under a heading whose text contains "open issue" or "open issues".
+3. Its list item or paragraph uses an open-status phrase: "stays open",
+   "still open", "remains open", or "open issue".
+
+A reference does not count when:
+
+- The item says the issue is closed, fixed, or resolved ("closed as not
+  reproduced").
+- The heading is a fixed, closed, or history section.
+- It names another repository (omacom/gliff#210, a /pull/ URL, or
+  "pull request #N").
+- It is a Markdown heading anchor (#scale, #2-create-a-key).
+- It is only "Part of #N" with no open-status phrase and no open-issue
+  heading. That form records which issue the work belonged to.
+
+Each counted number is looked up on GitHub. A closed issue fails the check
+and is named with file and line. A missing issue, a network error, a bad
+token, or a rate limit also fails: the check never passes by skipping GitHub.
+
+Needs the network and gh. GH_TOKEN or GITHUB_TOKEN is used when set.
+
+Usage: scripts/check-known-issues              scan this repository
+       scripts/check-known-issues --root DIR   scan DIR/KNOWN-ISSUES.md and DIR/docs
+       scripts/check-known-issues --self-test  parser tests; no network
+       scripts/check-known-issues --help
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+OPEN_PHRASE = re.compile(
+    r"\b(?:stays open|still open|remains open|open issues?)\b",
+    re.IGNORECASE,
+)
+CLOSED_PHRASE = re.compile(
+    r"\b(?:closed|fixed|resolved)\b",
+    re.IGNORECASE,
+)
+OPEN_HEADING = re.compile(r"\bopen issues?\b", re.IGNORECASE)
+CLOSED_HEADING = re.compile(r"\b(?:fixed|closed|history|changelog)\b", re.IGNORECASE)
+HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
+LIST_ITEM = re.compile(r"^(\s*)([-*+]|\d+\.)\s+")
+FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
+PULL_URL = re.compile(r"/pull/\d+")
+PULL_PHRASE = re.compile(r"\bpull requests?\s+#\d+", re.IGNORECASE)
+ISSUE_URL = re.compile(
+    r"https?://github\.com/([^/\s]+)/([^/\s]+)/issues/(\d+)",
+    re.IGNORECASE,
+)
+QUALIFIED = re.compile(r"(?<![\w./-])([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)#(\d+)\b")
+BARE = re.compile(r"(?<![\w/#-])#(\d+)(?![\w-])")
+REPO_LINE = re.compile(
+    r'^repository\s*=\s*"https://github\.com/([^"/]+/[^"/]+)"',
+    re.MULTILINE,
+)
+
+
+def repo_from_cargo(root: Path) -> str:
+    cargo = root / "Cargo.toml"
+    if cargo.is_file():
+        match = REPO_LINE.search(cargo.read_text(encoding="utf-8"))
+        if match:
+            return match.group(1).removesuffix(".git")
+    env = os.environ.get("GITHUB_REPOSITORY", "").strip()
+    if env:
+        return env
+    raise SystemExit("check-known-issues: cannot tell which GitHub repository to query")
+
+
+def markdown_files(root: Path) -> list[Path]:
+    files: list[Path] = []
+    known = root / "KNOWN-ISSUES.md"
+    if known.is_file():
+        files.append(known)
+    docs = root / "docs"
+    if docs.is_dir():
+        files.extend(sorted(p for p in docs.rglob("*.md") if p.is_file()))
+    return files
+
+
+def strip_fences(lines: list[str]) -> list[tuple[int, str]]:
+    kept: list[tuple[int, str]] = []
+    fence = None
+    for number, line in enumerate(lines, 1):
+        match = FENCE.match(line)
+        if match:
+            marker = match.group(1)[0]
+            if fence is None:
+                fence = marker
+                continue
+            if fence == marker:
+                fence = None
+                continue
+        if fence is None:
+            kept.append((number, line))
+    return kept
+
+
+def blocks_of(text: str) -> list[dict]:
+    """Split Markdown into heading-scoped items and paragraphs."""
+    lines = strip_fences(text.splitlines())
+    blocks: list[dict] = []
+    heading = ""
+    current: dict | None = None
+
+    def flush() -> None:
+        nonlocal current
+        if current is not None:
+            blocks.append(current)
+            current = None
+
+    for number, line in lines:
+        heading_match = HEADING.match(line)
+        if heading_match:
+            flush()
+            heading = heading_match.group(2)
+            continue
+        if not line.strip():
+            flush()
+            continue
+        item_match = LIST_ITEM.match(line)
+        if item_match:
+            flush()
+            current = {
+                "heading": heading,
+                "start": number,
+                "lines": [(number, line)],
+            }
+            continue
+        if current is None:
+            current = {
+                "heading": heading,
+                "start": number,
+                "lines": [(number, line)],
+            }
+        else:
+            current["lines"].append((number, line))
+    flush()
+    return blocks
+
+
+def this_repo_issues(text: str, repo: str) -> list[tuple[int, int]]:
+    """Return (offset, issue_number) for this-repo issue references in text."""
+    owner, name = repo.split("/", 1)
+    found: list[tuple[int, int]] = []
+    covered: list[tuple[int, int]] = []
+
+    def take(start: int, end: int, number: int) -> None:
+        found.append((start, number))
+        covered.append((start, end))
+
+    for match in ISSUE_URL.finditer(text):
+        if match.group(1).lower() == owner.lower() and match.group(2).lower() == name.lower():
+            take(match.start(), match.end(), int(match.group(3)))
+        else:
+            covered.append((match.start(), match.end()))
+
+    for match in PULL_URL.finditer(text):
+        covered.append((match.start(), match.end()))
+    for match in PULL_PHRASE.finditer(text):
+        covered.append((match.start(), match.end()))
+
+    for match in QUALIFIED.finditer(text):
+        if match.group(1).lower() == owner.lower() and match.group(2).lower() == name.lower():
+            take(match.start(), match.end(), int(match.group(3)))
+        else:
+            covered.append((match.start(), match.end()))
+
+    def overlapped(start: int, end: int) -> bool:
+        return any(start < other_end and end > other_start for other_start, other_end in covered)
+
+    for match in BARE.finditer(text):
+        if not overlapped(match.start(), match.end()):
+            take(match.start(), match.end(), int(match.group(1)))
+    found.sort()
+    return found
+
+
+def item_says_closed(text: str) -> bool:
+    return bool(CLOSED_PHRASE.search(text))
+
+
+def presented_as_open(path: Path, heading: str, text: str) -> bool:
+    if CLOSED_HEADING.search(heading):
+        return False
+    if item_says_closed(text):
+        return False
+    if path.name == "KNOWN-ISSUES.md":
+        return True
+    if OPEN_HEADING.search(heading):
+        return True
+    if OPEN_PHRASE.search(text):
+        return True
+    return False
+
+
+def collect_refs(root: Path, repo: str) -> list[tuple[str, int, int]]:
+    """Return (relative_path, line, issue_number) presented as open or known."""
+    refs: list[tuple[str, int, int]] = []
+    seen: set[tuple[str, int, int]] = set()
+    for path in markdown_files(root):
+        rel = path.relative_to(root).as_posix()
+        text = path.read_text(encoding="utf-8")
+        for block in blocks_of(text):
+            block_text = "\n".join(line for _, line in block["lines"])
+            if not presented_as_open(path, block["heading"], block_text):
+                continue
+            # Map each character offset in the joined block back to a file line.
+            offsets: list[tuple[int, int]] = []
+            cursor = 0
+            for line_no, line in block["lines"]:
+                offsets.append((cursor, line_no))
+                cursor += len(line) + 1
+            for offset, number in this_repo_issues(block_text, repo):
+                line_no = block["start"]
+                for start, candidate in offsets:
+                    if start <= offset:
+                        line_no = candidate
+                    else:
+                        break
+                key = (rel, line_no, number)
+                if key not in seen:
+                    seen.add(key)
+                    refs.append(key)
+    return refs
+
+
+def gh_env() -> dict[str, str]:
+    env = os.environ.copy()
+    token = env.get("GH_TOKEN") or env.get("GITHUB_TOKEN")
+    if token:
+        env["GH_TOKEN"] = token
+    return env
+
+
+def lookup_issue(repo: str, number: int) -> str:
+    """Return 'open' or 'closed'. Raise RuntimeError on any GitHub failure."""
+    try:
+        proc = subprocess.run(
+            [
+                "gh",
+                "api",
+                "--include",
+                f"repos/{repo}/issues/{number}",
+            ],
+            capture_output=True,
+            text=True,
+            env=gh_env(),
+            timeout=30,
+        )
+    except FileNotFoundError as exc:
+        raise RuntimeError("gh is not installed") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise RuntimeError(f"timed out asking GitHub for {repo}#{number}") from exc
+
+    raw = proc.stdout
+    header, _, body = raw.partition("\r\n\r\n")
+    if not body:
+        header, _, body = raw.partition("\n\n")
+    status = None
+    for line in header.splitlines():
+        if line.upper().startswith("HTTP/"):
+            parts = line.split()
+            if len(parts) >= 2 and parts[1].isdigit():
+                status = int(parts[1])
+    remaining = None
+    for line in header.splitlines():
+        if line.lower().startswith("x-ratelimit-remaining:"):
+            remaining = line.split(":", 1)[1].strip()
+
+    if proc.returncode != 0 or status is None or status >= 400:
+        detail = (proc.stderr or body or raw).strip() or f"exit {proc.returncode}"
+        if status == 403 or status == 429 or (remaining == "0"):
+            raise RuntimeError(
+                f"GitHub rate limit or refused token while reading {repo}#{number}: {detail}"
+            )
+        if status == 401:
+            raise RuntimeError(f"GitHub rejected the token while reading {repo}#{number}: {detail}")
+        if status == 404:
+            raise RuntimeError(f"GitHub has no issue {repo}#{number}: {detail}")
+        raise RuntimeError(
+            f"cannot read {repo}#{number} from GitHub"
+            + (f" (HTTP {status})" if status else "")
+            + f": {detail}"
+        )
+
+    try:
+        payload = json.loads(body)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"GitHub returned non-JSON for {repo}#{number}") from exc
+    state = payload.get("state")
+    if state not in ("open", "closed"):
+        raise RuntimeError(f"GitHub returned no state for {repo}#{number}")
+    return state
+
+
+def check(root: Path) -> int:
+    repo = repo_from_cargo(root)
+    refs = collect_refs(root, repo)
+    if not refs:
+        print("check-known-issues: no issue presented as open or known")
+        return 0
+
+    states: dict[int, str] = {}
+    try:
+        for _, _, number in refs:
+            if number not in states:
+                states[number] = lookup_issue(repo, number)
+    except RuntimeError as exc:
+        print(f"check-known-issues: {exc}", file=sys.stderr)
+        print(
+            "check-known-issues: refusing to pass without GitHub issue state",
+            file=sys.stderr,
+        )
+        return 2
+
+    stale = [(path, line, number) for path, line, number in refs if states[number] == "closed"]
+    if stale:
+        print(
+            "check-known-issues: closed issues are still presented as open or known:",
+            file=sys.stderr,
+        )
+        for path, line, number in stale:
+            print(f"  {path}:{line}: #{number} is closed", file=sys.stderr)
+        return 1
+
+    unique = sorted({number for _, _, number in refs})
+    print(
+        "check-known-issues: "
+        + ", ".join(f"#{n}" for n in unique)
+        + " presented as open or known, all open on GitHub"
+    )
+    return 0
+
+
+def self_test() -> int:
+    repo = "wynandt/gliff-win"
+    failures = 0
+
+    def expect(name: str, got, want) -> None:
+        nonlocal failures
+        if got != want:
+            print(f"check-known-issues self-test: {name}: got {got!r}, want {want!r}")
+            failures += 1
+
+    known = """# Known issues
+
+## Not built yet
+
+- **Automatic updates**
+  ([#40](https://github.com/wynandt/gliff-win/issues/40)).
+
+## Open issues
+
+- **A second launch**
+  ([#4](https://github.com/wynandt/gliff-win/issues/4)).
+- **A lone Super key-up**
+  ([#6](https://github.com/wynandt/gliff-win/issues/6), closed as not
+  reproduced).
+- After upstream [omacom/gliff#117](https://github.com/omacom/gliff/pull/117).
+"""
+    quirks = """# Windows quirks
+
+See [KNOWN-ISSUES.md](../KNOWN-ISSUES.md).
+
+## Native caption
+
+Not tried yet. Part of #124. #124 stays open.
+
+## Native menus
+
+Part of #172.
+
+## History
+
+#99 stays open in this old heading? No: history sections do not count.
+"""
+    other = """# Settings
+
+See [Scale](#scale) and [step 2](#2-create-a-key).
+The fake Shift probe is still open (see KNOWN-ISSUES.md).
+"""
+
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        (root / "docs").mkdir()
+        (root / "KNOWN-ISSUES.md").write_text(known, encoding="utf-8")
+        (root / "docs" / "windows-quirks.md").write_text(quirks, encoding="utf-8")
+        (root / "docs" / "settings.md").write_text(other, encoding="utf-8")
+        (root / "Cargo.toml").write_text(
+            'repository = "https://github.com/wynandt/gliff-win"\n',
+            encoding="utf-8",
+        )
+        refs = collect_refs(root, repo)
+        numbers = sorted({number for _, _, number in refs})
+        expect("counted issues", numbers, [4, 40, 124])
+        expect(
+            "closed item skipped",
+            any(number == 6 for _, _, number in refs),
+            False,
+        )
+        expect(
+            "upstream skipped",
+            any(number == 117 for _, _, number in refs),
+            False,
+        )
+        expect(
+            "part-of without open phrase skipped",
+            any(number == 172 for _, _, number in refs),
+            False,
+        )
+        expect(
+            "history heading skipped",
+            any(number == 99 for _, _, number in refs),
+            False,
+        )
+        expect(
+            "anchor skipped",
+            any(number == 2 for _, _, number in refs),
+            False,
+        )
+        locs = {(path, number) for path, _, number in refs}
+        expect("known file #4", ("KNOWN-ISSUES.md", 4) in locs, True)
+        expect("quirks #124", ("docs/windows-quirks.md", 124) in locs, True)
+
+        closed_only = """# Known issues
+
+## Fixed
+
+- Old bug ([#4](https://github.com/wynandt/gliff-win/issues/4)).
+"""
+        (root / "KNOWN-ISSUES.md").write_text(closed_only, encoding="utf-8")
+        (root / "docs" / "windows-quirks.md").write_text("# Quirks\n\nNothing open.\n", encoding="utf-8")
+        expect("fixed section skipped", collect_refs(root, repo), [])
+
+    print("check-known-issues self-test: " + ("ok" if failures == 0 else "FAILED"))
+    return 1 if failures else 0
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="scripts/check-known-issues",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        add_help=True,
+    )
+    parser.add_argument(
+        "--root",
+        type=Path,
+        help="directory that holds KNOWN-ISSUES.md and docs/ (default: this repository)",
+    )
+    parser.add_argument(
+        "--self-test",
+        action="store_true",
+        help="run parser tests without contacting GitHub",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(sys.argv[1:] if argv is None else argv)
+    if args.self_test:
+        return self_test()
+    if args.root is not None:
+        root = args.root.resolve()
+    else:
+        root = Path(__file__).resolve().parent.parent
+    if not root.is_dir():
+        print(f"check-known-issues: --root {root} is not a directory", file=sys.stderr)
+        return 2
+    return check(root)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

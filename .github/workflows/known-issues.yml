@@ -1,0 +1,36 @@
+# Non-blocking notice when KNOWN-ISSUES.md or docs/ present a closed GitHub
+# issue as open. The release workflow runs the same check as a hard gate.
+# This workflow is not a required check.
+name: Known issues
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: read
+
+concurrency:
+  group: known-issues-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: stale known issues
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: check-known-issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          scripts/check-known-issues --self-test
+          scripts/check-known-issues
