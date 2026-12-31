@@ -46,7 +46,8 @@ zip, `SHA256SUMS` and that section as the notes.
 
 1. In a pull request, set `version` in the workspace `Cargo.toml` (run
    `cargo check` so `Cargo.lock` follows) and add its `## [X.Y.Z]` section to
-   `CHANGELOG.md`. The release workflow's dry run on that pull request builds
+   `CHANGELOG.md`. `scripts/check-known-issues` must pass before a release PR
+   is ready. The release workflow's dry run on that pull request builds
    the zip and sums as a workflow artifact and publishes nothing.
 2. Merge it, then tag the merged commit on `main`:
 
