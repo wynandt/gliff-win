@@ -4,18 +4,21 @@
 The rule, kept narrow so a historical mention does not fail a release:
 
 A this-repo issue reference counts as presented as open or known when any of
-these is true, and the surrounding item does not say the issue is closed:
+these is true:
 
-1. It sits in KNOWN-ISSUES.md. That file is the known-issues list.
-2. It sits under a heading whose text contains "open issue" or "open issues".
+1. It sits under a heading whose text contains "open issue" or "open issues".
+   Every such reference counts, even if the item is annotated "fixed in" or
+   "closed". Closed issues belong in a separate fixed or history section.
+2. It sits in KNOWN-ISSUES.md, outside a fixed, closed, or history section,
+   and the item does not say the issue is closed, fixed, or resolved.
 3. Its list item or paragraph uses an open-status phrase: "stays open",
    "still open", "remains open", or "open issue".
 
 A reference does not count when:
 
-- The item says the issue is closed, fixed, or resolved ("closed as not
-  reproduced").
 - The heading is a fixed, closed, or history section.
+- Outside an open-issue heading, the item says the issue is closed, fixed,
+  or resolved ("closed as not reproduced").
 - It names another repository (omacom/gliff#210, a /pull/ URL, or
   "pull request #N").
 - It is a Markdown heading anchor (#scale, #2-create-a-key).
@@ -59,6 +62,7 @@ HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 LIST_ITEM = re.compile(r"^(\s*)([-*+]|\d+\.)\s+")
 FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
 PULL_URL = re.compile(r"/pull/\d+")
+PULL_MD = re.compile(r"\[[^\]]*\]\([^)]*/pull/\d+[^)]*\)")
 PULL_PHRASE = re.compile(r"\bpull requests?\s+#\d+", re.IGNORECASE)
 ISSUE_URL = re.compile(
     r"https?://github\.com/([^/\s]+)/([^/\s]+)/issues/(\d+)",
@@ -174,6 +178,8 @@ def this_repo_issues(text: str, repo: str) -> list[tuple[int, int]]:
 
     for match in PULL_URL.finditer(text):
         covered.append((match.start(), match.end()))
+    for match in PULL_MD.finditer(text):
+        covered.append((match.start(), match.end()))
     for match in PULL_PHRASE.finditer(text):
         covered.append((match.start(), match.end()))
 
@@ -198,13 +204,15 @@ def item_says_closed(text: str) -> bool:
 
 
 def presented_as_open(path: Path, heading: str, text: str) -> bool:
+    # The open-issue section is the live list. A "fixed in" note there still
+    # presents the issue as open, so the closed GitHub state must fail.
+    if OPEN_HEADING.search(heading):
+        return True
     if CLOSED_HEADING.search(heading):
         return False
     if item_says_closed(text):
         return False
     if path.name == "KNOWN-ISSUES.md":
-        return True
-    if OPEN_HEADING.search(heading):
         return True
     if OPEN_PHRASE.search(text):
         return True
@@ -374,6 +382,9 @@ def self_test() -> int:
 - **A lone Super key-up**
   ([#6](https://github.com/wynandt/gliff-win/issues/6), closed as not
   reproduced).
+- **A second launch, annotated fixed**
+  ([#4](https://github.com/wynandt/gliff-win/issues/4), fixed in
+  [#174](https://github.com/wynandt/gliff-win/pull/174)).
 - After upstream [omacom/gliff#117](https://github.com/omacom/gliff/pull/117).
 """
     quirks = """# Windows quirks
@@ -410,15 +421,25 @@ The fake Shift probe is still open (see KNOWN-ISSUES.md).
         )
         refs = collect_refs(root, repo)
         numbers = sorted({number for _, _, number in refs})
-        expect("counted issues", numbers, [4, 40, 124])
+        expect("counted issues", numbers, [4, 6, 40, 124])
         expect(
-            "closed item skipped",
+            "open section counts a closed annotation",
             any(number == 6 for _, _, number in refs),
-            False,
+            True,
+        )
+        expect(
+            "open section counts a fixed annotation",
+            any(path == "KNOWN-ISSUES.md" and number == 4 for path, _, number in refs),
+            True,
         )
         expect(
             "upstream skipped",
             any(number == 117 for _, _, number in refs),
+            False,
+        )
+        expect(
+            "pull request link skipped",
+            any(number == 174 for _, _, number in refs),
             False,
         )
         expect(
@@ -442,9 +463,11 @@ The fake Shift probe is still open (see KNOWN-ISSUES.md).
 
         closed_only = """# Known issues
 
-## Fixed
+## Fixed, or needs a newer gliff-server
 
 - Old bug ([#4](https://github.com/wynandt/gliff-win/issues/4)).
+- Also closed ([#6](https://github.com/wynandt/gliff-win/issues/6), closed as not
+  reproduced).
 """
         (root / "KNOWN-ISSUES.md").write_text(closed_only, encoding="utf-8")
         (root / "docs" / "windows-quirks.md").write_text("# Quirks\n\nNothing open.\n", encoding="utf-8")
