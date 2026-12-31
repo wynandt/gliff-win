@@ -91,67 +91,23 @@ The client has run on one Windows machine. Not tried yet
 
 ## Open issues
 
-- **A second launch may not bring a background window forward**
-  ([#4](https://github.com/wynandt/gliff-win/issues/4)). After a hand-over the
-  window re-checks focus and takes the keyboard grab when it is in front and
-  has the keyboard. Windows can still refuse to bring forward a window that
-  is visible behind another window; the second launch already grants the
-  running process the right to set the foreground, and a minimized window is
-  restored. Click the taskbar button if the window stays behind.
 - **The keyboard hook could time out during a local chord**
   ([#5](https://github.com/wynandt/gliff-win/issues/5)). The hook sends a kept
   chord to Windows while it holds a lock, and Windows drops a hook that is too
   slow. Not seen yet; it needs a check under heavy load.
-- **A lone Super key-up after a stall could open a launcher**
-  ([#6](https://github.com/wynandt/gliff-win/issues/6), closed as not
-  reproduced). When the client puts the keyboard hook back or re-syncs a
-  private screen, it sends a key-up for every modifier you are not holding,
-  Super included. Hyprland 0.56.2 ignores such a release. A desktop that acts
-  on a lone Super release could open its launcher.
-- **A delayed key release can cause runaway key repeats on `gliff-server`
-  before v0.5.2**
-  ([#152](https://github.com/wynandt/gliff-win/issues/152)). A server that
-  lists `client-repeat` (`gliff-server` v0.5.2 and later,
-  [omacom/gliff#210](https://github.com/omacom/gliff/pull/210)) disables
-  auto-repeat on its virtual keyboard, and Windows drives key repeat for
-  held non-modifier, non-lock keys. Against an older server (v0.5.1 and
-  earlier), the client drops repeated key-downs so the remote's own repeat
-  is not doubled, and a delayed key-up can still trigger runaway repeats on
-  the remote compositor.
-- **Keypad keys can arrive as arrow keys on gliff-server before v0.5.0**
-  ([#53](https://github.com/wynandt/gliff-win/issues/53)). A server that
-  lists `lock-state` (gliff-server 0.5.0 and later) is told the Windows Caps
-  Lock and Num Lock state when the session starts, when the window gains the
-  keyboard, when that tab is shown, and when either lock changes. The lock
-  keys stay on Windows, so the server is set to that state and is not
-  toggled again by the key. A server that does not list `lock-state` is
-  unchanged: the client still forwards the lock keys and does not send the
-  state. With Num Lock on in Windows, keypad digits can reach that server as
-  Home, End, arrows and Page keys. Reproduced on 18 November 2026 with stock
-  gliff-server 0.4.3.
-- **A refused clipboard read shows as a failed paste on gliff-server before
-  v0.5.0**
-  ([#28](https://github.com/wynandt/gliff-win/issues/28)). Upstream merged
-  [omacom/gliff#118](https://github.com/omacom/gliff/pull/118) without a
-  reason field: `ClipboardAbort` is still only an id. This client's `refuse`
-  already sends `Abort { id }`. On gliff-server v0.5.0 the pasting side's
-  `Jobs::finish` (`gliff-transport`, `clipboard/progress.rs`) treats an abort
-  that arrives before any bytes as cancelled, so it is never shown as an
-  urgent failure, and that server is the fix for this issue. A server before
-  v0.5.0 still shows the notification.
 - **GPU decode could show a black or wrong-colour picture without falling
   back** ([#20](https://github.com/wynandt/gliff-win/issues/20)). Not seen on
   Windows. The client falls back to the CPU only when the GPU decoder reports
   an error. If the picture looks wrong, untick *GPU decode* and reconnect.
-- **A fake right Shift with Num Lock on** has not been probed. Until it is, such
-  a Shift is forwarded rather than dropped, so a real Shift is never lost; see
-  [docs/windows-quirks.md](docs/windows-quirks.md#keyboard).
 - **A touchpad scroll reaches the remote as a wheel scroll on gliff-server
   before v0.5.0.** It scrolls smoothly, but Hyprland's wheel binds can fire
   during it and applications add no kinetic scrolling. gliff-server v0.5.0
   sends the axis source after the axis (upstream pull request #141), so the
   same client scroll is a finger scroll there. See
   [docs/windows-quirks.md](docs/windows-quirks.md#pointer-and-dpi).
+- **A fake right Shift with Num Lock on** has not been probed. Until it is, such
+  a Shift is forwarded rather than dropped, so a real Shift is never lost; see
+  [docs/windows-quirks.md](docs/windows-quirks.md#keyboard).
 - **A click between the two halves of an AltGr press** carries a Ctrl; see
   [docs/windows-quirks.md](docs/windows-quirks.md#known-limitations).
 - **`--output auto` can pick a leftover private screen** left by a server that
@@ -164,5 +120,58 @@ The client has run on one Windows machine. Not tried yet
   starts; see [docs/clipboard.md](docs/clipboard.md#known-gaps).
 - **The release chord cannot be turned off.** `--release-chord none` is refused
   at start.
+
+## Fixed, or needs a newer gliff-server
+
+- **A second launch may not bring a background window forward.** After a
+  hand-over the window re-checks focus and takes the keyboard grab when it
+  is in front and has the keyboard
+  ([#4](https://github.com/wynandt/gliff-win/issues/4),
+  [#174](https://github.com/wynandt/gliff-win/pull/174), v0.8.0). Windows
+  can still refuse to bring forward a window that is visible behind another
+  window; the second launch already grants the running process the right to
+  set the foreground, and a minimized window is restored. Click the taskbar
+  button if the window stays behind.
+- **A lone Super key-up after a stall could open a launcher**
+  ([#6](https://github.com/wynandt/gliff-win/issues/6), closed as not
+  reproduced). When the client puts the keyboard hook back or re-syncs a
+  private screen, it sends a key-up for every modifier you are not holding,
+  Super included. Hyprland 0.56.2 ignores such a release. A desktop that acts
+  on a lone Super release could open its launcher.
+- **A delayed key release can cause runaway key repeats on `gliff-server`
+  before v0.5.2**
+  ([#152](https://github.com/wynandt/gliff-win/issues/152),
+  [#153](https://github.com/wynandt/gliff-win/pull/153),
+  [#163](https://github.com/wynandt/gliff-win/pull/163), v0.7.0). A server
+  that lists `client-repeat` (`gliff-server` v0.5.2 and later,
+  [omacom/gliff#210](https://github.com/omacom/gliff/pull/210)) disables
+  auto-repeat on its virtual keyboard, and Windows drives key repeat for
+  held non-modifier, non-lock keys. Against an older server (v0.5.1 and
+  earlier), the client drops repeated key-downs so the remote's own repeat
+  is not doubled, and a delayed key-up can still trigger runaway repeats on
+  the remote compositor.
+- **Keypad keys can arrive as arrow keys on gliff-server before v0.5.0**
+  ([#53](https://github.com/wynandt/gliff-win/issues/53),
+  [#134](https://github.com/wynandt/gliff-win/pull/134), v0.6.0). A server
+  that lists `lock-state` (gliff-server 0.5.0 and later) is told the Windows
+  Caps Lock and Num Lock state when the session starts, when the window
+  gains the keyboard, when that tab is shown, and when either lock changes.
+  The lock keys stay on Windows, so the server is set to that state and is
+  not toggled again by the key. A server that does not list `lock-state` is
+  unchanged: the client still forwards the lock keys and does not send the
+  state. With Num Lock on in Windows, keypad digits can reach that server as
+  Home, End, arrows and Page keys. Reproduced on 18 November 2026 with stock
+  gliff-server 0.4.3.
+- **A refused clipboard read shows as a failed paste on gliff-server before
+  v0.5.0**
+  ([#28](https://github.com/wynandt/gliff-win/issues/28)). No client change
+  was needed: gliff-server v0.5.0 treats the abort as cancelled. Upstream
+  merged [omacom/gliff#118](https://github.com/omacom/gliff/pull/118)
+  without a reason field: `ClipboardAbort` is still only an id. This
+  client's `refuse` already sends `Abort { id }`. On gliff-server v0.5.0
+  the pasting side's `Jobs::finish` (`gliff-transport`,
+  `clipboard/progress.rs`) treats an abort that arrives before any bytes as
+  cancelled, so it is never shown as an urgent failure. A server before
+  v0.5.0 still shows the notification.
 
 gliff-win needs `gliff-server` 0.4.1 or later on the remote machine.

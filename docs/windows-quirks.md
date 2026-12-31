@@ -807,7 +807,8 @@ does not send `FALSE`, which would select a light caption.
 
 The tab strip and the failure panel stay on their own dark palette.
 
-Not tried on a Windows machine yet. Part of #124. #124 stays open.
+Not tried on a Windows machine yet. #124 is closed: the caption change
+landed in #154 and shipped in v0.7.0.
 
 ## Native popup and system menus
 
