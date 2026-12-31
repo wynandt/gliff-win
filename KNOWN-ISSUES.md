@@ -92,12 +92,14 @@ The client has run on one Windows machine. Not tried yet
 ## Open issues
 
 - **A second launch may not bring a background window forward**
-  ([#4](https://github.com/wynandt/gliff-win/issues/4)). After a hand-over the
-  window re-checks focus and takes the keyboard grab when it is in front and
-  has the keyboard. Windows can still refuse to bring forward a window that
-  is visible behind another window; the second launch already grants the
-  running process the right to set the foreground, and a minimized window is
-  restored. Click the taskbar button if the window stays behind.
+  ([#4](https://github.com/wynandt/gliff-win/issues/4), fixed in
+  [#174](https://github.com/wynandt/gliff-win/pull/174); shipped in v0.8.0).
+  After a hand-over the window re-checks focus and takes the keyboard grab
+  when it is in front and has the keyboard. Windows can still refuse to
+  bring forward a window that is visible behind another window; the second
+  launch already grants the running process the right to set the foreground,
+  and a minimized window is restored. Click the taskbar button if the window
+  stays behind.
 - **The keyboard hook could time out during a local chord**
   ([#5](https://github.com/wynandt/gliff-win/issues/5)). The hook sends a kept
   chord to Windows while it holds a lock, and Windows drops a hook that is too
@@ -110,7 +112,10 @@ The client has run on one Windows machine. Not tried yet
   on a lone Super release could open its launcher.
 - **A delayed key release can cause runaway key repeats on `gliff-server`
   before v0.5.2**
-  ([#152](https://github.com/wynandt/gliff-win/issues/152)). A server that
+  ([#152](https://github.com/wynandt/gliff-win/issues/152), fixed in
+  [#153](https://github.com/wynandt/gliff-win/pull/153) and
+  [#163](https://github.com/wynandt/gliff-win/pull/163); shipped in v0.7.0).
+  A server that
   lists `client-repeat` (`gliff-server` v0.5.2 and later,
   [omacom/gliff#210](https://github.com/omacom/gliff/pull/210)) disables
   auto-repeat on its virtual keyboard, and Windows drives key repeat for
@@ -119,7 +124,9 @@ The client has run on one Windows machine. Not tried yet
   is not doubled, and a delayed key-up can still trigger runaway repeats on
   the remote compositor.
 - **Keypad keys can arrive as arrow keys on gliff-server before v0.5.0**
-  ([#53](https://github.com/wynandt/gliff-win/issues/53)). A server that
+  ([#53](https://github.com/wynandt/gliff-win/issues/53), fixed in
+  [#134](https://github.com/wynandt/gliff-win/pull/134); shipped in v0.6.0).
+  A server that
   lists `lock-state` (gliff-server 0.5.0 and later) is told the Windows Caps
   Lock and Num Lock state when the session starts, when the window gains the
   keyboard, when that tab is shown, and when either lock changes. The lock
@@ -131,7 +138,9 @@ The client has run on one Windows machine. Not tried yet
   gliff-server 0.4.3.
 - **A refused clipboard read shows as a failed paste on gliff-server before
   v0.5.0**
-  ([#28](https://github.com/wynandt/gliff-win/issues/28)). Upstream merged
+  ([#28](https://github.com/wynandt/gliff-win/issues/28), closed with no
+  client change: gliff-server v0.5.0 treats the abort as cancelled).
+  Upstream merged
   [omacom/gliff#118](https://github.com/omacom/gliff/pull/118) without a
   reason field: `ClipboardAbort` is still only an id. This client's `refuse`
   already sends `Abort { id }`. On gliff-server v0.5.0 the pasting side's
