@@ -1,10 +1,15 @@
 //! The client's session loop on its own thread: ssh, the protocol
 //! [`Core`], the decoder, and the hand-off to the UI.
 
-use std::collections::VecDeque;
+use std::io;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::task::Context;
+use std::task::Poll;
 use std::time::Duration;
 use std::time::Instant;
 use std::time::SystemTime;
@@ -15,6 +20,8 @@ use gliff_proto::msg::ChromaMode;
 use gliff_proto::msg::ClientMsg;
 use gliff_proto::msg::ServerMsg;
 use gliff_transport::Framed;
+use tokio::io::AsyncWrite;
+use tokio::io::BufWriter;
 use tokio::process::Child;
 use tokio::runtime::Runtime;
 use tokio::sync::mpsc;
@@ -311,15 +318,20 @@ impl Out {
         self.waker.event();
     }
 
+    /// Copies `stats` with `decoder` into the shared slot in place, without
+    /// reallocating the histogram or cloning unchanged breakdown maps.
+    fn update(&self, stats: &SessionStats, decoder: DecoderKind, maps_changed: bool) {
+        crate::sync::lock(&self.stats).copy_from(stats, decoder, maps_changed);
+    }
+
     /// Stores `stats` with `decoder` set, and returns that copy. The copy
     /// written into [`SessionEnd`] has to carry the decoder: the core's own
     /// counters never do, and a session that ends before the one-second
     /// stats tick would otherwise leave no video label.
     fn publish(&self, stats: &SessionStats, decoder: DecoderKind) -> SessionStats {
-        let mut stats = stats.clone();
-        stats.decoder = Some(decoder);
-        *crate::sync::lock(&self.stats) = stats.clone();
-        stats
+        let mut guard = crate::sync::lock(&self.stats);
+        guard.copy_from(stats, decoder, true);
+        guard.clone()
     }
 
     /// A session that never reached the protocol: tell the UI it ended.
@@ -658,7 +670,7 @@ async fn run(
             }
         }
     });
-    let writer = tokio::spawn(write_loop(Framed::new(link.stdin), rx));
+    let writer = tokio::spawn(write_loop(link.stdin, rx));
     let (in_tx, mut in_rx) = mpsc::channel(INBOUND_QUEUE);
     let reader = tokio::spawn(read_loop(Framed::new(link.stdout), in_tx));
     let mut session = Session {
@@ -669,6 +681,7 @@ async fn run(
         tx: Some(tx),
         engine,
         out,
+        published_maps_revision: 0,
         spec: opts.spec.clone(),
         stderr_log: stderr_log.clone(),
         reason: None,
@@ -679,9 +692,7 @@ async fn run(
         colour_since: Instant::now(),
         decode_window: opts.gpu_decode.then(Vec::new),
     };
-    session
-        .out
-        .publish(session.core.stats(), session.decode.kind());
+    session.publish_stats();
     session.send(
         hello(
             client_caps(opts.panel, opts.colour),
@@ -769,12 +780,88 @@ async fn end_ssh(child: &mut Child, tree: &ProcessTree) {
     let _ = child.kill().await;
 }
 
-async fn write_loop(
-    mut writer: Framed<tokio::process::ChildStdin>,
+/// Capacity of the outbound pipe buffer: holds a burst of small control/input
+/// messages or one clipboard chunk so header, CBOR body, and payload go out in
+/// a single pipe write instead of separate `write` / `WriteFile` calls.
+const WRITE_BUF_CAPACITY: usize = 64 * 1024;
+const WRITE_BATCH_MAX_MSGS: usize = 64;
+const WRITE_BATCH_MAX_BYTES: usize = 48 * 1024;
+
+/// Buffers writes to `W` and defers `Framed`'s per-message `flush()` while
+/// another message is already queued in the writer channel.
+struct BatchWriter<W> {
+    inner: BufWriter<W>,
+    flush_on_call: Arc<AtomicBool>,
+}
+
+impl<W: AsyncWrite + Unpin> BatchWriter<W> {
+    fn new(stream: W, flush_on_call: Arc<AtomicBool>) -> Self {
+        Self {
+            inner: BufWriter::with_capacity(WRITE_BUF_CAPACITY, stream),
+            flush_on_call,
+        }
+    }
+}
+
+impl<W: AsyncWrite + Unpin> AsyncWrite for BatchWriter<W> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write(cx, buf)
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.inner).poll_write_vectored(cx, bufs)
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.inner.is_write_vectored()
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if self.flush_on_call.load(Ordering::Relaxed) {
+            Pin::new(&mut self.inner).poll_flush(cx)
+        } else {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+pub(crate) async fn write_loop<W: AsyncWrite + Unpin>(
+    stdin: W,
     mut rx: mpsc::UnboundedReceiver<(ClientMsg, Bytes)>,
 ) -> Result<(), gliff_transport::Error> {
-    while let Some((msg, payload)) = rx.recv().await {
-        writer.write_msg_with_payloads(&msg, &[&payload]).await?;
+    let flush_on_call = Arc::new(AtomicBool::new(true));
+    let mut writer = Framed::new(BatchWriter::new(stdin, Arc::clone(&flush_on_call)));
+    while let Some(mut item) = rx.recv().await {
+        let mut batched = 0usize;
+        let mut bytes = 0usize;
+        loop {
+            let (msg, payload) = item;
+            batched += 1;
+            bytes += payload.len() + 64;
+            let next = if batched < WRITE_BATCH_MAX_MSGS && bytes < WRITE_BATCH_MAX_BYTES {
+                rx.try_recv().ok()
+            } else {
+                None
+            };
+            flush_on_call.store(next.is_none(), Ordering::Relaxed);
+            writer.write_msg_with_payloads(&msg, &[&payload]).await?;
+            match next {
+                Some(queued) => item = queued,
+                None => break,
+            }
+        }
     }
     Ok(())
 }
@@ -804,6 +891,7 @@ struct Session {
     /// The clipboard engine, when the clipboard is on.
     engine: Option<EngineThread>,
     out: Out,
+    published_maps_revision: u64,
     /// What ssh was asked to do, and where its stderr went, to say why a
     /// link that never came up did not.
     spec: SshSpec,
@@ -862,6 +950,14 @@ impl WheelClock {
 }
 
 impl Session {
+    fn publish_stats(&mut self) {
+        let rev = self.core.maps_revision();
+        let maps_changed = rev != self.published_maps_revision;
+        self.out
+            .update(self.core.stats(), self.decode.kind(), maps_changed);
+        self.published_maps_revision = rev;
+    }
+
     async fn run(
         &mut self,
         inbound: &mut InboundRx,
@@ -869,6 +965,7 @@ impl Session {
         mut ssh: Option<&mut Child>,
     ) {
         let mut last_frame = Instant::now();
+        let mut cmd_buf = Vec::new();
         while !self.core.is_ended() {
             self.tick_if_due();
             self.resync_if_due();
@@ -900,7 +997,8 @@ impl Session {
                 },
                 cmd = cmds.recv() => {
                     let cmd = cmd.unwrap_or(UiCmd::Bye);
-                    for cmd in coalesce_motion(cmd, cmds) {
+                    coalesce_motion_into(cmd, cmds, &mut cmd_buf);
+                    for cmd in cmd_buf.drain(..) {
                         if matches!(cmd, UiCmd::Bye) {
                             while self.decode.in_flight() && !self.core.is_ended() {
                                 let done = self.decode.recv().await;
@@ -927,7 +1025,7 @@ impl Session {
                     self.decode.send(DecodeReq::Flush);
                 }
             }
-            self.out.publish(self.core.stats(), self.decode.kind());
+            self.publish_stats();
             if self.colour_since.elapsed() >= COLOUR_REPORT {
                 let secs = self.colour_since.elapsed().as_secs_f64();
                 self.report_colour();
@@ -1177,8 +1275,7 @@ impl Session {
     }
 
     fn perform(&mut self, actions: Vec<Action>) {
-        let mut queue: VecDeque<Action> = actions.into();
-        while let Some(action) = queue.pop_front() {
+        for action in actions {
             match action {
                 Action::Send(msg, payload) => self.send(msg, payload),
                 Action::Clipboard(msg, payload) => {
@@ -1206,7 +1303,7 @@ impl Session {
                 }
                 Action::Ui(event) => {
                     if matches!(&event, UiEvent::StreamConfig(_)) {
-                        self.out.publish(self.core.stats(), self.decode.kind());
+                        self.publish_stats();
                     }
                     if let UiEvent::Ended(reason) = &event {
                         self.reason.get_or_insert_with(|| reason.clone());
@@ -1233,9 +1330,13 @@ fn is_stimulus(cmd: &UiCmd) -> bool {
 /// `first` and what is already queued behind it, with each run of pointer
 /// motions reduced to its last (the server only needs where the pointer is).
 /// Everything else keeps its order.
-fn coalesce_motion(first: UiCmd, rx: &mut mpsc::UnboundedReceiver<UiCmd>) -> Vec<UiCmd> {
+fn coalesce_motion_into(
+    first: UiCmd,
+    rx: &mut mpsc::UnboundedReceiver<UiCmd>,
+    out: &mut Vec<UiCmd>,
+) {
+    out.clear();
     let is_motion = |cmd: &UiCmd| matches!(cmd, UiCmd::Pointer(PointerEvent::Motion { .. }));
-    let mut out = Vec::new();
     let mut current = first;
     for _ in 0..COALESCE_LIMIT {
         let Ok(next) = rx.try_recv() else {
@@ -1247,6 +1348,12 @@ fn coalesce_motion(first: UiCmd, rx: &mut mpsc::UnboundedReceiver<UiCmd>) -> Vec
         current = next;
     }
     out.push(current);
+}
+
+#[cfg(test)]
+fn coalesce_motion(first: UiCmd, rx: &mut mpsc::UnboundedReceiver<UiCmd>) -> Vec<UiCmd> {
+    let mut out = Vec::new();
+    coalesce_motion_into(first, rx, &mut out);
     out
 }
 

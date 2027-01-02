@@ -142,6 +142,16 @@ impl Histogram {
         self.max_ms
     }
 
+    /// Copies `other` into `self` without reallocating the bucket storage.
+    pub fn copy_from(&mut self, other: &Self) {
+        if self.count == other.count && self.max_ms.to_bits() == other.max_ms.to_bits() {
+            return;
+        }
+        *self.buckets = *other.buckets;
+        self.count = other.count;
+        self.max_ms = other.max_ms;
+    }
+
     /// The smallest bucket edge with at least `q` of the samples at or
     /// below it; 0 when empty. `q` is clamped to 0..=1.
     pub fn quantile(&self, q: f32) -> f32 {

@@ -270,6 +270,7 @@ fn test_session(decode: DecodeWorker) -> TestSession {
             stats,
             waker: Arc::new(NoopWaker),
         },
+        published_maps_revision: 0,
         spec: SshSpec {
             ssh: PathBuf::from("ssh"),
             target: "user@host".parse().expect("valid target"),
@@ -784,5 +785,113 @@ fn pframe_after_gpu_rebinding_reset_waits_for_idr() {
             _ => panic!("expected DecodeDone::Decoded"),
         }
         decode.stop();
+    });
+}
+
+#[test]
+fn write_loop_coalesces_queued_messages_into_one_write() {
+    use std::io;
+    use std::pin::Pin;
+    use std::task::Context;
+    use std::task::Poll;
+
+    use gliff_proto::msg::ClientMsg;
+    use gliff_transport::Framed;
+    use tokio::io::AsyncWrite;
+
+    struct CountingWriter {
+        bytes: Vec<u8>,
+        writes: usize,
+        flushes: usize,
+    }
+
+    impl AsyncWrite for CountingWriter {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            self.writes += 1;
+            self.bytes.extend_from_slice(buf);
+            Poll::Ready(Ok(buf.len()))
+        }
+
+        fn poll_flush(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            self.flushes += 1;
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    rt.block_on(async {
+        let shared = Arc::new(Mutex::new(CountingWriter {
+            bytes: Vec::new(),
+            writes: 0,
+            flushes: 0,
+        }));
+        struct SharedSink(Arc<Mutex<CountingWriter>>);
+        impl AsyncWrite for SharedSink {
+            fn poll_write(
+                self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+                buf: &[u8],
+            ) -> Poll<io::Result<usize>> {
+                Pin::new(&mut *crate::sync::lock(&self.0)).poll_write(cx, buf)
+            }
+            fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+                Pin::new(&mut *crate::sync::lock(&self.0)).poll_flush(cx)
+            }
+            fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+                Pin::new(&mut *crate::sync::lock(&self.0)).poll_shutdown(cx)
+            }
+        }
+
+        let (tx, rx) = mpsc::unbounded_channel();
+        for i in 0..16u32 {
+            tx.send((
+                ClientMsg::PointerMotion {
+                    x: f64::from(i),
+                    y: f64::from(i * 2),
+                },
+                Bytes::new(),
+            ))
+            .expect("send");
+        }
+        drop(tx);
+        super::write_loop(SharedSink(Arc::clone(&shared)), rx)
+            .await
+            .expect("write_loop");
+
+        let (writes, flushes, bytes) = {
+            let sink = crate::sync::lock(&shared);
+            (sink.writes, sink.flushes, sink.bytes.clone())
+        };
+        assert_eq!(
+            writes, 1,
+            "16 queued small messages must coalesce into 1 underlying write"
+        );
+        assert_eq!(
+            flushes, 1,
+            "16 queued small messages must flush once when the burst drains"
+        );
+
+        let mut reader = Framed::new(&bytes[..]);
+        for i in 0..16u32 {
+            let msg: ClientMsg = reader.read_msg().await.expect("decode");
+            assert_eq!(
+                msg,
+                ClientMsg::PointerMotion {
+                    x: f64::from(i),
+                    y: f64::from(i * 2),
+                }
+            );
+        }
     });
 }
