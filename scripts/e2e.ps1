@@ -352,7 +352,13 @@ function Invoke-SelfTest {
     Write-Result 'FAIL' 'self-test' "ConvertTo-CfHtml fragment slice mismatch: $slice"
     exit 1
   }
-  Write-Result 'PASS' 'self-test' 'FAIL lines stay on the console, stdin has no BOM, a 200% resize grows by 80x64 physical pixels, a clipboard client offer waits for the host item, CF_HTML offsets match UTF-8 bytes, and stats are polled until the video label is written'
+  $cleanSessions = '{"complete":true,"end":"link","sessions":[{"id":0,"keys_down":0,"buttons_down":0},{"id":1,"keys_down":0,"buttons_down":0}]}' | ConvertFrom-Json
+  $stuckSessions = '{"complete":true,"end":"bye","sessions":[{"id":0,"keys_down":1,"buttons_down":0}]}' | ConvertFrom-Json
+  if (-not (Test-SessionsReleased $cleanSessions) -or (Test-SessionsReleased $stuckSessions)) {
+    Write-Result 'FAIL' 'self-test' 'Test-SessionsReleased did not detect stuck keys or accept clean sessions'
+    exit 1
+  }
+  Write-Result 'PASS' 'self-test' 'FAIL lines stay on the console, stdin has no BOM, a 200% resize grows by 80x64 physical pixels, a clipboard client offer waits for the host item, CF_HTML offsets match UTF-8 bytes, session release checks catch stuck keys, and stats are polled until the video label is written'
 }
 
 function Get-Field($Obj, [string]$Name) {
@@ -612,6 +618,32 @@ function Get-InputCount($Stats, [string]$FieldName) {
   $val = Get-Field $inputObj $FieldName
   if ($null -eq $val) { return [int64]0 }
   return [int64]$val
+}
+
+function Test-SessionsReleased($Stats) {
+  $sessions = Get-List (Get-Field $Stats 'sessions')
+  if ($sessions.Count -lt 1) { return $false }
+  foreach ($entry in $sessions) {
+    $keysDown = Get-Field $entry 'keys_down'
+    $buttonsDown = Get-Field $entry 'buttons_down'
+    if ($null -eq $keysDown -or [int64]$keysDown -ne 0) { return $false }
+    if ($null -eq $buttonsDown -or [int64]$buttonsDown -ne 0) { return $false }
+  }
+  return $true
+}
+
+function Test-LogContains([string]$LogDir, [string]$Needle) {
+  if (-not (Test-Path -LiteralPath $LogDir)) { return $false }
+  $files = Get-List (Get-ChildItem -LiteralPath $LogDir -File -ErrorAction SilentlyContinue)
+  foreach ($file in $files) {
+    if (-not $file.Name.EndsWith('.log')) { continue }
+    try {
+      if ([IO.File]::ReadAllText($file.FullName).Contains($Needle)) { return $true }
+    } catch {
+      $null = $_
+    }
+  }
+  return $false
 }
 
 function Get-RemoteTextFromType {
@@ -1483,9 +1515,13 @@ public static class E2eWindow {
 
   Close-GliffClient
   $cpuFinal = Wait-ForValue 10 200 { Read-JsonFile $cpuStats } { param($Snap) (Get-Field $Snap 'complete') -eq $true }
-  $cpuEnd = [string](Get-Field $cpuFinal 'end')
-  if ($IncludeTyping -and $cpuEnd -ne 'bye') {
-    Write-Failure 'input-burst' "client did not exit cleanly with Bye after input burst (end=$cpuEnd). See $cpuStats"
+  if ($IncludeTyping) {
+    if (-not (Test-SessionsReleased $cpuFinal)) {
+      Write-Failure 'input-burst' "stuck keys or buttons remained in $cpuStats after burst + reconnect + close"
+    }
+    if (-not (Test-LogContains $cpuLogs 'ended: the client said Bye; ssh exit 0')) {
+      Write-Failure 'input-burst' "client log in $cpuLogs did not record clean Bye exit (ended: the client said Bye; ssh exit 0)"
+    }
   }
 
   $sharpConfig = Join-Path $script:Run 'sharp-config'
@@ -1606,7 +1642,10 @@ public static class E2eWindow {
   if ($null -eq $exitOnlyFrames -or [int64]$exitOnlyFrames -lt $script:Frames -or $exitOnlyEnd -ne 'bye') {
     Write-Failure 'exit-after-frames-only' "expected at least $script:Frames frames and end=bye (got frames=$exitOnlyFrames end=$exitOnlyEnd). See $exitOnlyStats"
   }
-  $strayReports = Get-List (Get-ChildItem -LiteralPath $exitOnlyDir -Recurse -File -Filter '*frame*.json' -ErrorAction SilentlyContinue)
+  $strayReports = @()
+  foreach ($entry in (Get-List (Get-ChildItem -LiteralPath $exitOnlyDir -Recurse -File -ErrorAction SilentlyContinue))) {
+    if ($entry.Name -like '*frame*.json') { $strayReports += $entry }
+  }
   if ($strayReports.Count -ne 0) {
     Write-Failure 'exit-after-frames-only' "unexpected frame report written without --frame-report: $($strayReports[0].FullName)"
   }
