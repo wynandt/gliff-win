@@ -315,6 +315,71 @@ fn release_all_sends_one_up_per_held_key_and_empties_the_state() {
 }
 
 #[test]
+fn key_state_handles_low_and_high_evdev_codes_consistently() {
+    let mut state = KeyState::default();
+    let low = [Evdev(0), Evdev(30), Evdev(63), Evdev(64), Evdev(255)];
+    let high = [Evdev(256), Evdev(300), Evdev(512)];
+    for &code in high.iter().rev().chain(low.iter().rev()) {
+        assert_eq!(state.apply(down(code)), Some(down(code)));
+        assert_eq!(state.apply(down(code)), None, "remote repeat dropped");
+        assert_eq!(
+            state.apply_with(down(code), RepeatMode::Client),
+            Some(down(code)),
+            "client repeat forwarded"
+        );
+    }
+    assert_eq!(state.len(), low.len() + high.len());
+    assert!(!state.is_empty());
+    for &code in low.iter().chain(high.iter()) {
+        assert!(state.is_held(code), "{code:?} must be held");
+    }
+    assert!(!state.is_held(Evdev(1)));
+    assert!(!state.is_held(Evdev(400)));
+
+    let query = [
+        Evdev(512),
+        Evdev(30),
+        Evdev(999),
+        Evdev(256),
+        Evdev(255),
+        Evdev(0),
+        Evdev(12),
+    ];
+    assert_eq!(
+        state.held_among(&query),
+        vec![Evdev(0), Evdev(30), Evdev(255), Evdev(256), Evdev(512)],
+        "held_among returns held keys in ascending evdev code order across low and high sets"
+    );
+
+    state.forget(Evdev(63));
+    state.forget(Evdev(300));
+    state.forget(Evdev(400));
+    assert!(!state.is_held(Evdev(63)));
+    assert!(!state.is_held(Evdev(300)));
+    assert_eq!(state.len(), low.len() + high.len() - 2);
+    assert_eq!(state.apply(up(Evdev(63))), None);
+    assert_eq!(state.apply(up(Evdev(300))), None);
+
+    assert_eq!(state.apply(up(Evdev(64))), Some(up(Evdev(64))));
+    assert_eq!(state.apply(up(Evdev(512))), Some(up(Evdev(512))));
+    assert_eq!(state.len(), 4);
+
+    let ups = state.release_all();
+    assert_eq!(
+        ups,
+        vec![up(Evdev(0)), up(Evdev(30)), up(Evdev(255)), up(Evdev(256))],
+        "release_all returns remaining low and high keys in ascending code order"
+    );
+    assert!(state.is_empty());
+    assert_eq!(state.len(), 0);
+    for &code in low.iter().chain(high.iter()) {
+        assert!(!state.is_held(code));
+    }
+    assert!(state.held_among(&query).is_empty());
+    assert!(state.release_all().is_empty());
+}
+
+#[test]
 fn default_chord_completes_on_home_with_either_ctrl_and_alt() {
     let chord = Chord::ctrl_alt_home();
     for (ctrl, alt) in [

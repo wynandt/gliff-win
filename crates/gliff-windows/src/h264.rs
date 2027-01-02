@@ -73,29 +73,63 @@ pub enum SpsError {
     Invalid(&'static str),
 }
 
+/// Returns the smallest index `pos >= from` where `au[pos..pos + 3] == [0, 0, 1]`.
+fn find_start_code(au: &[u8], from: usize) -> Option<usize> {
+    let len = au.len();
+    if from + 3 > len {
+        return None;
+    }
+    let mut scan = from + 2;
+    let (chunks, _) = au[scan..].as_chunks::<32>();
+    for chunk in chunks {
+        let prev = &au[scan - 1..scan + 31];
+        let mut hit = false;
+        for i in 0..32 {
+            hit |= (chunk[i] == 1) & (prev[i] == 0);
+        }
+        if hit {
+            for i in 0..32 {
+                if chunk[i] == 1 && prev[i] == 0 && au[scan + i - 2] == 0 {
+                    return Some(scan + i - 2);
+                }
+            }
+        }
+        scan += 32;
+    }
+    while scan < len {
+        if au[scan] == 1 && au[scan - 1] == 0 && au[scan - 2] == 0 {
+            return Some(scan - 2);
+        }
+        scan += 1;
+    }
+    None
+}
+
+fn trim_trailing_zeros(au: &[u8], payload: usize, mut end: usize) -> &[u8] {
+    while end > payload && au[end - 1] == 0 {
+        end -= 1;
+    }
+    &au[payload..end]
+}
+
 /// The NAL units of an Annex B access unit, without start codes.
 pub fn nal_units(au: &[u8]) -> Vec<&[u8]> {
-    let mut starts = Vec::new();
-    let mut i = 0;
-    while i + 3 <= au.len() {
-        if au[i] == 0 && au[i + 1] == 0 && au[i + 2] == 1 {
-            starts.push((i, i + 3));
-            i += 3;
-        } else {
-            i += 1;
+    let mut units = Vec::new();
+    let Some(mut pos) = find_start_code(au, 0) else {
+        return units;
+    };
+    loop {
+        let payload = pos + 3;
+        match find_start_code(au, payload) {
+            Some(next) => {
+                units.push(trim_trailing_zeros(au, payload, next));
+                pos = next;
+            }
+            None => {
+                units.push(trim_trailing_zeros(au, payload, au.len()));
+                break;
+            }
         }
-    }
-    let mut units = Vec::with_capacity(starts.len());
-    for (n, &(_, payload)) in starts.iter().enumerate() {
-        let end = match starts.get(n + 1) {
-            Some(&(next, _)) => next,
-            None => au.len(),
-        };
-        let mut end = end;
-        while end > payload && au[end - 1] == 0 {
-            end -= 1;
-        }
-        units.push(&au[payload..end]);
     }
     units
 }
@@ -104,29 +138,34 @@ pub fn nal_units(au: &[u8]) -> Vec<&[u8]> {
 /// any SPS NAL unit (type 7).
 pub fn has_sps(au: &[u8]) -> bool {
     let mut i = 0;
-    let len = au.len();
-    while i + 3 < len {
-        if au[i] == 0 && au[i + 1] == 0 && au[i + 2] == 1 {
-            if au[i + 3] & 0x1f == 7 {
-                return true;
-            }
-            i += 3;
-        } else {
-            i += 1;
+    while let Some(pos) = find_start_code(au, i) {
+        let payload = pos + 3;
+        if payload >= au.len() {
+            return false;
         }
+        if au[payload] & 0x1f == 7 {
+            return true;
+        }
+        i = payload;
     }
     false
 }
 
 /// The first SPS in an access unit, parsed; `None` when it has no SPS.
 pub fn find_sps(au: &[u8]) -> Option<Result<SpsInfo, SpsError>> {
-    if !has_sps(au) {
-        return None;
+    let mut i = 0;
+    while let Some(pos) = find_start_code(au, i) {
+        let payload = pos + 3;
+        if payload >= au.len() {
+            return None;
+        }
+        if au[payload] & 0x1f == 7 {
+            let end = find_start_code(au, payload).unwrap_or(au.len());
+            return Some(parse_sps(trim_trailing_zeros(au, payload, end)));
+        }
+        i = payload;
     }
-    nal_units(au)
-        .into_iter()
-        .find(|nal| nal.first().is_some_and(|h| h & 0x1f == 7))
-        .map(parse_sps)
+    None
 }
 
 /// Parses an SPS NAL unit (header byte included).
@@ -143,20 +182,36 @@ pub fn parse_sps(nal: &[u8]) -> Result<SpsInfo, SpsError> {
 /// and the Windows decoder then holds pictures until its whole picture
 /// buffer is full. An SPS that has a VUI is left alone.
 pub fn without_reorder_delay(au: &[u8]) -> Option<Vec<u8>> {
-    if !has_sps(au) {
-        return None;
+    let first = find_start_code(au, 0)?;
+    let mut out: Option<Vec<u8>> = None;
+    let mut copied_until = first;
+    let mut pos = first;
+    loop {
+        let payload = pos + 3;
+        let next = find_start_code(au, payload);
+        let raw_end = next.unwrap_or(au.len());
+        if payload < raw_end
+            && au[payload] & 0x1f == 7
+            && let Some(new_sps) = restrict_sps(trim_trailing_zeros(au, payload, raw_end))
+        {
+            let buf = out.get_or_insert_with(|| Vec::with_capacity(au.len() + 16));
+            let mut prefix_end = pos;
+            while prefix_end > copied_until && au[prefix_end - 1] == 0 {
+                prefix_end -= 1;
+            }
+            buf.extend_from_slice(&au[copied_until..prefix_end]);
+            buf.extend_from_slice(&[0, 0, 0, 1]);
+            buf.extend_from_slice(&new_sps);
+            copied_until = raw_end;
+        }
+        match next {
+            Some(next_pos) => pos = next_pos,
+            None => break,
+        }
     }
-    let nals = nal_units(au);
-    let rewritten: Vec<Option<Vec<u8>>> = nals.iter().map(|nal| restrict_sps(nal)).collect();
-    if rewritten.iter().all(Option::is_none) {
-        return None;
-    }
-    let mut out = Vec::with_capacity(au.len() + 8 * nals.len());
-    for (nal, new) in nals.iter().zip(&rewritten) {
-        out.extend_from_slice(&[0, 0, 0, 1]);
-        out.extend_from_slice(new.as_deref().unwrap_or(nal));
-    }
-    Some(out)
+    let mut buf = out?;
+    buf.extend_from_slice(&au[copied_until..]);
+    Some(buf)
 }
 
 /// One SPS NAL with a VUI that holds only the bitstream restrictions;

@@ -1946,3 +1946,93 @@ fn stream_telemetry_buffer_and_drain_only_readout_is_zero() {
     assert_eq!((sample.fps, sample.decode_ms), (0.0, 0.0));
     assert_eq!((sample.received_fps, sample.decode_call_ms), (1.0, 2.0));
 }
+
+#[test]
+fn maps_revision_tracks_wheel_and_button_maps_and_copy_from_respects_flag() {
+    use gliff_proto::msg::Axis;
+
+    use super::SessionStats;
+    use crate::decode::DecoderKind;
+    use crate::keymap::Press;
+    use crate::pointer::PointerEvent;
+
+    let mut core = streaming();
+    assert_eq!(core.maps_revision(), 0);
+
+    let _ = core.on_ui(UiCmd::Pointer(PointerEvent::Motion { x: 1.0, y: 2.0 }));
+    let _ = core.on_ui(UiCmd::Wheel {
+        axis: Axis::Vertical,
+        delta: 40,
+    });
+    let _ = core.on_ui(UiCmd::ScrollEnd);
+    assert_eq!(
+        core.maps_revision(),
+        0,
+        "motion, smooth scroll, and scroll stop must not bump maps_revision"
+    );
+
+    let mut expected_rev = 0u64;
+    for (axis, delta) in [
+        (Axis::Vertical, -120),
+        (Axis::Vertical, 120),
+        (Axis::Horizontal, 120),
+        (Axis::Horizontal, -120),
+    ] {
+        let _ = core.on_ui(UiCmd::Wheel { axis, delta });
+        expected_rev += 1;
+        assert_eq!(core.maps_revision(), expected_rev);
+    }
+
+    let _ = core.on_ui(UiCmd::Pointer(PointerEvent::Button {
+        button: 272,
+        press: Press::Down,
+    }));
+    expected_rev += 1;
+    assert_eq!(core.maps_revision(), expected_rev);
+
+    let _ = core.on_ui(UiCmd::Pointer(PointerEvent::Button {
+        button: 272,
+        press: Press::Up,
+    }));
+    assert_eq!(
+        core.maps_revision(),
+        expected_rev,
+        "button release does not change button_presses_sent"
+    );
+
+    let _ = core.on_server(frame(1), au(), Bytes::new());
+    let _ = core.decoded(done(1, Ok(Some(picture(1920)))));
+
+    let mut dst = SessionStats::default();
+    dst.wheel_steps_sent.insert("sentinel".to_owned(), 99);
+    dst.button_presses_sent.insert(999, 42);
+
+    dst.copy_from(core.stats(), DecoderKind::Cpu, false);
+    assert_eq!(dst.decoder, Some(DecoderKind::Cpu));
+    assert_eq!(dst.frames, 1);
+    assert_eq!(dst.acks, 1);
+    assert_eq!(dst.presented, 1);
+    assert_eq!(dst.smooth_scrolls_sent, 1);
+    assert_eq!(dst.scroll_stops_sent, 1);
+    assert_eq!(dst.decode_ms.count(), 1);
+    assert_eq!(dst.wheel_steps_sent.get("sentinel"), Some(&99));
+    assert_eq!(dst.wheel_steps_sent.get("vertical+"), None);
+    assert_eq!(dst.button_presses_sent.get(&999), Some(&42));
+    assert_eq!(dst.button_presses_sent.get(&272), None);
+
+    let _ = core.on_ui(UiCmd::Wheel {
+        axis: Axis::Vertical,
+        delta: -120,
+    });
+    assert_eq!(core.maps_revision(), expected_rev + 1);
+
+    dst.copy_from(core.stats(), DecoderKind::Gpu, true);
+    assert_eq!(dst.decoder, Some(DecoderKind::Gpu));
+    assert_eq!(dst.wheel_steps_sent.get("sentinel"), None);
+    assert_eq!(dst.wheel_steps_sent.get("vertical+"), Some(&2));
+    assert_eq!(dst.wheel_steps_sent.get("vertical-"), Some(&1));
+    assert_eq!(dst.wheel_steps_sent.get("horizontal+"), Some(&1));
+    assert_eq!(dst.wheel_steps_sent.get("horizontal-"), Some(&1));
+    assert_eq!(dst.button_presses_sent.get(&999), None);
+    assert_eq!(dst.button_presses_sent.get(&272), Some(&1));
+}

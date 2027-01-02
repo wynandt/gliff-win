@@ -250,8 +250,13 @@ impl LocalChords {
         if press != Press::Down {
             return ChordDecision::Forward;
         }
-        let held = self.held_modifiers();
-        let bits = held.iter().fold(0, |bits, vk| bits | family(*vk));
+        let bits =
+            MODIFIERS.iter().zip(self.held).fold(
+                0,
+                |bits, (m, held)| {
+                    if held { bits | family(m.vk) } else { bits }
+                },
+            );
         if self
             .chords
             .iter()
@@ -259,7 +264,7 @@ impl LocalChords {
         {
             self.taking = Some(vk);
             return ChordDecision::Take {
-                modifiers: held,
+                modifiers: self.held_modifiers(),
                 trigger: vk,
             };
         }

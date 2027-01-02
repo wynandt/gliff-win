@@ -117,6 +117,10 @@ printf 'PASTE\n' >>"$trace"
 if [ "${PASTE_STATUS:-0}" -ne 0 ]; then
   exit "$PASTE_STATUS"
 fi
+if [ -n "${PASTE_FILE:-}" ] && [ -f "$PASTE_FILE" ]; then
+  cat "$PASTE_FILE"
+  exit 0
+fi
 printf '%s' "${PASTE_TEXT:-}"
 exit 0
 EOF
@@ -279,5 +283,66 @@ if grep -q '^REMOVE ' "$TRACE"; then
   fail "cleanup without a before-list removed an output"
 fi
 unset MONITORS_JSON
+
+# Exercise PNG, base64 text, and HTML helpers against the stand-in wl-copy/wl-paste.
+: >"$TRACE"
+enter_session >/dev/null
+cmd_begin media /bin/true >/dev/null
+png_set=$(cmd_clip_set_png media)
+export PASTE_FILE=$HOME/.cache/gliff-win-e2e/media/host.png
+png_got=$(cmd_clip_check_png media)
+unset PASTE_FILE
+[ "$png_set" = "PNG 2 2 6 255,16,32,128,16,240,64,255,32,64,240,200,200,180,40,0" ] \
+  || fail "unexpected clip-set-png output: [$png_set]"
+[ "$png_got" = "$png_set" ] \
+  || fail "clip-check-png did not decode host.png back identically: [$png_got]"
+
+b64_html=$(python3 -c 'import base64; print(base64.b64encode("<p>café 日本 😀</p>".encode()).decode())')
+cmd_clip_set_html_b64 "$b64_html" >/dev/null
+export PASTE_TEXT='<p>café 日本 😀</p>'
+html_got=$(cmd_clip_get_html)
+[ "$html_got" = "B64 $b64_html" ] \
+  || fail "clip-get-html mismatch: [$html_got]"
+
+b64_text=$(python3 -c 'import base64; print(base64.b64encode("line one\nline two 😀\n".encode()).decode())')
+cmd_clip_set_text_b64 "$b64_text" >/dev/null
+cmd_cleanup media >/dev/null
+[ ! -e "$HOME/.cache/gliff-win-e2e/media" ] || fail "media scratch was left behind"
+
+# Verify non-canonical pty capture delivers characters without Enter or EOF.
+python3 -c 'import os, pty, subprocess, sys, time
+typed, ready = sys.argv[1], sys.argv[2]
+master, slave = pty.openpty()
+proc = subprocess.Popen(
+    ["sh", "-c", "stty -icanon -echo min 1 time 0; : > \"$2\"; exec cat > \"$1\"", "_", typed, ready],
+    stdin=slave, stdout=slave, stderr=slave, close_fds=True,
+)
+os.close(slave)
+try:
+    deadline = time.monotonic() + 5.0
+    while not os.path.exists(ready) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert os.path.exists(ready), "type.ready was not created"
+    os.write(master, b"gliffe2e")
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        if open(typed, "rb").read() == b"gliffe2e":
+            break
+        time.sleep(0.02)
+    got = open(typed, "rb").read()
+    assert got == b"gliffe2e", "got %r" % (got,)
+    os.write(master, b"burst99")
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        if open(typed, "rb").read() == b"gliffe2eburst99":
+            break
+        time.sleep(0.02)
+    got = open(typed, "rb").read()
+    assert got == b"gliffe2eburst99", "got %r" % (got,)
+finally:
+    os.close(master)
+    proc.terminate()
+    proc.wait(timeout=5)
+' "$tmp/pty-typed.txt" "$tmp/pty-ready"
 
 printf 'PASS e2e-remote\n'

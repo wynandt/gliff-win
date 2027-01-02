@@ -294,9 +294,128 @@ cmd_clip_set_text() {
   printf 'OK\n'
 }
 
+cmd_clip_set_text_b64() {
+  local file
+  file=$(mktemp)
+  python3 -c 'import base64, sys
+open(sys.argv[1], "wb").write(base64.b64decode(sys.argv[2]))' "$file" "$1"
+  copy_detached text/plain "$file"
+  rm -f "$file"
+  printf 'OK\n'
+}
+
 cmd_clip_get_text() {
   local b64
   b64=$(with_timeout wl-paste -n --type text/plain 2>/dev/null | python3 -c 'import base64, sys
+sys.stdout.write(base64.b64encode(sys.stdin.buffer.read()).decode())' || true)
+  printf 'B64 %s\n' "$b64"
+}
+
+cmd_clip_set_png() {
+  local run=$1 file
+  need_run "$run"
+  mkdir -p "$scratch"
+  file=$scratch/host.png
+  python3 -c 'import struct, sys, zlib
+w, h = 2, 2
+pixels = bytes([
+    255, 16, 32, 128,   16, 240, 64, 255,
+    32, 64, 240, 200,   200, 180, 40, 0,
+])
+raw = b"".join(b"\x00" + pixels[y * w * 4:(y + 1) * w * 4] for y in range(h))
+def chunk(kind, data):
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xffffffff)
+ihdr = struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)
+png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+open(sys.argv[1], "wb").write(png)
+print("PNG %d %d 6 %s" % (w, h, ",".join(str(b) for b in pixels)))' "$file"
+  copy_detached image/png "$file"
+}
+
+cmd_clip_check_png() {
+  local run=$1 file
+  need_run "$run"
+  mkdir -p "$scratch"
+  file=$scratch/pasted.png
+  if ! with_timeout wl-paste --type image/png >"$file" 2>/dev/null; then
+    printf 'EMPTY\n'
+    return 0
+  fi
+  if [ ! -s "$file" ]; then
+    printf 'EMPTY\n'
+    return 0
+  fi
+  python3 -c 'import struct, sys, zlib
+data = open(sys.argv[1], "rb").read()
+if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+    print("BAD not-png")
+    sys.exit(0)
+pos = 8
+w = h = depth = ct = 0
+idat = bytearray()
+while pos + 8 <= len(data):
+    length, kind = struct.unpack(">I4s", data[pos:pos + 8])
+    pos += 8
+    body = data[pos:pos + length]
+    pos += length + 4
+    if kind == b"IHDR":
+        w, h, depth, ct, _, _, _ = struct.unpack(">IIBBBBB", body)
+    elif kind == b"IDAT":
+        idat.extend(body)
+    elif kind == b"IEND":
+        break
+bpp = {2: 3, 6: 4}.get(ct)
+if depth != 8 or bpp is None or w <= 0 or h <= 0:
+    print("BAD unsupported %d %d %d %d" % (w, h, depth, ct))
+    sys.exit(0)
+raw = zlib.decompress(bytes(idat))
+stride = w * bpp
+out = bytearray()
+prev = bytearray(stride)
+def paeth(a, b, c):
+    p = a + b - c
+    pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+    if pa <= pb and pa <= pc:
+        return a
+    if pb <= pc:
+        return b
+    return c
+idx = 0
+for _ in range(h):
+    filt = raw[idx]
+    idx += 1
+    row = bytearray(raw[idx:idx + stride])
+    idx += stride
+    for i in range(stride):
+        left = row[i - bpp] if i >= bpp else 0
+        up = prev[i]
+        ul = prev[i - bpp] if i >= bpp else 0
+        if filt == 1:
+            row[i] = (row[i] + left) & 0xff
+        elif filt == 2:
+            row[i] = (row[i] + up) & 0xff
+        elif filt == 3:
+            row[i] = (row[i] + ((left + up) >> 1)) & 0xff
+        elif filt == 4:
+            row[i] = (row[i] + paeth(left, up, ul)) & 0xff
+    out.extend(row)
+    prev = row
+print("PNG %d %d %d %s" % (w, h, ct, ",".join(str(b) for b in out)))' "$file"
+}
+
+cmd_clip_set_html_b64() {
+  local file
+  file=$(mktemp)
+  python3 -c 'import base64, sys
+open(sys.argv[1], "wb").write(base64.b64decode(sys.argv[2]))' "$file" "$1"
+  copy_detached text/html "$file"
+  rm -f "$file"
+  printf 'OK\n'
+}
+
+cmd_clip_get_html() {
+  local b64
+  b64=$(with_timeout wl-paste -n --type text/html 2>/dev/null | python3 -c 'import base64, sys
 sys.stdout.write(base64.b64encode(sys.stdin.buffer.read()).decode())' || true)
   printf 'B64 %s\n' "$b64"
 }
@@ -405,7 +524,7 @@ move_cursor() {
 }
 
 cmd_type_begin() {
-  local run=$1 term typed pid info addr x y w h
+  local run=$1 term typed ready pid info addr x y w h
   need_run "$run"
   mkdir -p "$scratch"
   if command -v foot >/dev/null 2>&1; then
@@ -429,24 +548,29 @@ if len(parts) >= 2:
     print("%d %d" % (int(float(parts[0])), int(float(parts[1]))))
 ' >"$scratch/cursor-before" || true
   typed=$scratch/typed.txt
+  ready=$scratch/type.ready
   : >"$typed"
+  rm -f "$ready"
   if command -v setsid >/dev/null 2>&1; then
     launch=(setsid)
   else
     launch=(nohup)
   fi
+  # Put the pty in non-canonical mode so characters reach typed.txt without
+  # waiting for Enter or EOF, and signal type.ready once stty has taken effect.
   if [ "$term" = foot ]; then
     # shellcheck disable=SC2016
-    "${launch[@]}" foot -T gliff-e2e-type sh -c 'cat > "$1"' _ "$typed" >/dev/null 2>&1 </dev/null &
+    "${launch[@]}" foot -T gliff-e2e-type sh -c 'stty -icanon -echo min 1 time 0; : > "$2"; exec cat > "$1"' _ "$typed" "$ready" >/dev/null 2>&1 </dev/null &
   else
     # shellcheck disable=SC2016
-    "${launch[@]}" kitty --title gliff-e2e-type sh -c 'cat > "$1"' _ "$typed" >/dev/null 2>&1 </dev/null &
+    "${launch[@]}" kitty --title gliff-e2e-type sh -c 'stty -icanon -echo min 1 time 0; : > "$2"; exec cat > "$1"' _ "$typed" "$ready" >/dev/null 2>&1 </dev/null &
   fi
   pid=$!
   printf '%s\n' "$pid" >"$scratch/type.pid"
   info=
   for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-    info=$(hyprctl clients -j | python3 -c 'import json, sys
+    if [ -z "$info" ]; then
+      info=$(hyprctl clients -j | python3 -c 'import json, sys
 clients = json.load(sys.stdin)
 for client in clients:
     if client.get("title") == "gliff-e2e-type":
@@ -455,7 +579,8 @@ for client in clients:
         print("%s %d %d %d %d" % (client.get("address") or "", int(at[0]), int(at[1]), int(size[0]), int(size[1])))
         break
 ')
-    if [ -n "$info" ]; then
+    fi
+    if [ -n "$info" ] && [ -f "$ready" ]; then
       break
     fi
     sleep 0.25
@@ -463,6 +588,10 @@ for client in clients:
   if [ -z "$info" ]; then
     cmd_type_end "$run"
     die "the typing terminal did not appear"
+  fi
+  if [ ! -f "$ready" ]; then
+    cmd_type_end "$run"
+    die "the typing terminal pty did not become ready"
   fi
   read -r addr x y w h <<EOF
 $info
@@ -590,7 +719,12 @@ case $cmd in
   monitors) cmd_monitors ;;
   devices) cmd_devices ;;
   clip-set-text) [ "$#" -eq 1 ] || die "clip-set-text TEXT"; cmd_clip_set_text "$1" ;;
+  clip-set-text-b64) [ "$#" -eq 1 ] || die "clip-set-text-b64 B64"; cmd_clip_set_text_b64 "$1" ;;
   clip-get-text) cmd_clip_get_text ;;
+  clip-set-png) [ "$#" -eq 1 ] || die "clip-set-png RUNID"; cmd_clip_set_png "$1" ;;
+  clip-check-png) [ "$#" -eq 1 ] || die "clip-check-png RUNID"; cmd_clip_check_png "$1" ;;
+  clip-set-html-b64) [ "$#" -eq 1 ] || die "clip-set-html-b64 B64"; cmd_clip_set_html_b64 "$1" ;;
+  clip-get-html) cmd_clip_get_html ;;
   clip-set-octet) [ "$#" -eq 1 ] || die "clip-set-octet RUNID"; cmd_clip_set_octet "$1" ;;
   clip-get-octet) [ "$#" -eq 1 ] || die "clip-get-octet RUNID"; cmd_clip_get_octet "$1" ;;
   offer-tree) [ "$#" -eq 1 ] || die "offer-tree RUNID"; cmd_offer_tree "$1" ;;

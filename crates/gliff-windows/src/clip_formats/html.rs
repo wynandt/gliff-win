@@ -31,46 +31,152 @@ pub fn cf_html_to_fragment(payload: &[u8]) -> Vec<u8> {
 /// that has the fragment comments is kept whole; one with a `body` has the
 /// body as the fragment; anything else is wrapped in a minimal document.
 pub fn html_to_cf_html(html: &[u8]) -> Vec<u8> {
-    let html = String::from_utf8_lossy(html);
-    let (document, fragment) = split_document(&html);
-    let header_len = header(0, 0, 0, 0).len();
+    let owned;
+    let bytes = if html.is_ascii() {
+        html
+    } else {
+        owned = String::from_utf8_lossy(html);
+        owned.as_bytes()
+    };
+    let header_len = HEADER_LEN;
+    if let Some(start) = find_comment(bytes, START_COMMENT.as_bytes())
+        && let Some(rel_end) = find_comment(
+            &bytes[start + START_COMMENT.len()..],
+            END_COMMENT.as_bytes(),
+        )
+    {
+        let end = start + START_COMMENT.len() + rel_end;
+        let start_html = header_len;
+        let end_html = header_len + bytes.len();
+        let start_fragment = header_len + start + START_COMMENT.len();
+        let end_fragment = header_len + end;
+        let mut out = Vec::with_capacity(end_html);
+        out.extend_from_slice(
+            header(start_html, end_html, start_fragment, end_fragment).as_bytes(),
+        );
+        out.extend_from_slice(bytes);
+        return out;
+    }
+    if let Some(body) = find_tag_ci(bytes, b"<body")
+        && let Some(open_end) = bytes[body..].iter().position(|&b| b == b'>')
+    {
+        let from = body + open_end + 1;
+        let to = rfind_tag_ci(bytes, b"</body")
+            .filter(|&i| i >= from)
+            .unwrap_or(bytes.len());
+        let doc_len = bytes.len() + START_COMMENT.len() + END_COMMENT.len();
+        let start_html = header_len;
+        let end_html = header_len + doc_len;
+        let start_fragment = header_len + from + START_COMMENT.len();
+        let end_fragment = start_fragment + (to - from);
+        let mut out = Vec::with_capacity(end_html);
+        out.extend_from_slice(
+            header(start_html, end_html, start_fragment, end_fragment).as_bytes(),
+        );
+        out.extend_from_slice(&bytes[..from]);
+        out.extend_from_slice(START_COMMENT.as_bytes());
+        out.extend_from_slice(&bytes[from..to]);
+        out.extend_from_slice(END_COMMENT.as_bytes());
+        out.extend_from_slice(&bytes[to..]);
+        return out;
+    }
+    let doc_len =
+        PREFIX.len() + START_COMMENT.len() + bytes.len() + END_COMMENT.len() + SUFFIX.len();
     let start_html = header_len;
-    let end_html = header_len + document.len();
-    let start_fragment = header_len + fragment.start;
-    let end_fragment = header_len + fragment.end;
-    let mut out = header(start_html, end_html, start_fragment, end_fragment).into_bytes();
-    out.extend_from_slice(document.as_bytes());
+    let end_html = header_len + doc_len;
+    let start_fragment = header_len + PREFIX.len() + START_COMMENT.len();
+    let end_fragment = start_fragment + bytes.len();
+    let mut out = Vec::with_capacity(end_html);
+    out.extend_from_slice(header(start_html, end_html, start_fragment, end_fragment).as_bytes());
+    out.extend_from_slice(PREFIX.as_bytes());
+    out.extend_from_slice(START_COMMENT.as_bytes());
+    out.extend_from_slice(bytes);
+    out.extend_from_slice(END_COMMENT.as_bytes());
+    out.extend_from_slice(SUFFIX.as_bytes());
     out
 }
 
-/// The document to hand to Windows and the byte range of the fragment in it.
-fn split_document(html: &str) -> (String, std::ops::Range<usize>) {
-    if let (Some(start), Some(end)) = (html.find(START_COMMENT), html.find(END_COMMENT))
-        && start + START_COMMENT.len() <= end
-    {
-        return (html.to_owned(), start + START_COMMENT.len()..end);
+/// Scans `haystack` for an HTML comment needle (`<!--...`) by filtering
+/// 32-byte chunks on the rare `!` byte at index 1.
+fn find_comment(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    let n = needle.len();
+    if n < 2 || haystack.len() < n {
+        return None;
     }
-    let lower = html.to_ascii_lowercase();
-    if let Some(body) = lower.find("<body")
-        && let Some(open_end) = lower[body..].find('>')
-    {
-        let from = body + open_end + 1;
-        let to = lower
-            .rfind("</body")
-            .filter(|&i| i >= from)
-            .unwrap_or(html.len());
-        let document = format!(
-            "{}{START_COMMENT}{}{END_COMMENT}{}",
-            &html[..from],
-            &html[from..to],
-            &html[to..]
-        );
-        let start = from + START_COMMENT.len();
-        return (document, start..start + (to - from));
+    let limit = haystack.len() - n;
+    let mut scan = 1;
+    let search_end = limit + 2;
+    let (chunks, _) = haystack[scan..search_end].as_chunks::<32>();
+    for chunk in chunks {
+        let mut has_bang = false;
+        for &b in chunk {
+            has_bang |= b == b'!';
+        }
+        if has_bang {
+            for (i, &b) in chunk.iter().enumerate() {
+                if b == b'!' {
+                    let start = scan + i - 1;
+                    if &haystack[start..start + n] == needle {
+                        return Some(start);
+                    }
+                }
+            }
+        }
+        scan += 32;
     }
-    let document = format!("{PREFIX}{START_COMMENT}{html}{END_COMMENT}{SUFFIX}");
-    let start = PREFIX.len() + START_COMMENT.len();
-    (document, start..start + html.len())
+    while scan < search_end {
+        if haystack[scan] == b'!' {
+            let start = scan - 1;
+            if &haystack[start..start + n] == needle {
+                return Some(start);
+            }
+        }
+        scan += 1;
+    }
+    None
+}
+
+/// Byte length of [`header`], fixed because all four offsets are 10 digits.
+const HEADER_LEN: usize = "Version:0.9\r\nStartHTML:0000000000\r\nEndHTML:0000000000\r\n\
+    StartFragment:0000000000\r\nEndFragment:0000000000\r\n"
+    .len();
+
+/// First index of `tag_lower` (starting with `<`, all ASCII lowercase) in
+/// `haystack`, matched ASCII case-insensitively without allocating.
+fn find_tag_ci(haystack: &[u8], tag_lower: &[u8]) -> Option<usize> {
+    let n = tag_lower.len();
+    if haystack.len() < n {
+        return None;
+    }
+    let mut i = 0;
+    let limit = haystack.len() - n;
+    while i <= limit {
+        let rel = haystack[i..=limit].iter().position(|&b| b == b'<')?;
+        let pos = i + rel;
+        if haystack[pos..pos + n].eq_ignore_ascii_case(tag_lower) {
+            return Some(pos);
+        }
+        i = pos + 1;
+    }
+    None
+}
+
+/// Last index of `tag_lower` (starting with `<`, all ASCII lowercase) in
+/// `haystack`, matched ASCII case-insensitively without allocating.
+fn rfind_tag_ci(haystack: &[u8], tag_lower: &[u8]) -> Option<usize> {
+    let n = tag_lower.len();
+    if haystack.len() < n {
+        return None;
+    }
+    let mut end = haystack.len() - n + 1;
+    while end > 0 {
+        let pos = haystack[..end].iter().rposition(|&b| b == b'<')?;
+        if haystack[pos..pos + n].eq_ignore_ascii_case(tag_lower) {
+            return Some(pos);
+        }
+        end = pos;
+    }
+    None
 }
 
 /// The header with the four offsets as ten digits each, so its length does

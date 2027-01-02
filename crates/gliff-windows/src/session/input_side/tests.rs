@@ -395,3 +395,79 @@ fn client_repeat_mode_forwards_repeated_letter_downs_on_the_wire() {
     .collect();
     assert_eq!(wire, vec![key(30, true), key(30, true), key(30, false)]);
 }
+
+#[test]
+fn multi_key_burst_with_shifted_repeats_altgr_and_disconnect_release() {
+    for mode in [RepeatMode::Remote, RepeatMode::Client] {
+        let mut s = side();
+        s.set_repeat_mode(mode);
+
+        let mut wire = Vec::new();
+        for ev in [
+            raw(0xa0, 0x2a, Prefix::None, Press::Down, 0),
+            raw(0xa0, 0x2a, Prefix::None, Press::Down, 10),
+            raw(0x41, 0x1e, Prefix::None, Press::Down, 20),
+            raw(0x41, 0x1e, Prefix::None, Press::Down, 50),
+            raw(0x41, 0x1e, Prefix::None, Press::Up, 70),
+            raw(0xa0, 0x2a, Prefix::None, Press::Up, 80),
+            raw(0xa2, 0x1d, Prefix::None, Press::Down, 100),
+            raw(0xa5, 0x38, Prefix::E0, Press::Down, 102),
+            raw(0x51, 0x10, Prefix::None, Press::Down, 110),
+            raw(0x51, 0x10, Prefix::None, Press::Up, 120),
+            raw(0xa2, 0x1d, Prefix::None, Press::Up, 130),
+            raw(0xa5, 0x38, Prefix::E0, Press::Up, 132),
+        ] {
+            let out = s.key(ev);
+            assert!(!out.released);
+            wire.extend(out.msgs);
+        }
+
+        let mut expected = vec![key(42, true), key(30, true)];
+        if mode == RepeatMode::Client {
+            expected.push(key(30, true));
+        }
+        expected.extend([
+            key(30, false),
+            key(42, false),
+            key(100, true),
+            key(16, true),
+            key(16, false),
+            key(100, false),
+        ]);
+        assert_eq!(wire, expected, "mode={mode:?}");
+        assert_eq!(s.held(), (0, 0));
+
+        assert_eq!(
+            s.key(raw(0xa0, 0x2a, Prefix::None, Press::Down, 200)).msgs,
+            vec![key(42, true)]
+        );
+        assert_eq!(
+            s.key(raw(0x42, 0x30, Prefix::None, Press::Down, 210)).msgs,
+            vec![key(48, true)]
+        );
+        let _ = s.pointer(left_click(Press::Down));
+        let _ = s.wheel(Axis::Vertical, -40);
+        assert_eq!(s.held(), (2, 1));
+        assert!(s.scrolling());
+
+        let disconnect = s.release_all();
+        assert_eq!(
+            disconnect,
+            vec![
+                key(42, false),
+                key(48, false),
+                left_button(false),
+                ClientMsg::PointerAxis {
+                    axis: Axis::Vertical,
+                    value: 0.0,
+                    discrete: None,
+                    stop: true,
+                },
+            ],
+            "disconnect release_all clears held keys, buttons, and smooth scroll ({mode:?})"
+        );
+        assert_eq!(s.held(), (0, 0));
+        assert!(!s.scrolling());
+        assert!(s.release_all().is_empty());
+    }
+}

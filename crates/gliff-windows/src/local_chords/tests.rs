@@ -203,3 +203,55 @@ fn a_local_chord_reports_its_modifiers_and_trigger() {
     assert_eq!(chord.modifier_set().to_string(), "ctrl+alt");
     assert_eq!(chord.trigger_name(), "x");
 }
+
+#[test]
+fn non_chord_keys_under_held_modifiers_pass_through_before_real_chord_fires() {
+    let mut chords = snip();
+    assert_eq!(
+        chords.push(LWIN, Press::Down, false),
+        ChordDecision::Forward
+    );
+    assert_eq!(
+        chords.push(LSHIFT, Press::Down, false),
+        ChordDecision::Forward
+    );
+    assert_eq!(
+        chords.push(LCTRL, Press::Down, false),
+        ChordDecision::Forward
+    );
+    for vk in [0x41u16, E, S, 0x31, 0x20] {
+        assert_eq!(
+            chords.push(vk, Press::Down, false),
+            ChordDecision::Forward,
+            "vk {vk:#x} with Win+Shift+Ctrl must forward"
+        );
+        assert_eq!(chords.push(vk, Press::Up, false), ChordDecision::Forward);
+    }
+    assert_eq!(
+        chords.held_modifiers(),
+        vec![LSHIFT, LCTRL, LWIN],
+        "non-chord keys preserve held modifier state"
+    );
+
+    assert_eq!(chords.push(LCTRL, Press::Up, false), ChordDecision::Forward);
+    assert_eq!(chords.held_modifiers(), vec![LSHIFT, LWIN]);
+    assert_eq!(chords.push(E, Press::Down, false), ChordDecision::Forward);
+    assert_eq!(chords.push(E, Press::Up, false), ChordDecision::Forward);
+
+    assert_eq!(
+        chords.push(S, Press::Down, false),
+        take(&[LSHIFT, LWIN]),
+        "real Win+Shift+S fires once extra modifier is released"
+    );
+    assert_eq!(chords.push(S, Press::Down, false), ChordDecision::Swallow);
+    assert_eq!(chords.push(S, Press::Up, false), ChordDecision::Swallow);
+    assert_eq!(
+        chords.push(LSHIFT, Press::Up, false),
+        ChordDecision::Forward
+    );
+    assert_eq!(chords.push(LWIN, Press::Up, false), ChordDecision::Forward);
+    assert!(
+        chords.held_modifiers().is_empty(),
+        "releasing both modifiers clears held modifier state"
+    );
+}

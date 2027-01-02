@@ -112,6 +112,9 @@ pub struct ChordWatch {
     next: Option<Chord>,
     previous: Option<Chord>,
     jump: Vec<Jump>,
+    /// Bitset of every trigger evdev code `< 256` across all configured chords.
+    trigger_bits: [u64; 4],
+    has_high_trigger: bool,
     keys: KeyState,
     /// When the last left Ctrl Down came, for the fake Ctrl of AltGr.
     ctrl_down_ms: Option<u32>,
@@ -124,6 +127,8 @@ impl ChordWatch {
             next: None,
             previous: None,
             jump: Vec::new(),
+            trigger_bits: [0; 4],
+            has_high_trigger: false,
             keys: KeyState::default(),
             ctrl_down_ms: None,
         };
@@ -152,6 +157,40 @@ impl ChordWatch {
         self.next = switch.next;
         self.previous = switch.previous;
         self.jump = switch.jump.map(jump_chords).unwrap_or_default();
+        self.trigger_bits = [0; 4];
+        self.has_high_trigger = false;
+        let mut record = |chord: &Chord| {
+            for &key in chord.trigger_keys() {
+                if key.0 < 256 {
+                    let word = usize::from(key.0 >> 6);
+                    let bit = u32::from(key.0 & 63);
+                    self.trigger_bits[word] |= 1u64 << bit;
+                } else {
+                    self.has_high_trigger = true;
+                }
+            }
+        };
+        record(&self.release);
+        if let Some(chord) = &self.next {
+            record(chord);
+        }
+        if let Some(chord) = &self.previous {
+            record(chord);
+        }
+        for jump in &self.jump {
+            record(&jump.chord);
+        }
+    }
+
+    #[inline]
+    fn is_possible_trigger(&self, key: Evdev) -> bool {
+        if key.0 < 256 {
+            let word = usize::from(key.0 >> 6);
+            let bit = u32::from(key.0 & 63);
+            (self.trigger_bits[word] >> bit) & 1 != 0
+        } else {
+            self.has_high_trigger
+        }
     }
 
     /// Forgets every key. Call when the hook stops looking.
@@ -215,6 +254,9 @@ impl ChordWatch {
     }
 
     fn decide(&self, event: KeyEvent) -> Option<Decision> {
+        if event.press != Press::Down || !self.is_possible_trigger(event.key) {
+            return None;
+        }
         if self.release.completes(&self.keys, event) {
             return Some(Decision::Release);
         }

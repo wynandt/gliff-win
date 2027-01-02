@@ -293,36 +293,85 @@ pub struct SessionStats {
 }
 
 impl SessionStats {
+    /// Copies `other` into `self` in place without reallocating the histogram
+    /// buckets, refreshing the wheel/button maps only when `maps_changed`.
+    pub(crate) fn copy_from(
+        &mut self,
+        other: &Self,
+        decoder: crate::decode::DecoderKind,
+        maps_changed: bool,
+    ) {
+        self.video_bytes = other.video_bytes;
+        self.decode_total_ms = other.decode_total_ms;
+        self.immediate_frames = other.immediate_frames;
+        self.immediate_decode_total_ms = other.immediate_decode_total_ms;
+        self.stream_info = other.stream_info;
+        self.decoder = Some(decoder);
+        self.frames = other.frames;
+        self.acks = other.acks;
+        self.decode_errors = other.decode_errors;
+        self.drain_errors = other.drain_errors;
+        self.keyframe_requests = other.keyframe_requests;
+        self.presented = other.presented;
+        self.configs = other.configs;
+        self.resets = other.resets;
+        self.resizes_sent = other.resizes_sent;
+        self.resyncs = other.resyncs;
+        self.decode_ms.copy_from(&other.decode_ms);
+        if maps_changed {
+            self.wheel_steps_sent.clone_from(&other.wheel_steps_sent);
+            self.button_presses_sent
+                .clone_from(&other.button_presses_sent);
+        }
+        self.smooth_scrolls_sent = other.smooth_scrolls_sent;
+        self.scroll_stops_sent = other.scroll_stops_sent;
+        self.keys_down = other.keys_down;
+        self.buttons_down = other.buttons_down;
+    }
+
     /// Counts the wheel steps, smooth scrolls and button presses in a message
-    /// sent.
-    fn count_sent(&mut self, msg: &ClientMsg) {
+    /// sent. Returns true when either breakdown map changed.
+    fn count_sent(&mut self, msg: &ClientMsg) -> bool {
         match msg {
             ClientMsg::PointerAxis {
                 axis,
                 discrete: Some(steps),
                 ..
             } if *steps != 0 => {
-                let name = match axis {
-                    Axis::Vertical => "vertical",
-                    Axis::Horizontal => "horizontal",
+                let key = match (axis, *steps > 0) {
+                    (Axis::Vertical, true) => "vertical+",
+                    (Axis::Vertical, false) => "vertical-",
+                    (Axis::Horizontal, true) => "horizontal+",
+                    (Axis::Horizontal, false) => "horizontal-",
                 };
-                let sign = if *steps > 0 { '+' } else { '-' };
-                *self
-                    .wheel_steps_sent
-                    .entry(format!("{name}{sign}"))
-                    .or_default() += u64::from(steps.unsigned_abs());
+                let add = u64::from(steps.unsigned_abs());
+                if let Some(count) = self.wheel_steps_sent.get_mut(key) {
+                    *count += add;
+                } else {
+                    self.wheel_steps_sent.insert(key.to_owned(), add);
+                }
+                true
             }
             ClientMsg::PointerAxis {
                 discrete: None,
                 stop: true,
                 ..
-            } => self.scroll_stops_sent += 1,
-            ClientMsg::PointerAxis { discrete: None, .. } => self.smooth_scrolls_sent += 1,
+            } => {
+                self.scroll_stops_sent += 1;
+                false
+            }
+            ClientMsg::PointerAxis { discrete: None, .. } => {
+                self.smooth_scrolls_sent += 1;
+                false
+            }
             ClientMsg::PointerButton {
                 button,
                 pressed: true,
-            } => *self.button_presses_sent.entry(*button).or_default() += 1,
-            _ => {}
+            } => {
+                *self.button_presses_sent.entry(*button).or_default() += 1;
+                true
+            }
+            _ => false,
         }
     }
 }
@@ -400,6 +449,10 @@ pub struct Core {
     /// released, oldest first (upstream `in_decoder`).
     in_decoder: VecDeque<(u64, Geometry)>,
     stats: SessionStats,
+    /// Incremented whenever `stats.wheel_steps_sent` or
+    /// `stats.button_presses_sent` changes, so the driver skips cloning those
+    /// maps on iterations that did not touch them.
+    maps_revision: u64,
     /// Counted since the last [`Core::take_colour`].
     colour_counts: ColourCounts,
     input: InputSide,
@@ -420,6 +473,7 @@ impl Core {
             geometry: None,
             in_decoder: VecDeque::new(),
             stats: SessionStats::default(),
+            maps_revision: 0,
             colour_counts: ColourCounts::default(),
             input: InputSide::new(KeyPipeline::new(
                 Chord::ctrl_alt_home(),
@@ -454,6 +508,12 @@ impl Core {
 
     pub fn stats(&self) -> &SessionStats {
         &self.stats
+    }
+
+    /// Monotonic counter bumped whenever the wheel/button breakdown maps in
+    /// [`Self::stats`] change.
+    pub(crate) fn maps_revision(&self) -> u64 {
+        self.maps_revision
     }
 
     /// With Sharp colour offered: the current stream's chroma (`None` before
@@ -684,7 +744,9 @@ impl Core {
             }
         };
         for msg in &msgs {
-            self.stats.count_sent(msg);
+            if self.stats.count_sent(msg) {
+                self.maps_revision = self.maps_revision.wrapping_add(1);
+            }
         }
         msgs.into_iter().map(send).collect()
     }

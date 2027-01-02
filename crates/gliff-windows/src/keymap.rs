@@ -369,10 +369,52 @@ pub enum RepeatMode {
 /// `client-repeat` was not negotiated).
 #[derive(Debug, Default)]
 pub struct KeyState {
-    held: BTreeSet<Evdev>,
+    low: [u64; 4],
+    high: BTreeSet<Evdev>,
+    len: usize,
 }
 
 impl KeyState {
+    fn insert(&mut self, key: Evdev) -> bool {
+        let code = usize::from(key.0);
+        if code < 256 {
+            let word = &mut self.low[code >> 6];
+            let bit = 1u64 << (code & 63);
+            if (*word & bit) != 0 {
+                return false;
+            }
+            *word |= bit;
+            self.len += 1;
+            true
+        } else {
+            let inserted = self.high.insert(key);
+            if inserted {
+                self.len += 1;
+            }
+            inserted
+        }
+    }
+
+    fn remove(&mut self, key: Evdev) -> bool {
+        let code = usize::from(key.0);
+        if code < 256 {
+            let word = &mut self.low[code >> 6];
+            let bit = 1u64 << (code & 63);
+            if (*word & bit) == 0 {
+                return false;
+            }
+            *word &= !bit;
+            self.len -= 1;
+            true
+        } else {
+            let removed = self.high.remove(&key);
+            if removed {
+                self.len -= 1;
+            }
+            removed
+        }
+    }
+
     /// `None` for an auto-repeat Down of a held key and for an Up of a key
     /// that is not held.
     pub fn apply(&mut self, event: KeyEvent) -> Option<KeyEvent> {
@@ -385,54 +427,95 @@ impl KeyState {
     pub fn apply_with(&mut self, event: KeyEvent, repeat: RepeatMode) -> Option<KeyEvent> {
         let forward = match event.press {
             Press::Down => {
-                let inserted = self.held.insert(event.key);
+                let inserted = self.insert(event.key);
                 inserted || repeat == RepeatMode::Client
             }
-            Press::Up => self.held.remove(&event.key),
+            Press::Up => self.remove(event.key),
         };
         forward.then_some(event)
     }
 
     /// Drops `key` if it is held, and sends nothing.
     pub fn forget(&mut self, key: Evdev) {
-        self.held.remove(&key);
+        self.remove(key);
     }
 
     /// An Up for every held key, and the set is empty afterwards.
     pub fn release_all(&mut self) -> Vec<KeyEvent> {
-        std::mem::take(&mut self.held)
-            .into_iter()
-            .map(|key| KeyEvent {
-                key,
-                press: Press::Up,
-            })
-            .collect()
+        if self.len == 0 {
+            return Vec::new();
+        }
+        let mut out = Vec::with_capacity(self.len);
+        for (chunk, word) in self.low.iter_mut().enumerate() {
+            let mut bits = std::mem::take(word);
+            let base = (chunk * 64) as u16;
+            while bits != 0 {
+                let tz = bits.trailing_zeros() as u16;
+                out.push(KeyEvent {
+                    key: Evdev(base + tz),
+                    press: Press::Up,
+                });
+                bits &= bits - 1;
+            }
+        }
+        if !self.high.is_empty() {
+            out.extend(
+                std::mem::take(&mut self.high)
+                    .into_iter()
+                    .map(|key| KeyEvent {
+                        key,
+                        press: Press::Up,
+                    }),
+            );
+        }
+        self.len = 0;
+        out
     }
 
     pub fn is_held(&self, key: Evdev) -> bool {
-        self.held.contains(&key)
+        let code = usize::from(key.0);
+        if code < 256 {
+            (self.low[code >> 6] & (1u64 << (code & 63))) != 0
+        } else {
+            self.high.contains(&key)
+        }
     }
 
     pub fn is_any_held(&self, keys: &[Evdev]) -> bool {
-        keys.iter().any(|k| self.held.contains(k))
+        keys.iter().any(|&k| self.is_held(k))
     }
 
     /// The keys of `keys` that are held, in code order.
     pub fn held_among(&self, keys: &[Evdev]) -> Vec<Evdev> {
-        self.held
-            .iter()
-            .copied()
-            .filter(|k| keys.contains(k))
-            .collect()
+        if self.len == 0 {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for (chunk, &word) in self.low.iter().enumerate() {
+            let mut bits = word;
+            let base = (chunk * 64) as u16;
+            while bits != 0 {
+                let tz = bits.trailing_zeros() as u16;
+                let key = Evdev(base + tz);
+                if keys.contains(&key) {
+                    out.push(key);
+                }
+                bits &= bits - 1;
+            }
+        }
+        if !self.high.is_empty() {
+            out.extend(self.high.iter().copied().filter(|k| keys.contains(k)));
+        }
+        out
     }
 
     pub fn is_empty(&self) -> bool {
-        self.held.is_empty()
+        self.len == 0
     }
 
     /// How many keys are held.
     pub fn len(&self) -> usize {
-        self.held.len()
+        self.len
     }
 }
 

@@ -51,6 +51,41 @@ struct Layout {
     palette: Vec<[u8; 3]>,
 }
 
+/// Precomputed channel extraction parameters for a `BI_BITFIELDS` mask.
+#[derive(Clone, Copy)]
+struct MaskChannel {
+    mask: u32,
+    shift: u32,
+    max: u64,
+}
+
+impl MaskChannel {
+    fn new(mask: u32) -> Self {
+        if mask == 0 {
+            return Self {
+                mask: 0,
+                shift: 0,
+                max: 0,
+            };
+        }
+        let shift = mask.trailing_zeros();
+        let max = u64::from(mask >> shift);
+        Self { mask, shift, max }
+    }
+
+    #[inline]
+    fn extract(self, value: u32) -> u8 {
+        if self.max == 0 {
+            return 0;
+        }
+        let part = (value & self.mask) >> self.shift;
+        if self.max == 255 {
+            return part as u8;
+        }
+        ((u64::from(part) * 255 + self.max / 2) / self.max) as u8
+    }
+}
+
 /// A DIB (`CF_DIB` or `CF_DIBV5` payload) as a PNG.
 ///
 /// 32-bit pixels carry alpha only when the header has an alpha mask (a
@@ -75,7 +110,103 @@ pub fn dib_to_png(dib: &[u8]) -> Result<Vec<u8>, ConvertError> {
     let has_alpha_mask = layout.masks[3] != 0
         && matches!(layout.compression, BI_BITFIELDS | BI_ALPHABITFIELDS)
         && layout.bits == 32;
-    let mut rgba = vec![0u8; layout.width * layout.height * 4];
+    let std_bgr32 = layout.bits == 32
+        && (layout.compression == BI_RGB
+            || (layout.masks[0] == 0x00FF_0000
+                && layout.masks[1] == 0x0000_FF00
+                && layout.masks[2] == 0x0000_00FF
+                && (layout.masks[3] == 0 || layout.masks[3] == 0xFF00_0000)));
+    if has_alpha_mask {
+        let effective_alpha = if std_bgr32 {
+            let mut alpha_or = 0u8;
+            let mut alpha_and = 0xffu8;
+            for y in 0..layout.height {
+                let src_row = &rows[y * stride..y * stride + layout.width * 4];
+                for px in src_row.as_chunks::<4>().0 {
+                    let a = px[3];
+                    alpha_or |= a;
+                    alpha_and &= a;
+                }
+            }
+            alpha_or != 0 && alpha_and != 0xff
+        } else {
+            let a_ch = MaskChannel::new(layout.masks[3]);
+            let mut alpha_or = 0u8;
+            let mut alpha_and = 0xffu8;
+            for y in 0..layout.height {
+                let src_row = &rows[y * stride..y * stride + layout.width * 4];
+                for px in src_row.as_chunks::<4>().0 {
+                    let a = a_ch.extract(u32::from_le_bytes(*px));
+                    alpha_or |= a;
+                    alpha_and &= a;
+                }
+            }
+            alpha_or != 0 && alpha_and != 0xff
+        };
+        if effective_alpha {
+            let mut rgba = vec![0u8; layout.width * layout.height * 4];
+            if std_bgr32 {
+                for y in 0..layout.height {
+                    let source_row = if layout.top_down {
+                        y
+                    } else {
+                        layout.height - 1 - y
+                    };
+                    let src_row =
+                        &rows[source_row * stride..source_row * stride + layout.width * 4];
+                    let dst_row = &mut rgba[y * layout.width * 4..(y + 1) * layout.width * 4];
+                    for (src, dst) in src_row
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(dst_row.as_chunks_mut::<4>().0)
+                    {
+                        dst[0] = src[2];
+                        dst[1] = src[1];
+                        dst[2] = src[0];
+                        dst[3] = src[3];
+                    }
+                }
+            } else {
+                let channels = [
+                    MaskChannel::new(layout.masks[0]),
+                    MaskChannel::new(layout.masks[1]),
+                    MaskChannel::new(layout.masks[2]),
+                    MaskChannel::new(layout.masks[3]),
+                ];
+                for y in 0..layout.height {
+                    let source_row = if layout.top_down {
+                        y
+                    } else {
+                        layout.height - 1 - y
+                    };
+                    let src_row =
+                        &rows[source_row * stride..source_row * stride + layout.width * 4];
+                    let dst_row = &mut rgba[y * layout.width * 4..(y + 1) * layout.width * 4];
+                    for (src, dst) in src_row
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(dst_row.as_chunks_mut::<4>().0)
+                    {
+                        let value = u32::from_le_bytes(*src);
+                        dst[0] = channels[0].extract(value);
+                        dst[1] = channels[1].extract(value);
+                        dst[2] = channels[2].extract(value);
+                        dst[3] = channels[3].extract(value);
+                    }
+                }
+            }
+            return encode_png(&rgba, layout.width, layout.height, true);
+        }
+    }
+
+    let mut rgb = vec![0u8; layout.width * layout.height * 3];
+    let channels = [
+        MaskChannel::new(layout.masks[0]),
+        MaskChannel::new(layout.masks[1]),
+        MaskChannel::new(layout.masks[2]),
+    ];
     for y in 0..layout.height {
         let source_row = if layout.top_down {
             y
@@ -83,23 +214,74 @@ pub fn dib_to_png(dib: &[u8]) -> Result<Vec<u8>, ConvertError> {
             layout.height - 1 - y
         };
         let row = &rows[source_row * stride..(source_row + 1) * stride];
-        let out = &mut rgba[y * layout.width * 4..(y + 1) * layout.width * 4];
-        for (x, pixel) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            *pixel = read_pixel(&layout, row, x, has_alpha_mask);
-        }
-    }
-    let mut alpha = false;
-    if has_alpha_mask {
-        let pixels = rgba.as_chunks_mut::<4>().0;
-        let all_zero = pixels.iter().all(|p| p[3] == 0);
-        if all_zero {
-            for pixel in pixels.iter_mut() {
-                pixel[3] = 255;
+        let out = &mut rgb[y * layout.width * 3..(y + 1) * layout.width * 3];
+        if std_bgr32 {
+            for (src, dst) in row[..layout.width * 4]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(out.as_chunks_mut::<3>().0)
+            {
+                dst[0] = src[2];
+                dst[1] = src[1];
+                dst[2] = src[0];
+            }
+        } else {
+            match layout.bits {
+                32 => {
+                    for (src, dst) in row[..layout.width * 4]
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(out.as_chunks_mut::<3>().0)
+                    {
+                        let value = u32::from_le_bytes(*src);
+                        dst[0] = channels[0].extract(value);
+                        dst[1] = channels[1].extract(value);
+                        dst[2] = channels[2].extract(value);
+                    }
+                }
+                24 => {
+                    for (src, dst) in row[..layout.width * 3]
+                        .as_chunks::<3>()
+                        .0
+                        .iter()
+                        .zip(out.as_chunks_mut::<3>().0)
+                    {
+                        dst[0] = src[2];
+                        dst[1] = src[1];
+                        dst[2] = src[0];
+                    }
+                }
+                16 => {
+                    for (src, dst) in row[..layout.width * 2]
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .zip(out.as_chunks_mut::<3>().0)
+                    {
+                        let value = u32::from(u16::from_le_bytes(*src));
+                        dst[0] = channels[0].extract(value);
+                        dst[1] = channels[1].extract(value);
+                        dst[2] = channels[2].extract(value);
+                    }
+                }
+                _ => {
+                    let bits = usize::from(layout.bits);
+                    let mask = ((1u16 << bits) - 1) as u8;
+                    for (x, dst) in out.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                        let bit = x * bits;
+                        let byte = row[bit / 8];
+                        let shift = 8 - bits - (bit % 8);
+                        let index = usize::from((byte >> shift) & mask);
+                        let [b, g, r] = layout.palette.get(index).copied().unwrap_or([0, 0, 0]);
+                        *dst = [r, g, b];
+                    }
+                }
             }
         }
-        alpha = !all_zero && pixels.iter().any(|p| p[3] != 255);
     }
-    encode_png(&rgba, layout.width, layout.height, alpha)
+    encode_png(&rgb, layout.width, layout.height, false)
 }
 
 fn parse_header(dib: &[u8]) -> Result<Layout, ConvertError> {
@@ -209,55 +391,8 @@ fn default_masks(bits: u16) -> [u32; 4] {
     }
 }
 
-/// One pixel as RGBA.
-fn read_pixel(layout: &Layout, row: &[u8], x: usize, has_alpha_mask: bool) -> [u8; 4] {
-    match layout.bits {
-        1 | 4 | 8 => {
-            let bits = usize::from(layout.bits);
-            let bit = x * bits;
-            let byte = row[bit / 8];
-            let shift = 8 - bits - (bit % 8);
-            let index = usize::from((byte >> shift) & ((1u16 << bits) - 1) as u8);
-            let [b, g, r] = layout.palette.get(index).copied().unwrap_or([0, 0, 0]);
-            [r, g, b, 255]
-        }
-        16 => {
-            let value = u32::from(u16::from_le_bytes([row[x * 2], row[x * 2 + 1]]));
-            masked(&layout.masks, value, false)
-        }
-        24 => [row[x * 3 + 2], row[x * 3 + 1], row[x * 3], 255],
-        _ => {
-            let at = x * 4;
-            if layout.compression == BI_RGB {
-                return [row[at + 2], row[at + 1], row[at], 255];
-            }
-            let value = u32::from_le_bytes([row[at], row[at + 1], row[at + 2], row[at + 3]]);
-            masked(&layout.masks, value, has_alpha_mask)
-        }
-    }
-}
-
-/// The channels of `value` under `masks`, each scaled to 8 bits.
-fn masked(masks: &[u32; 4], value: u32, has_alpha: bool) -> [u8; 4] {
-    let channel = |mask: u32| -> u8 {
-        if mask == 0 {
-            return 0;
-        }
-        let shift = mask.trailing_zeros();
-        let max = u64::from(mask >> shift);
-        let part = u64::from((value & mask) >> shift);
-        ((part * 255 + max / 2) / max) as u8
-    };
-    [
-        channel(masks[0]),
-        channel(masks[1]),
-        channel(masks[2]),
-        if has_alpha { channel(masks[3]) } else { 255 },
-    ]
-}
-
 fn encode_png(
-    rgba: &[u8],
+    pixels: &[u8],
     width: usize,
     height: usize,
     alpha: bool,
@@ -267,22 +402,13 @@ fn encode_png(
     let mut encoder = png::Encoder::new(&mut out, width as u32, height as u32);
     encoder.set_depth(png::BitDepth::Eight);
     encoder.set_compression(png::Compression::Fast);
-    let mut writer;
-    if alpha {
-        encoder.set_color(png::ColorType::Rgba);
-        writer = encoder.write_header().map_err(png_error)?;
-        writer.write_image_data(rgba).map_err(png_error)?;
+    encoder.set_color(if alpha {
+        png::ColorType::Rgba
     } else {
-        encoder.set_color(png::ColorType::Rgb);
-        writer = encoder.write_header().map_err(png_error)?;
-        let rgb: Vec<u8> = rgba
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .flat_map(|p| [p[0], p[1], p[2]])
-            .collect();
-        writer.write_image_data(&rgb).map_err(png_error)?;
-    }
+        png::ColorType::Rgb
+    });
+    let mut writer = encoder.write_header().map_err(png_error)?;
+    writer.write_image_data(pixels).map_err(png_error)?;
     writer.finish().map_err(png_error)?;
     Ok(out)
 }
@@ -311,36 +437,76 @@ pub fn png_to_dibv5(data: &[u8]) -> Result<Vec<u8>, ConvertError> {
     };
     let mut buf = vec![0u8; buf_len];
     let info = reader.next_frame(&mut buf).map_err(png_error)?;
-    let channels = match info.color_type {
-        png::ColorType::Grayscale => 1,
-        png::ColorType::GrayscaleAlpha => 2,
-        png::ColorType::Rgb => 3,
-        png::ColorType::Rgba => 4,
+    let mut out = vec![0u8; V5_HEADER + width * height * 4];
+    write_dibv5_header(&mut out[..V5_HEADER], width, height);
+    let pixels = &mut out[V5_HEADER..];
+    let dst_stride = width * 4;
+    match info.color_type {
+        png::ColorType::Grayscale => {
+            for (dst_y, src_y) in (0..height).rev().enumerate() {
+                let row = &buf[src_y * info.line_size..src_y * info.line_size + width];
+                let dst = &mut pixels[dst_y * dst_stride..(dst_y + 1) * dst_stride];
+                for (&g, out_px) in row.iter().zip(dst.as_chunks_mut::<4>().0) {
+                    *out_px = [g, g, g, 255];
+                }
+            }
+        }
+        png::ColorType::GrayscaleAlpha => {
+            for (dst_y, src_y) in (0..height).rev().enumerate() {
+                let row = &buf[src_y * info.line_size..src_y * info.line_size + width * 2];
+                let dst = &mut pixels[dst_y * dst_stride..(dst_y + 1) * dst_stride];
+                for (px, out_px) in row
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .zip(dst.as_chunks_mut::<4>().0)
+                {
+                    *out_px = [px[0], px[0], px[0], px[1]];
+                }
+            }
+        }
+        png::ColorType::Rgb => {
+            for (dst_y, src_y) in (0..height).rev().enumerate() {
+                let row = &buf[src_y * info.line_size..src_y * info.line_size + width * 3];
+                let dst = &mut pixels[dst_y * dst_stride..(dst_y + 1) * dst_stride];
+                for (px, out_px) in row
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .zip(dst.as_chunks_mut::<4>().0)
+                {
+                    *out_px = [px[2], px[1], px[0], 255];
+                }
+            }
+        }
+        png::ColorType::Rgba => {
+            for (dst_y, src_y) in (0..height).rev().enumerate() {
+                let row = &buf[src_y * info.line_size..src_y * info.line_size + width * 4];
+                let dst = &mut pixels[dst_y * dst_stride..(dst_y + 1) * dst_stride];
+                for (px, out_px) in row
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .zip(dst.as_chunks_mut::<4>().0)
+                {
+                    *out_px = [px[2], px[1], px[0], px[3]];
+                }
+            }
+        }
         png::ColorType::Indexed => {
             return Err(ConvertError::Image("palette left unexpanded".to_owned()));
-        }
-    };
-    let mut out = dibv5_header(width, height);
-    out.reserve(width * height * 4);
-    for y in (0..height).rev() {
-        let row = &buf[y * info.line_size..y * info.line_size + width * channels];
-        for px in row.chunks_exact(channels) {
-            let (r, g, b, a) = match channels {
-                1 => (px[0], px[0], px[0], 255),
-                2 => (px[0], px[0], px[0], px[1]),
-                3 => (px[0], px[1], px[2], 255),
-                _ => (px[0], px[1], px[2], px[3]),
-            };
-            out.extend_from_slice(&[b, g, r, a]);
         }
     }
     Ok(out)
 }
 
-/// A `BITMAPV5HEADER` for a bottom-up 32-bit B-G-R-A bitmap.
-fn dibv5_header(width: usize, height: usize) -> Vec<u8> {
-    let mut h = Vec::with_capacity(V5_HEADER);
-    let mut put = |value: u32| h.extend_from_slice(&value.to_le_bytes());
+/// Writes a `BITMAPV5HEADER` for a bottom-up 32-bit B-G-R-A bitmap.
+fn write_dibv5_header(header: &mut [u8], width: usize, height: usize) {
+    let mut pos = 0;
+    let mut put = |value: u32| {
+        header[pos..pos + 4].copy_from_slice(&value.to_le_bytes());
+        pos += 4;
+    };
     put(V5_HEADER as u32);
     put(width as u32);
     put(height as u32);
@@ -366,5 +532,4 @@ fn dibv5_header(width: usize, height: usize) -> Vec<u8> {
     put(0);
     put(0);
     put(0);
-    h
 }

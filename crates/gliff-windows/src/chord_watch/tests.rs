@@ -349,6 +349,76 @@ fn changing_the_chords_keeps_the_keys_that_are_down() {
 }
 
 #[test]
+fn set_chords_updates_trigger_bitset_and_ignores_non_triggers_and_key_ups() {
+    let mut w = switching();
+    hold_ctrl_alt(&mut w);
+    assert_eq!(
+        w.push(&page_down(Press::Down, 200)),
+        Some(Decision::Switch(SwitchTo::Next))
+    );
+    assert_eq!(w.push(&page_down(Press::Up, 210)), None);
+
+    w.set_chords(
+        "shift+esc".parse().expect("shift+esc"),
+        SwitchChords {
+            next: Some("ctrl+alt+end".parse().expect("ctrl+alt+end")),
+            previous: None,
+            jump: None,
+        },
+    );
+
+    assert_eq!(
+        w.push(&home(Press::Down, 220)),
+        None,
+        "old release trigger no longer fires"
+    );
+    assert_eq!(w.push(&home(Press::Up, 230)), None);
+    assert_eq!(
+        w.push(&page_down(Press::Down, 240)),
+        None,
+        "old next trigger no longer fires"
+    );
+    assert_eq!(w.push(&page_down(Press::Up, 250)), None);
+    assert_eq!(
+        w.push(&page_up(Press::Down, 260)),
+        None,
+        "old previous trigger no longer fires"
+    );
+    assert_eq!(w.push(&page_up(Press::Up, 270)), None);
+    for n in 1..=9u16 {
+        assert_eq!(
+            w.push(&digit(n, Press::Down, 280 + u32::from(n))),
+            None,
+            "old jump trigger {n} no longer fires"
+        );
+        assert_eq!(w.push(&digit(n, Press::Up, 290 + u32::from(n))), None);
+    }
+
+    let letter_a = |press, t| key(0x41, 0x1e, Prefix::None, press, t);
+    assert_eq!(w.push(&letter_a(Press::Down, 310)), None);
+    assert_eq!(w.push(&letter_a(Press::Up, 320)), None);
+
+    let end = |press, t| key(0x23, 0x4f, Prefix::E0, press, t);
+    assert_eq!(w.push(&end(Press::Up, 330)), None, "Up never matches");
+    assert_eq!(
+        w.push(&end(Press::Down, 340)),
+        Some(Decision::Switch(SwitchTo::Next)),
+        "new switch trigger fires with held Ctrl+Alt"
+    );
+    assert_eq!(w.push(&end(Press::Up, 350)), None);
+
+    let shift = |press, t| key(0xa0, 0x2a, Prefix::None, press, t);
+    let esc = |press, t| key(0x1b, 0x01, Prefix::None, press, t);
+    w.push(&shift(Press::Down, 360));
+    assert_eq!(w.push(&esc(Press::Up, 370)), None, "Up never matches");
+    assert_eq!(
+        w.push(&esc(Press::Down, 380)),
+        Some(Decision::Release),
+        "new release trigger fires"
+    );
+}
+
+#[test]
 fn altgr_and_a_digit_does_not_switch_as_a_pushed_sequence() {
     let mut w = switching();
     w.push(&ctrl(Press::Down, 1000));
