@@ -9,7 +9,6 @@ use gliff_proto::msg::Axis;
 use gliff_proto::msg::ClientMsg;
 
 use crate::altgr::RawKey;
-use crate::input::KeyOutcome;
 use crate::input::KeyPipeline;
 use crate::keymap::Evdev;
 use crate::keymap::KeyEvent;
@@ -74,12 +73,14 @@ impl InputSide {
 
     /// One key from the hook (or the legacy-message watchdog).
     pub fn key(&mut self, key: RawKey) -> KeyOut {
-        outcome(self.pipeline.push(key))
+        let (msgs, released) = self.pipeline.push_mapped(key, key_msg);
+        KeyOut { msgs, released }
     }
 
     /// Call on a timer while [`Self::holding`]: the AltGr filter's deadline.
     pub fn tick(&mut self, now_ms: u32) -> KeyOut {
-        outcome(self.pipeline.tick(now_ms))
+        let (msgs, released) = self.pipeline.tick_mapped(now_ms, key_msg);
+        KeyOut { msgs, released }
     }
 
     /// Keys and buttons held now, as the server has been told.
@@ -173,20 +174,6 @@ impl InputSide {
         msgs.extend(self.buttons.release_all().into_iter().map(pointer_msg));
         msgs.extend(self.scroll_end());
         msgs
-    }
-}
-
-fn outcome(outcome: KeyOutcome) -> KeyOut {
-    match outcome {
-        KeyOutcome::Send(events) => KeyOut {
-            msgs: events.into_iter().map(key_msg).collect(),
-            released: false,
-        },
-        KeyOutcome::ReleaseGrab(events) => KeyOut {
-            msgs: events.into_iter().map(key_msg).collect(),
-            released: true,
-        },
-        KeyOutcome::Nothing => KeyOut::default(),
     }
 }
 

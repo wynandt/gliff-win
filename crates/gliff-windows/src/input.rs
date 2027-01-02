@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 
 use crate::altgr::AltGrFilter;
-use crate::altgr::Filtered;
+use crate::altgr::InlineFiltered;
 use crate::altgr::Origin;
 use crate::altgr::RawKey;
 use crate::keymap::Chord;
@@ -260,12 +260,30 @@ impl KeyPipeline {
     }
 
     pub fn push(&mut self, key: RawKey) -> KeyOutcome {
-        if !self.policy.forwards(&key) {
-            return KeyOutcome::Nothing;
+        let (events, released) = self.push_mapped(key, |event| event);
+        if released {
+            KeyOutcome::ReleaseGrab(events)
+        } else if events.is_empty() {
+            KeyOutcome::Nothing
+        } else {
+            KeyOutcome::Send(events)
         }
-        match self.altgr.push(key) {
-            Filtered::Hold => KeyOutcome::Nothing,
-            Filtered::Forward(keys) => self.run(keys),
+    }
+
+    /// Runs `key` through the pipeline and maps each emitted [`KeyEvent`] in
+    /// place, returning `(mapped, released_grab)` without an intermediate
+    /// `Vec<KeyEvent>`.
+    pub(crate) fn push_mapped<T>(
+        &mut self,
+        key: RawKey,
+        map: impl FnMut(KeyEvent) -> T,
+    ) -> (Vec<T>, bool) {
+        if !self.policy.forwards(&key) {
+            return (Vec::new(), false);
+        }
+        match self.altgr.push_inline(key) {
+            InlineFiltered::Hold | InlineFiltered::Forward(_, 0) => (Vec::new(), false),
+            InlineFiltered::Forward(keys, len) => self.run_mapped(&keys[..len], map),
         }
     }
 
@@ -273,8 +291,20 @@ impl KeyPipeline {
     /// AltGr never came.
     pub fn tick(&mut self, now_ms: u32) -> KeyOutcome {
         match self.altgr.expire(now_ms) {
-            Some(key) => self.run(vec![key]),
+            Some(key) => self.run(&[key]),
             None => KeyOutcome::Nothing,
+        }
+    }
+
+    /// Mapped counterpart of [`Self::tick`].
+    pub(crate) fn tick_mapped<T>(
+        &mut self,
+        now_ms: u32,
+        map: impl FnMut(KeyEvent) -> T,
+    ) -> (Vec<T>, bool) {
+        match self.altgr.expire(now_ms) {
+            Some(key) => self.run_mapped(&[key], map),
+            None => (Vec::new(), false),
         }
     }
 
@@ -291,7 +321,7 @@ impl KeyPipeline {
     /// wheel step calls this first: the remote must see the Ctrl before the
     /// click it modifies, not after the filter's deadline.
     pub fn flush_held(&mut self) -> Vec<KeyEvent> {
-        match self.altgr.flush().map(|key| self.run(vec![key])) {
+        match self.altgr.flush().map(|key| self.run(&[key])) {
             Some(KeyOutcome::Send(events) | KeyOutcome::ReleaseGrab(events)) => events,
             Some(KeyOutcome::Nothing) | None => Vec::new(),
         }
@@ -342,16 +372,31 @@ impl KeyPipeline {
             .collect()
     }
 
-    fn run(&mut self, raw: Vec<RawKey>) -> KeyOutcome {
+    fn run(&mut self, raw: &[RawKey]) -> KeyOutcome {
+        let (sent, released) = self.run_mapped(raw, |event| event);
+        if released {
+            KeyOutcome::ReleaseGrab(sent)
+        } else if sent.is_empty() {
+            KeyOutcome::Nothing
+        } else {
+            KeyOutcome::Send(sent)
+        }
+    }
+
+    fn run_mapped<T>(
+        &mut self,
+        raw: &[RawKey],
+        mut map: impl FnMut(KeyEvent) -> T,
+    ) -> (Vec<T>, bool) {
         let mut sent = Vec::new();
-        for key in raw {
+        for &key in raw {
             let Some(code) = evdev(key.vk, key.scan, key.prefix) else {
                 continue;
             };
             if self.lock_sync && matches!(code, Evdev::CAPS_LOCK | Evdev::NUM_LOCK) {
                 continue;
             }
-            if self.pre_ack_held.contains(&code) {
+            if !self.pre_ack_held.is_empty() && self.pre_ack_held.contains(&code) {
                 if key.press == Press::Up {
                     self.pre_ack_held.remove(&code);
                 }
@@ -362,8 +407,8 @@ impl KeyPipeline {
                 press: key.press,
             };
             if self.chord.completes(&self.keys, event) {
-                sent.extend(self.keys.release_all());
-                return KeyOutcome::ReleaseGrab(sent);
+                sent.extend(self.keys.release_all().into_iter().map(&mut map));
+                return (sent, true);
             }
             if self.stand_in_swallows(event) {
                 continue;
@@ -374,7 +419,7 @@ impl KeyPipeline {
                 .is_some_and(|c| c.completes(&self.keys, event))
             {
                 self.stand_in_trigger = Some(event.key);
-                sent.extend(self.super_l());
+                sent.extend(self.super_l().into_iter().map(&mut map));
                 continue;
             }
             let repeat = if self.repeat_mode == RepeatMode::Client && repeats_on_client(code) {
@@ -382,13 +427,11 @@ impl KeyPipeline {
             } else {
                 RepeatMode::Remote
             };
-            sent.extend(self.keys.apply_with(event, repeat));
+            if let Some(ev) = self.keys.apply_with(event, repeat) {
+                sent.push(map(ev));
+            }
         }
-        if sent.is_empty() {
-            KeyOutcome::Nothing
-        } else {
-            KeyOutcome::Send(sent)
-        }
+        (sent, false)
     }
 }
 

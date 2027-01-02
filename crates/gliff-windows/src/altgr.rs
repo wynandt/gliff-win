@@ -63,6 +63,13 @@ pub enum Filtered {
     Hold,
 }
 
+/// Stack-allocated result of [`AltGrFilter::push_inline`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum InlineFiltered {
+    Forward([RawKey; 2], usize),
+    Hold,
+}
+
 /// See the module documentation.
 #[derive(Debug, Default)]
 pub struct AltGrFilter {
@@ -75,7 +82,17 @@ pub struct AltGrFilter {
 
 impl AltGrFilter {
     pub fn push(&mut self, key: RawKey) -> Filtered {
-        let mut out = Vec::new();
+        match self.push_inline(key) {
+            InlineFiltered::Hold => Filtered::Hold,
+            InlineFiltered::Forward(keys, len) => Filtered::Forward(keys[..len].to_vec()),
+        }
+    }
+
+    /// Zero-allocation version of [`Self::push`]: at most two keys (a flushed
+    /// held left Ctrl plus `key`) can ever leave the filter at once.
+    pub(crate) fn push_inline(&mut self, key: RawKey) -> InlineFiltered {
+        let mut out = [key; 2];
+        let mut len = 0usize;
         if let Some(held) = self.held.take() {
             let alt_follows = key.press == Press::Down
                 && key.is_right_alt()
@@ -84,15 +101,16 @@ impl AltGrFilter {
                 self.fake_ctrl = true;
             } else {
                 self.fake_ctrl = false;
-                out.push(held);
+                out[len] = held;
+                len += 1;
             }
         }
         if key.press == Press::Down && key.is_left_ctrl() {
             self.held = Some(key);
-            return if out.is_empty() {
-                Filtered::Hold
+            return if len == 0 {
+                InlineFiltered::Hold
             } else {
-                Filtered::Forward(out)
+                InlineFiltered::Forward(out, len)
             };
         }
         if key.is_right_alt() {
@@ -106,10 +124,11 @@ impl AltGrFilter {
         }
         if key.press == Press::Up && key.is_left_ctrl() && self.fake_ctrl && self.drops_up(&key) {
             self.fake_ctrl = false;
-            return Filtered::Forward(out);
+            return InlineFiltered::Forward(out, len);
         }
-        out.push(key);
-        Filtered::Forward(out)
+        out[len] = key;
+        len += 1;
+        InlineFiltered::Forward(out, len)
     }
 
     /// The fake Ctrl's Up arrives with AltGr still held or just released.
