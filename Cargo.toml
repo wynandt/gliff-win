@@ -44,7 +44,7 @@ thiserror = "2"
 toml = { version = "1", default-features = false, features = ["std", "parse", "display", "serde"] }
 tokio = { version = "1", features = ["rt", "io-util", "process", "sync", "time", "macros", "fs"] }
 # The Win32 shell; only Windows targets pull it in.
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Storage_FileSystem",
