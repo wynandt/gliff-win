@@ -309,4 +309,40 @@ cmd_clip_set_text_b64 "$b64_text" >/dev/null
 cmd_cleanup media >/dev/null
 [ ! -e "$HOME/.cache/gliff-win-e2e/media" ] || fail "media scratch was left behind"
 
+# Verify non-canonical pty capture delivers characters without Enter or EOF.
+python3 -c 'import os, pty, subprocess, sys, time
+typed, ready = sys.argv[1], sys.argv[2]
+master, slave = pty.openpty()
+proc = subprocess.Popen(
+    ["sh", "-c", "stty -icanon -echo min 1 time 0; : > \"$2\"; exec cat > \"$1\"", "_", typed, ready],
+    stdin=slave, stdout=slave, stderr=slave, close_fds=True,
+)
+os.close(slave)
+try:
+    deadline = time.monotonic() + 5.0
+    while not os.path.exists(ready) and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert os.path.exists(ready), "type.ready was not created"
+    os.write(master, b"gliffe2e")
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        if open(typed, "rb").read() == b"gliffe2e":
+            break
+        time.sleep(0.02)
+    got = open(typed, "rb").read()
+    assert got == b"gliffe2e", "got %r" % (got,)
+    os.write(master, b"burst99")
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        if open(typed, "rb").read() == b"gliffe2eburst99":
+            break
+        time.sleep(0.02)
+    got = open(typed, "rb").read()
+    assert got == b"gliffe2eburst99", "got %r" % (got,)
+finally:
+    os.close(master)
+    proc.terminate()
+    proc.wait(timeout=5)
+' "$tmp/pty-typed.txt" "$tmp/pty-ready"
+
 printf 'PASS e2e-remote\n'

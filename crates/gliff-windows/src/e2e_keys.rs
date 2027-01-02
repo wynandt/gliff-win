@@ -204,6 +204,9 @@ pub fn burst_commands(spec: &str) -> Result<Vec<UiCmd>, BurstError> {
 
     let mut cmds =
         Vec::with_capacity(usize::from(motions) + usize::from(wheel) * 4 + usize::from(smooth) + 2);
+    if let Some(events) = key_events {
+        cmds.push(UiCmd::Keys(events));
+    }
     for i in 0..motions {
         cmds.push(UiCmd::Pointer(PointerEvent::Motion {
             x: 120.0 + f64::from(i % 16),
@@ -236,9 +239,6 @@ pub fn burst_commands(spec: &str) -> Result<Vec<UiCmd>, BurstError> {
             });
         }
         cmds.push(UiCmd::ScrollEnd);
-    }
-    if let Some(events) = key_events {
-        cmds.push(UiCmd::Keys(events));
     }
     Ok(cmds)
 }
@@ -406,34 +406,34 @@ mod tests {
     #[test]
     fn burst_commands_builds_motions_wheels_smooth_scroll_and_keys() {
         let cmds = burst_commands("motions=3 wheel=2 smooth=2 keys=ok").expect("burst");
-        assert_eq!(cmds.len(), 3 + 8 + 2 + 1 + 1);
+        assert_eq!(cmds.len(), 1 + 3 + 8 + 2 + 1);
+        assert!(matches!(cmds[0], UiCmd::Keys(ref evs) if evs.len() == 4));
         assert!(matches!(
-            cmds[0],
+            cmds[1],
             UiCmd::Pointer(PointerEvent::Motion { x: 120.0, y: 120.0 })
         ));
         assert!(matches!(
-            cmds[3],
+            cmds[4],
             UiCmd::Wheel {
                 axis: Axis::Vertical,
                 delta: -120
             }
         ));
         assert!(matches!(
-            cmds[6],
+            cmds[7],
             UiCmd::Wheel {
                 axis: Axis::Horizontal,
                 delta: -120
             }
         ));
         assert!(matches!(
-            cmds[11],
+            cmds[12],
             UiCmd::Wheel {
                 axis: Axis::Vertical,
                 delta: -40
             }
         ));
-        assert!(matches!(cmds[13], UiCmd::ScrollEnd));
-        assert!(matches!(cmds[14], UiCmd::Keys(ref evs) if evs.len() == 4));
+        assert!(matches!(cmds[14], UiCmd::ScrollEnd));
     }
 
     #[test]

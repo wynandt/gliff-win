@@ -524,7 +524,7 @@ move_cursor() {
 }
 
 cmd_type_begin() {
-  local run=$1 term typed pid info addr x y w h
+  local run=$1 term typed ready pid info addr x y w h
   need_run "$run"
   mkdir -p "$scratch"
   if command -v foot >/dev/null 2>&1; then
@@ -548,24 +548,29 @@ if len(parts) >= 2:
     print("%d %d" % (int(float(parts[0])), int(float(parts[1]))))
 ' >"$scratch/cursor-before" || true
   typed=$scratch/typed.txt
+  ready=$scratch/type.ready
   : >"$typed"
+  rm -f "$ready"
   if command -v setsid >/dev/null 2>&1; then
     launch=(setsid)
   else
     launch=(nohup)
   fi
+  # Put the pty in non-canonical mode so characters reach typed.txt without
+  # waiting for Enter or EOF, and signal type.ready once stty has taken effect.
   if [ "$term" = foot ]; then
     # shellcheck disable=SC2016
-    "${launch[@]}" foot -T gliff-e2e-type sh -c 'cat > "$1"' _ "$typed" >/dev/null 2>&1 </dev/null &
+    "${launch[@]}" foot -T gliff-e2e-type sh -c 'stty -icanon -echo min 1 time 0; : > "$2"; exec cat > "$1"' _ "$typed" "$ready" >/dev/null 2>&1 </dev/null &
   else
     # shellcheck disable=SC2016
-    "${launch[@]}" kitty --title gliff-e2e-type sh -c 'cat > "$1"' _ "$typed" >/dev/null 2>&1 </dev/null &
+    "${launch[@]}" kitty --title gliff-e2e-type sh -c 'stty -icanon -echo min 1 time 0; : > "$2"; exec cat > "$1"' _ "$typed" "$ready" >/dev/null 2>&1 </dev/null &
   fi
   pid=$!
   printf '%s\n' "$pid" >"$scratch/type.pid"
   info=
   for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
-    info=$(hyprctl clients -j | python3 -c 'import json, sys
+    if [ -z "$info" ]; then
+      info=$(hyprctl clients -j | python3 -c 'import json, sys
 clients = json.load(sys.stdin)
 for client in clients:
     if client.get("title") == "gliff-e2e-type":
@@ -574,7 +579,8 @@ for client in clients:
         print("%s %d %d %d %d" % (client.get("address") or "", int(at[0]), int(at[1]), int(size[0]), int(size[1])))
         break
 ')
-    if [ -n "$info" ]; then
+    fi
+    if [ -n "$info" ] && [ -f "$ready" ]; then
       break
     fi
     sleep 0.25
@@ -582,6 +588,10 @@ for client in clients:
   if [ -z "$info" ]; then
     cmd_type_end "$run"
     die "the typing terminal did not appear"
+  fi
+  if [ ! -f "$ready" ]; then
+    cmd_type_end "$run"
+    die "the typing terminal pty did not become ready"
   fi
   read -r addr x y w h <<EOF
 $info
