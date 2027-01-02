@@ -130,6 +130,39 @@ fn nal_units_strip_start_codes_and_trailing_zeros() {
 }
 
 #[test]
+fn start_code_scanner_handles_all_alignments_and_false_ones() {
+    let server_sps = [
+        0x67, 0x64, 0x00, 0x34, 0xac, 0x1b, 0x1a, 0x80, 0x28, 0x00, 0xb5, 0x90,
+    ];
+    for pad in 0..=65usize {
+        let mut au = Vec::with_capacity(pad + 64);
+        for i in 0..pad {
+            au.push(match i % 5 {
+                0 => 0x00,
+                1 => 0x01,
+                2 => 0x00,
+                3 => 0x03,
+                _ => 0x01,
+            });
+        }
+        au.extend_from_slice(&[0, 0, 1]);
+        au.extend_from_slice(&server_sps);
+        au.extend_from_slice(&[0, 0, 0, 1, 0x65, 0x88, 0x01, 0x00, 0x01]);
+        assert!(super::has_sps(&au), "pad={pad}: has_sps");
+        assert_eq!(
+            find_sps(&au).expect("pad finds sps").expect("parses").width,
+            2560,
+            "pad={pad}: find_sps width"
+        );
+        let units = nal_units(&au);
+        assert_eq!(units.len(), 2, "pad={pad}: two NALs");
+        assert_eq!(units[0], &server_sps[..], "pad={pad}: first NAL is SPS");
+        let rewritten = without_reorder_delay(&au).expect("pad rewrites SPS");
+        assert_eq!(nal_units(&rewritten).len(), 2, "pad={pad}: rewritten NALs");
+    }
+}
+
+#[test]
 fn truncated_sps_is_an_error_not_a_panic() {
     for len in 1..8 {
         let nal = &[0x67, 0x64, 0x00, 0x34, 0xac, 0xd9, 0x40][..len];
