@@ -74,13 +74,24 @@ pub fn exit_reached(frames: u64, after: Option<u64>) -> bool {
     after.is_some_and(|n| n > 0 && frames >= n)
 }
 
-/// The report's view of one decoded picture.
+/// The report's view of one decoded picture, including the plane SHA-256.
 pub fn sample(picture: &Picture) -> Sample {
     Sample {
         stream: picture.geometry.stream,
         view: picture.geometry.view,
         sampling: sampling_name(picture.frame.sampling()),
         sha256: hash_planes(&picture.frame),
+    }
+}
+
+/// The report's view of one decoded picture without hashing its planes, used
+/// when only `--exit-after-frames` is active.
+pub fn sample_metadata(picture: &Picture) -> Sample {
+    Sample {
+        stream: picture.geometry.stream,
+        view: picture.geometry.view,
+        sampling: sampling_name(picture.frame.sampling()),
+        sha256: None,
     }
 }
 
@@ -137,6 +148,7 @@ mod tests {
     use super::exit_reached;
     use super::hash_planes;
     use super::sample;
+    use super::sample_metadata;
     use super::sampling_name;
     use super::sha256_hex;
     use crate::session::Geometry;
@@ -200,6 +212,27 @@ mod tests {
         assert_eq!(again.stream, (4, 4));
         let text = again.to_json().expect("json");
         assert_eq!(FrameReport::from_json(&text).expect("parse"), again);
+    }
+
+    #[test]
+    fn sample_metadata_counts_without_hashing() {
+        let frame = YuvFrame::solid((4, 2), [4, 5, 6]).expect("solid");
+        let picture = Picture {
+            frame,
+            geometry: Geometry {
+                stream: (4, 2),
+                view: (4, 2),
+                scale_milli: 1000,
+            },
+            frame_id: 7,
+        };
+        let meta = sample_metadata(&picture);
+        assert_eq!(meta.sha256, None);
+        let report = FrameReport::default().push(&meta);
+        assert_eq!(report.frames, 1);
+        assert_eq!(report.stream, (4, 2));
+        assert_eq!(report.sampling, "420");
+        assert!(report.sha256.is_empty());
     }
 
     #[test]
