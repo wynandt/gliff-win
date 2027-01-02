@@ -95,6 +95,23 @@ pub fn sample_metadata(picture: &Picture) -> Sample {
     }
 }
 
+/// Decides how a newly presented picture is observed for `--frame-report` and
+/// `--exit-after-frames`. Normal playback (`false, false`) returns `None` so
+/// per-frame SHA-256 hashing is skipped completely.
+pub fn observe_picture(
+    frame_report: bool,
+    exit_after_frames: bool,
+    picture: &Picture,
+) -> Option<Sample> {
+    if frame_report {
+        Some(sample(picture))
+    } else if exit_after_frames {
+        Some(sample_metadata(picture))
+    } else {
+        None
+    }
+}
+
 /// `"420"` or `"444"`.
 pub fn sampling_name(sampling: Sampling) -> &'static str {
     match sampling {
@@ -147,6 +164,7 @@ mod tests {
     use super::FrameReport;
     use super::exit_reached;
     use super::hash_planes;
+    use super::observe_picture;
     use super::sample;
     use super::sample_metadata;
     use super::sampling_name;
@@ -233,6 +251,86 @@ mod tests {
         assert_eq!(report.stream, (4, 2));
         assert_eq!(report.sampling, "420");
         assert!(report.sha256.is_empty());
+    }
+
+    #[test]
+    fn observe_picture_skips_normal_playback_and_hashes_only_for_frame_report() {
+        let frame_420 = YuvFrame::solid((4, 2), [11, 22, 33]).expect("solid 420");
+        let mut planes_420 = Vec::new();
+        planes_420.extend_from_slice(frame_420.y());
+        planes_420.extend_from_slice(frame_420.u());
+        planes_420.extend_from_slice(frame_420.v());
+        let expected_420 = sha256_hex(&planes_420);
+        let pic_420 = Picture {
+            frame: frame_420,
+            geometry: Geometry {
+                stream: (4, 2),
+                view: (8, 4),
+                scale_milli: 2000,
+            },
+            frame_id: 10,
+        };
+
+        assert_eq!(observe_picture(false, false, &pic_420), None);
+        assert_eq!(
+            observe_picture(false, true, &pic_420),
+            Some(super::Sample {
+                stream: (4, 2),
+                view: (8, 4),
+                sampling: "420",
+                sha256: None,
+            })
+        );
+        for exit_after_frames in [false, true] {
+            assert_eq!(
+                observe_picture(true, exit_after_frames, &pic_420),
+                Some(super::Sample {
+                    stream: (4, 2),
+                    view: (8, 4),
+                    sampling: "420",
+                    sha256: Some(expected_420.clone()),
+                })
+            );
+        }
+
+        let frame_444 = YuvFrame::sampled(
+            Sampling::Full,
+            (2, 2),
+            crate::yuv::PooledBuf::detached(vec![1, 2, 3, 4]),
+            crate::yuv::PooledBuf::detached(vec![5, 6, 7, 8]),
+            crate::yuv::PooledBuf::detached(vec![9, 10, 11, 12]),
+            Instant::now(),
+        )
+        .expect("444");
+        let expected_444 = sha256_hex(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+        let pic_444 = Picture {
+            frame: frame_444,
+            geometry: Geometry {
+                stream: (2, 2),
+                view: (2, 2),
+                scale_milli: 1000,
+            },
+            frame_id: 11,
+        };
+        assert_eq!(observe_picture(false, false, &pic_444), None);
+        assert_eq!(
+            observe_picture(false, true, &pic_444),
+            Some(super::Sample {
+                stream: (2, 2),
+                view: (2, 2),
+                sampling: "444",
+                sha256: None,
+            })
+        );
+        assert_eq!(
+            observe_picture(true, false, &pic_444),
+            Some(super::Sample {
+                stream: (2, 2),
+                view: (2, 2),
+                sampling: "444",
+                sha256: Some(expected_444),
+            })
+        );
     }
 
     #[test]

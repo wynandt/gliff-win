@@ -895,3 +895,227 @@ fn write_loop_coalesces_queued_messages_into_one_write() {
         }
     });
 }
+
+#[test]
+fn write_loop_coalesces_single_message_with_payload_without_vectored_io() {
+    use std::io;
+    use std::pin::Pin;
+    use std::task::Context;
+    use std::task::Poll;
+
+    use gliff_proto::msg::ClientMsg;
+    use gliff_transport::Framed;
+    use tokio::io::AsyncWrite;
+
+    struct NonVectoredWriter {
+        bytes: Vec<u8>,
+        writes: usize,
+        flushes: usize,
+    }
+
+    impl AsyncWrite for NonVectoredWriter {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            self.writes += 1;
+            self.bytes.extend_from_slice(buf);
+            Poll::Ready(Ok(buf.len()))
+        }
+
+        fn is_write_vectored(&self) -> bool {
+            false
+        }
+
+        fn poll_flush(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            self.flushes += 1;
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    struct SharedNonVectored(Arc<Mutex<NonVectoredWriter>>);
+
+    impl AsyncWrite for SharedNonVectored {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            Pin::new(&mut *crate::sync::lock(&self.0)).poll_write(cx, buf)
+        }
+
+        fn is_write_vectored(&self) -> bool {
+            false
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut *crate::sync::lock(&self.0)).poll_flush(cx)
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut *crate::sync::lock(&self.0)).poll_shutdown(cx)
+        }
+    }
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    rt.block_on(async {
+        let shared = Arc::new(Mutex::new(NonVectoredWriter {
+            bytes: Vec::new(),
+            writes: 0,
+            flushes: 0,
+        }));
+        let payload = Bytes::from(vec![0x5Au8; 1024]);
+        let (tx, rx) = mpsc::unbounded_channel();
+        tx.send((
+            ClientMsg::ClipboardData {
+                id: 7,
+                offset: 0,
+                data_len: payload.len() as u32,
+                done: true,
+            },
+            payload.clone(),
+        ))
+        .expect("send");
+        drop(tx);
+        super::write_loop(SharedNonVectored(Arc::clone(&shared)), rx)
+            .await
+            .expect("write_loop");
+
+        let (writes, flushes, bytes) = {
+            let sink = crate::sync::lock(&shared);
+            (sink.writes, sink.flushes, sink.bytes.clone())
+        };
+        assert_eq!(
+            writes, 1,
+            "single header+CBOR+payload message must coalesce into 1 write even without poll_write_vectored"
+        );
+        assert_eq!(flushes, 1);
+
+        let mut reader = Framed::new(&bytes[..]);
+        let msg: ClientMsg = reader.read_msg().await.expect("decode msg");
+        assert_eq!(
+            msg,
+            ClientMsg::ClipboardData {
+                id: 7,
+                offset: 0,
+                data_len: payload.len() as u32,
+                done: true,
+            }
+        );
+        let got_payload = reader
+            .read_payload(payload.len() as u32)
+            .await
+            .expect("payload");
+        assert_eq!(got_payload, payload);
+    });
+}
+
+#[test]
+fn write_loop_over_duplex_delivers_large_burst_and_payloads_in_order() {
+    use gliff_proto::msg::ClientMsg;
+    use gliff_transport::Framed;
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    rt.block_on(async {
+        let (client_write, server_read) = tokio::io::duplex(16 * 1024);
+        let (tx, rx) = mpsc::unbounded_channel();
+        let writer = tokio::spawn(super::write_loop(client_write, rx));
+
+        let burst_count = 100u32;
+        let payload_a = Bytes::from(vec![0xABu8; 4096]);
+        let payload_b = Bytes::from(vec![0xCDu8; 2048]);
+        for i in 0..burst_count {
+            tx.send((
+                ClientMsg::PointerMotion {
+                    x: f64::from(i),
+                    y: f64::from(i) * 0.5,
+                },
+                Bytes::new(),
+            ))
+            .expect("send motion");
+        }
+        tx.send((
+            ClientMsg::ClipboardData {
+                id: 1,
+                offset: 0,
+                data_len: payload_a.len() as u32,
+                done: false,
+            },
+            payload_a.clone(),
+        ))
+        .expect("send payload a");
+        tx.send((
+            ClientMsg::ClipboardData {
+                id: 1,
+                offset: payload_a.len() as u64,
+                data_len: payload_b.len() as u32,
+                done: true,
+            },
+            payload_b.clone(),
+        ))
+        .expect("send payload b");
+        tx.send((ClientMsg::Bye, Bytes::new())).expect("send bye");
+        drop(tx);
+
+        let mut reader = Framed::new(server_read);
+        for i in 0..burst_count {
+            let msg: ClientMsg = reader.read_msg().await.expect("read motion");
+            assert_eq!(
+                msg,
+                ClientMsg::PointerMotion {
+                    x: f64::from(i),
+                    y: f64::from(i) * 0.5,
+                }
+            );
+        }
+        let msg_a: ClientMsg = reader.read_msg().await.expect("read clip a");
+        assert_eq!(
+            msg_a,
+            ClientMsg::ClipboardData {
+                id: 1,
+                offset: 0,
+                data_len: payload_a.len() as u32,
+                done: false,
+            }
+        );
+        assert_eq!(
+            reader
+                .read_payload(payload_a.len() as u32)
+                .await
+                .expect("body a"),
+            payload_a
+        );
+        let msg_b: ClientMsg = reader.read_msg().await.expect("read clip b");
+        assert_eq!(
+            msg_b,
+            ClientMsg::ClipboardData {
+                id: 1,
+                offset: payload_a.len() as u64,
+                data_len: payload_b.len() as u32,
+                done: true,
+            }
+        );
+        assert_eq!(
+            reader
+                .read_payload(payload_b.len() as u32)
+                .await
+                .expect("body b"),
+            payload_b
+        );
+        let bye: ClientMsg = reader.read_msg().await.expect("read bye");
+        assert_eq!(bye, ClientMsg::Bye);
+
+        writer.await.expect("writer join").expect("writer ok");
+    });
+}

@@ -745,3 +745,435 @@ fn an_unreadable_registered_png_falls_back_to_the_bitmap() {
     let mut only_dib = |f: &WinFormat| (*f == WinFormat::Dib).then(|| dib.clone());
     assert!(local_body("image/png", &formats, 1 << 20, &mut only_dib).is_ok());
 }
+
+fn v5_header(width: i32, height: i32, compression: u32, masks: [u32; 4]) -> Vec<u8> {
+    let mut h = vec![0u8; 124];
+    let mut put = |at: usize, value: u32| {
+        h[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    };
+    put(0, 124);
+    put(4, width as u32);
+    put(8, height as u32);
+    put(12, 1 | (32 << 16));
+    put(16, compression);
+    put(40, masks[0]);
+    put(44, masks[1]);
+    put(48, masks[2]);
+    put(52, masks[3]);
+    put(56, 0x7352_4742);
+    h
+}
+
+#[test]
+fn dib_bitfields_32bit_standard_bgra_alpha_modes_and_orientations() {
+    let std_masks = [0x00FF_0000, 0x0000_FF00, 0x0000_00FF, 0xFF00_0000];
+    let rows_top_down: [[[u8; 4]; 3]; 2] = [
+        [[10, 20, 30, 255], [40, 50, 60, 255], [70, 80, 90, 255]],
+        [[11, 21, 31, 255], [41, 51, 61, 255], [71, 81, 91, 255]],
+    ];
+    for top_down in [false, true] {
+        for uniform_alpha in [255u8, 0u8] {
+            let mut dib = v5_header(3, if top_down { -2 } else { 2 }, 3, std_masks);
+            let row_iter: [usize; 2] = if top_down { [0, 1] } else { [1, 0] };
+            for r in row_iter {
+                for [red, green, blue, _] in rows_top_down[r] {
+                    dib.extend_from_slice(&[blue, green, red, uniform_alpha]);
+                }
+            }
+            let (info, pixels) = decode_png(&dib_to_png(&dib).expect("opaque bitfields"));
+            assert_eq!(
+                info.color_type,
+                png::ColorType::Rgb,
+                "top_down={top_down} alpha={uniform_alpha}"
+            );
+            assert_eq!((info.width, info.height), (3, 2));
+            let expected: Vec<u8> = rows_top_down
+                .iter()
+                .flatten()
+                .flat_map(|&[r, g, b, _]| [r, g, b])
+                .collect();
+            assert_eq!(pixels, expected);
+        }
+
+        let mixed_rows: [[[u8; 4]; 3]; 2] = [
+            [[10, 20, 30, 0], [40, 50, 60, 128], [70, 80, 90, 255]],
+            [[11, 21, 31, 255], [41, 51, 61, 64], [71, 81, 91, 0]],
+        ];
+        let mut dib = v5_header(3, if top_down { -2 } else { 2 }, 3, std_masks);
+        let row_iter: [usize; 2] = if top_down { [0, 1] } else { [1, 0] };
+        for r in row_iter {
+            for [red, green, blue, alpha] in mixed_rows[r] {
+                dib.extend_from_slice(&[blue, green, red, alpha]);
+            }
+        }
+        let (info, pixels) = decode_png(&dib_to_png(&dib).expect("mixed alpha bitfields"));
+        assert_eq!(info.color_type, png::ColorType::Rgba, "top_down={top_down}");
+        assert_eq!((info.width, info.height), (3, 2));
+        let expected: Vec<u8> = mixed_rows.iter().flatten().copied().flatten().collect();
+        assert_eq!(pixels, expected);
+    }
+}
+
+#[test]
+fn dib_bitfields_nonstandard_masks_swapped_rb_rgb101010_and_rgb555() {
+    let swapped_masks = [0x0000_00FF, 0x0000_FF00, 0x00FF_0000, 0xFF00_0000];
+    let swapped_rows: [[[u8; 4]; 2]; 2] = [
+        [[200, 100, 50, 0], [10, 20, 30, 128]],
+        [[40, 80, 120, 255], [15, 25, 35, 200]],
+    ];
+    for top_down in [false, true] {
+        let mut opaque = v5_header(2, if top_down { -2 } else { 2 }, 3, swapped_masks);
+        let mut alpha = v5_header(2, if top_down { -2 } else { 2 }, 3, swapped_masks);
+        let order: [usize; 2] = if top_down { [0, 1] } else { [1, 0] };
+        for r in order {
+            for [red, green, blue, a] in swapped_rows[r] {
+                opaque.extend_from_slice(&[red, green, blue, 255]);
+                alpha.extend_from_slice(&[red, green, blue, a]);
+            }
+        }
+        let (info, pixels) = decode_png(&dib_to_png(&opaque).expect("swapped opaque"));
+        assert_eq!(info.color_type, png::ColorType::Rgb);
+        let expected_rgb: Vec<u8> = swapped_rows
+            .iter()
+            .flatten()
+            .flat_map(|&[r, g, b, _]| [r, g, b])
+            .collect();
+        assert_eq!(pixels, expected_rgb);
+
+        let (info, pixels) = decode_png(&dib_to_png(&alpha).expect("swapped alpha"));
+        assert_eq!(info.color_type, png::ColorType::Rgba);
+        let expected_rgba: Vec<u8> = swapped_rows.iter().flatten().copied().flatten().collect();
+        assert_eq!(pixels, expected_rgba);
+    }
+
+    let masks_10bit = [0x3FF0_0000, 0x000F_FC00, 0x0000_03FF, 0xC000_0000];
+    let pack10 = |r: u32, g: u32, b: u32, a: u32| -> [u8; 4] {
+        ((a << 30) | (r << 20) | (g << 10) | b).to_le_bytes()
+    };
+    for top_down in [false, true] {
+        let mut opaque10 = v5_header(2, if top_down { -2 } else { 2 }, 3, masks_10bit);
+        let mut alpha10 = v5_header(2, if top_down { -2 } else { 2 }, 3, masks_10bit);
+        let rows_10: [[(u32, u32, u32, u32); 2]; 2] = [
+            [(1023, 0, 512, 0), (0, 1023, 0, 1)],
+            [(512, 512, 1023, 2), (0, 0, 0, 3)],
+        ];
+        let order: [usize; 2] = if top_down { [0, 1] } else { [1, 0] };
+        for r in order {
+            for (red, green, blue, a) in rows_10[r] {
+                opaque10.extend_from_slice(&pack10(red, green, blue, 3));
+                alpha10.extend_from_slice(&pack10(red, green, blue, a));
+            }
+        }
+        let (info, pixels) = decode_png(&dib_to_png(&opaque10).expect("10bit opaque"));
+        assert_eq!(info.color_type, png::ColorType::Rgb);
+        assert_eq!(
+            pixels,
+            [255, 0, 128, 0, 255, 0, 128, 128, 255, 0, 0, 0],
+            "top_down={top_down}"
+        );
+
+        let (info, pixels) = decode_png(&dib_to_png(&alpha10).expect("10bit alpha"));
+        assert_eq!(info.color_type, png::ColorType::Rgba);
+        assert_eq!(
+            pixels,
+            [
+                255, 0, 128, 0, 0, 255, 0, 85, 128, 128, 255, 170, 0, 0, 0, 255
+            ],
+            "top_down={top_down}"
+        );
+    }
+
+    let mut rgb555 = info_header(2, -1, 16, 3, 0);
+    for mask in [0x7C00u32, 0x03E0, 0x001F] {
+        rgb555.extend_from_slice(&mask.to_le_bytes());
+    }
+    rgb555.extend_from_slice(&0x7C00u16.to_le_bytes());
+    rgb555.extend_from_slice(&0x03E0u16.to_le_bytes());
+    let (info, pixels) = decode_png(&dib_to_png(&rgb555).expect("rgb555"));
+    assert_eq!(info.color_type, png::ColorType::Rgb);
+    assert_eq!(pixels, [255, 0, 0, 0, 255, 0]);
+}
+
+#[test]
+fn png_to_dibv5_round_trips_all_four_color_types_across_multiple_rows() {
+    let (w, h) = (5usize, 3usize);
+
+    let gray_data: Vec<u8> = (0..w * h).map(|i| (i * 17) as u8).collect();
+    let gray_dib = png_to_dibv5(&make_png(
+        png::ColorType::Grayscale,
+        w as u32,
+        h as u32,
+        &gray_data,
+    ))
+    .expect("gray dib");
+    assert_eq!(gray_dib.len(), 124 + w * h * 4);
+    for y in 0..h {
+        for x in 0..w {
+            let g = gray_data[y * w + x];
+            let at = 124 + ((h - 1 - y) * w + x) * 4;
+            assert_eq!(&gray_dib[at..at + 4], &[g, g, g, 255]);
+        }
+    }
+    let (info, back) = decode_png(&dib_to_png(&gray_dib).expect("gray back"));
+    assert_eq!(info.color_type, png::ColorType::Rgb);
+    assert_eq!(
+        back,
+        gray_data
+            .iter()
+            .flat_map(|&g| [g, g, g])
+            .collect::<Vec<_>>()
+    );
+
+    let ga_data: Vec<u8> = (0..w * h)
+        .flat_map(|i| [(i * 13) as u8, ((i * 37) % 256) as u8])
+        .collect();
+    let ga_dib = png_to_dibv5(&make_png(
+        png::ColorType::GrayscaleAlpha,
+        w as u32,
+        h as u32,
+        &ga_data,
+    ))
+    .expect("ga dib");
+    for y in 0..h {
+        for x in 0..w {
+            let g = ga_data[(y * w + x) * 2];
+            let a = ga_data[(y * w + x) * 2 + 1];
+            let at = 124 + ((h - 1 - y) * w + x) * 4;
+            assert_eq!(&ga_dib[at..at + 4], &[g, g, g, a]);
+        }
+    }
+    let (info, back) = decode_png(&dib_to_png(&ga_dib).expect("ga back"));
+    assert_eq!(info.color_type, png::ColorType::Rgba);
+    assert_eq!(
+        back,
+        ga_data
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .flat_map(|&[g, a]| [g, g, g, a])
+            .collect::<Vec<_>>()
+    );
+
+    let rgb_data: Vec<u8> = (0..w * h)
+        .flat_map(|i| [(i * 11) as u8, (i * 23) as u8, (i * 41) as u8])
+        .collect();
+    let rgb_dib = png_to_dibv5(&make_png(
+        png::ColorType::Rgb,
+        w as u32,
+        h as u32,
+        &rgb_data,
+    ))
+    .expect("rgb dib");
+    for y in 0..h {
+        for x in 0..w {
+            let idx = (y * w + x) * 3;
+            let at = 124 + ((h - 1 - y) * w + x) * 4;
+            assert_eq!(
+                &rgb_dib[at..at + 4],
+                &[rgb_data[idx + 2], rgb_data[idx + 1], rgb_data[idx], 255]
+            );
+        }
+    }
+    let (info, back) = decode_png(&dib_to_png(&rgb_dib).expect("rgb back"));
+    assert_eq!(info.color_type, png::ColorType::Rgb);
+    assert_eq!(back, rgb_data);
+
+    let rgba_data: Vec<u8> = (0..w * h)
+        .flat_map(|i| {
+            [
+                (i * 11) as u8,
+                (i * 23) as u8,
+                (i * 41) as u8,
+                ((i * 19 + 1) % 255) as u8,
+            ]
+        })
+        .collect();
+    let rgba_dib = png_to_dibv5(&make_png(
+        png::ColorType::Rgba,
+        w as u32,
+        h as u32,
+        &rgba_data,
+    ))
+    .expect("rgba dib");
+    for y in 0..h {
+        for x in 0..w {
+            let idx = (y * w + x) * 4;
+            let at = 124 + ((h - 1 - y) * w + x) * 4;
+            assert_eq!(
+                &rgba_dib[at..at + 4],
+                &[
+                    rgba_data[idx + 2],
+                    rgba_data[idx + 1],
+                    rgba_data[idx],
+                    rgba_data[idx + 3]
+                ]
+            );
+        }
+    }
+    let (info, back) = decode_png(&dib_to_png(&rgba_dib).expect("rgba back"));
+    assert_eq!(info.color_type, png::ColorType::Rgba);
+    assert_eq!(back, rgba_data);
+}
+
+#[test]
+fn utf16_to_utf8_lf_alignment_and_chunk_boundary_sweep() {
+    for len in 0..=40usize {
+        let ascii: String = (0..len).map(|i| (b'a' + (i % 26) as u8) as char).collect();
+        assert_eq!(utf16_to_utf8_lf(&utf16(&ascii)), ascii, "ascii len={len}");
+
+        let mut with_nul = utf16(&ascii);
+        with_nul.extend_from_slice(&[0, 0]);
+        with_nul.extend_from_slice(&utf16("ignored-tail"));
+        assert_eq!(utf16_to_utf8_lf(&with_nul), ascii, "nul at len={len}");
+
+        let prefix = "x".repeat(len);
+        let crlf = format!("{prefix}\r\nZ");
+        assert_eq!(
+            utf16_to_utf8_lf(&utf16(&crlf)),
+            format!("{prefix}\nZ"),
+            "crlf at offset={len}"
+        );
+
+        let lone_cr = format!("{prefix}\rZ");
+        assert_eq!(
+            utf16_to_utf8_lf(&utf16(&lone_cr)),
+            lone_cr,
+            "lone cr at offset={len}"
+        );
+        let trailing_cr = format!("{prefix}\r");
+        assert_eq!(
+            utf16_to_utf8_lf(&utf16(&trailing_cr)),
+            trailing_cr,
+            "trailing cr at offset={len}"
+        );
+
+        let bmp = format!("{prefix}é€日Z");
+        assert_eq!(utf16_to_utf8_lf(&utf16(&bmp)), bmp, "bmp at offset={len}");
+
+        let astral = format!("{prefix}😀Z");
+        assert_eq!(
+            utf16_to_utf8_lf(&utf16(&astral)),
+            astral,
+            "astral at offset={len}"
+        );
+
+        let mut lone_high = utf16(&prefix);
+        lone_high.extend_from_slice(&0xD83Du16.to_le_bytes());
+        lone_high.extend_from_slice(&utf16("Z"));
+        assert_eq!(
+            utf16_to_utf8_lf(&lone_high),
+            format!("{prefix}\u{FFFD}Z"),
+            "lone high at offset={len}"
+        );
+
+        let mut trailing_high = utf16(&prefix);
+        trailing_high.extend_from_slice(&0xD83Du16.to_le_bytes());
+        assert_eq!(
+            utf16_to_utf8_lf(&trailing_high),
+            format!("{prefix}\u{FFFD}"),
+            "trailing high at offset={len}"
+        );
+
+        let mut lone_low = utf16(&prefix);
+        lone_low.extend_from_slice(&0xDE00u16.to_le_bytes());
+        lone_low.extend_from_slice(&utf16("Z"));
+        assert_eq!(
+            utf16_to_utf8_lf(&lone_low),
+            format!("{prefix}\u{FFFD}Z"),
+            "lone low at offset={len}"
+        );
+    }
+}
+
+#[test]
+fn utf8_to_utf16_nul_alignment_and_chunk_boundary_sweep() {
+    for len in 0..=25usize {
+        let ascii: String = (0..len).map(|i| (b'A' + (i % 26) as u8) as char).collect();
+        let encoded = utf8_to_utf16_nul(ascii.as_bytes());
+        assert_eq!(
+            encoded,
+            [utf16(&ascii), vec![0, 0]].concat(),
+            "ascii len={len}"
+        );
+        assert_eq!(utf16_to_utf8_lf(&encoded), ascii);
+
+        let mixed = format!("{ascii}é日😀");
+        let encoded_mixed = utf8_to_utf16_nul(mixed.as_bytes());
+        assert_eq!(
+            encoded_mixed,
+            [utf16(&mixed), vec![0, 0]].concat(),
+            "mixed len={len}"
+        );
+        assert_eq!(utf16_to_utf8_lf(&encoded_mixed), mixed);
+
+        let mut invalid = ascii.as_bytes().to_vec();
+        invalid.extend_from_slice(&[0xFF, 0xE2, 0x82, b'!']);
+        let encoded_invalid = utf8_to_utf16_nul(&invalid);
+        let expected_lossy = String::from_utf8_lossy(&invalid);
+        assert_eq!(
+            encoded_invalid,
+            [utf16(&expected_lossy), vec![0, 0]].concat(),
+            "invalid utf8 len={len}"
+        );
+        assert_eq!(utf16_to_utf8_lf(&encoded_invalid), expected_lossy);
+    }
+}
+
+#[test]
+fn html_to_cf_html_comment_scan_and_body_boundary_sweep() {
+    let meta = "<meta http-equiv=\"content-type\" content=\"text/html; charset=utf-8\">";
+    for pad_len in 0..=80usize {
+        let pad = "a".repeat(pad_len);
+        let doc_with_comments = format!(
+            "<!DOCTYPE html><html><body>{pad}Hello!<!--other-->\
+             <!--StartFragment--><b>café 日本 😀</b><!--EndFragment-->!tail</body></html>"
+        );
+        let cf = html_to_cf_html(doc_with_comments.as_bytes());
+        let cf_str = std::str::from_utf8(&cf).expect("utf-8");
+        let (start_html, end_html, start_frag, end_frag) = offsets(cf_str);
+        assert_eq!(end_html, cf.len(), "pad={pad_len}");
+        assert_eq!(&cf[start_html..end_html], doc_with_comments.as_bytes());
+        assert_eq!(
+            &cf[start_frag..end_frag],
+            "<b>café 日本 😀</b>".as_bytes(),
+            "pad={pad_len}"
+        );
+        assert_eq!(
+            cf_html_to_fragment(&cf),
+            format!("{meta}<b>café 日本 😀</b>").into_bytes(),
+            "round-trip comments pad={pad_len}"
+        );
+
+        let body_doc = format!(
+            "<!DOCTYPE html><HTML><head><title>{pad}!<!--note--></title></head>\
+             <BODY class=\"x\"><p>hi! café 日本 😀</p></BODY></HTML>"
+        );
+        let cf_body = html_to_cf_html(body_doc.as_bytes());
+        let cf_body_str = std::str::from_utf8(&cf_body).expect("utf-8");
+        let (start_html, end_html, start_frag, end_frag) = offsets(cf_body_str);
+        assert_eq!(end_html, cf_body.len(), "body pad={pad_len}");
+        assert!(start_html < start_frag && start_frag < end_frag && end_frag < end_html);
+        assert_eq!(
+            &cf_body[start_frag..end_frag],
+            "<p>hi! café 日本 😀</p>".as_bytes(),
+            "body fragment pad={pad_len}"
+        );
+        assert_eq!(
+            cf_html_to_fragment(&cf_body),
+            format!("{meta}<p>hi! café 日本 😀</p>").into_bytes(),
+            "round-trip body pad={pad_len}"
+        );
+
+        let bare_frag = format!("{pad}!<span>café! 日本 😀</span>");
+        let cf_bare = html_to_cf_html(bare_frag.as_bytes());
+        let cf_bare_str = std::str::from_utf8(&cf_bare).expect("utf-8");
+        let (_, end_html, start_frag, end_frag) = offsets(cf_bare_str);
+        assert_eq!(end_html, cf_bare.len(), "bare pad={pad_len}");
+        assert_eq!(&cf_bare[start_frag..end_frag], bare_frag.as_bytes());
+        assert_eq!(
+            cf_html_to_fragment(&cf_bare),
+            format!("{meta}{bare_frag}").into_bytes(),
+            "round-trip bare pad={pad_len}"
+        );
+    }
+}

@@ -218,9 +218,12 @@ function Invoke-SelfTest {
   # Last offer wins. Publishing the client file before the host item has
   # arrived is the race that revoked the client offer with serving=0.
   $expect = @{
-    'clipboard-text'   = @('clip-set-text', 'recv-text', 'offer-text', 'clip-get-text')
-    'clipboard-binary' = @('clip-set-octet', 'recv-octet', 'offer-octet', 'clip-get-octet')
-    'clipboard-files'  = @('offer-tree', 'recv-files', 'offer-files', 'hash-uris')
+    'clipboard-text'      = @('clip-set-text', 'recv-text', 'offer-text', 'clip-get-text')
+    'clipboard-text-crlf' = @('clip-set-text-b64', 'recv-utf16', 'offer-utf16', 'clip-get-text')
+    'clipboard-png-alpha' = @('clip-set-png', 'recv-dibv5', 'offer-dibv5', 'clip-check-png')
+    'clipboard-html'      = @('clip-set-html-b64', 'recv-html', 'offer-html', 'clip-get-html')
+    'clipboard-binary'    = @('clip-set-octet', 'recv-octet', 'offer-octet', 'clip-get-octet')
+    'clipboard-files'     = @('offer-tree', 'recv-files', 'offer-files', 'hash-uris')
   }
   $seen = @{}
   foreach ($phase in (Get-ClipPhase)) {
@@ -335,7 +338,21 @@ function Invoke-SelfTest {
     Write-Result 'FAIL' 'self-test' 'a session video label with no stream sample was not a GPU decode'
     exit 1
   }
-  Write-Result 'PASS' 'self-test' 'FAIL lines stay on the console, stdin has no BOM, a 200% resize grows by 80x64 physical pixels, a clipboard client offer waits for the host item, and stats are polled until the video label is written'
+  $sampleFrag = '<p>caf' + [char]0x00E9 + ' ' + [char]::ConvertFromUtf32(0x1F600) + '</p>'
+  $sampleCf = ConvertTo-CfHtml $sampleFrag
+  $sampleCfText = $script:Utf8.GetString($sampleCf)
+  if ($sampleCfText -notmatch 'StartFragment:([0-9]{10})\r\nEndFragment:([0-9]{10})') {
+    Write-Result 'FAIL' 'self-test' 'ConvertTo-CfHtml did not emit valid fragment byte offsets'
+    exit 1
+  }
+  $fragStart = [int]$Matches[1]
+  $fragEnd = [int]$Matches[2]
+  $slice = $script:Utf8.GetString($sampleCf, $fragStart, $fragEnd - $fragStart)
+  if ($slice -ne $sampleFrag) {
+    Write-Result 'FAIL' 'self-test' "ConvertTo-CfHtml fragment slice mismatch: $slice"
+    exit 1
+  }
+  Write-Result 'PASS' 'self-test' 'FAIL lines stay on the console, stdin has no BOM, a 200% resize grows by 80x64 physical pixels, a clipboard client offer waits for the host item, CF_HTML offsets match UTF-8 bytes, and stats are polled until the video label is written'
 }
 
 function Get-Field($Obj, [string]$Name) {
@@ -533,6 +550,70 @@ function Get-RemoteText {
   Write-Failure 'clipboard-text' 'remote paste had no answer'
 }
 
+function Get-RemoteHtml {
+  $out = Invoke-Remote 'clip-get-html'
+  foreach ($line in ($out -split "`n")) {
+    $trimmed = $line.Trim()
+    if ($trimmed -eq 'B64') { return '' }
+    if ($trimmed.StartsWith('B64 ')) {
+      $payload = $trimmed.Substring(4).Trim()
+      if (-not $payload) { return '' }
+      $bytes = [Convert]::FromBase64String($payload)
+      return [Text.Encoding]::UTF8.GetString($bytes)
+    }
+  }
+  Write-Failure 'clipboard-html' 'remote html paste had no answer'
+}
+
+function Get-RemotePngLine([string]$Text) {
+  foreach ($line in ($Text -split "`n")) {
+    $trimmed = $line.Trim()
+    if ($trimmed.StartsWith('PNG ')) { return $trimmed }
+  }
+  return ''
+}
+
+function Test-ByteArrayEqual([byte[]]$Left, [byte[]]$Right) {
+  if ($null -eq $Left -or $null -eq $Right) { return $false }
+  if ($Left.Length -ne $Right.Length) { return $false }
+  for ($idx = 0; $idx -lt $Left.Length; $idx++) {
+    if ($Left[$idx] -ne $Right[$idx]) { return $false }
+  }
+  return $true
+}
+
+function ConvertTo-CfHtml([string]$Fragment) {
+  $prefix = "<html><body><!--StartFragment-->"
+  $suffix = "<!--EndFragment--></body></html>"
+  $hdrTemplate = "Version:0.9`r`nStartHTML:{0:D10}`r`nEndHTML:{1:D10}`r`nStartFragment:{2:D10}`r`nEndFragment:{3:D10}`r`n"
+  $hdrSample = $hdrTemplate -f 0, 0, 0, 0
+  $hdrLen = $script:Utf8.GetByteCount($hdrSample)
+  $prefixLen = $script:Utf8.GetByteCount($prefix)
+  $fragLen = $script:Utf8.GetByteCount($Fragment)
+  $suffixLen = $script:Utf8.GetByteCount($suffix)
+  $startHtml = $hdrLen
+  $startFrag = $startHtml + $prefixLen
+  $endFrag = $startFrag + $fragLen
+  $endHtml = $endFrag + $suffixLen
+  $header = $hdrTemplate -f $startHtml, $endHtml, $startFrag, $endFrag
+  return ,$script:Utf8.GetBytes($header + $prefix + $Fragment + $suffix)
+}
+
+function Get-WheelStep($Stats, [string]$Direction) {
+  $inputObj = Get-Field $Stats 'input'
+  $steps = Get-Field $inputObj 'wheel_steps_sent'
+  $val = Get-Field $steps $Direction
+  if ($null -eq $val) { return [int64]0 }
+  return [int64]$val
+}
+
+function Get-InputCount($Stats, [string]$FieldName) {
+  $inputObj = Get-Field $Stats 'input'
+  $val = Get-Field $inputObj $FieldName
+  if ($null -eq $val) { return [int64]0 }
+  return [int64]$val
+}
+
 function Get-RemoteTextFromType {
   $out = Invoke-Remote 'type-get' $script:RunId
   foreach ($line in ($out -split "`n")) {
@@ -620,6 +701,9 @@ function Get-ClipPhase {
   # offer in flight: the later offer revokes the earlier one before it is served.
   return ,@(
     [pscustomobject]@{ Name = 'clipboard-text'; HostSet = 'clip-set-text'; HostArrived = 'recv-text'; ClientOffer = 'offer-text'; ClientArrived = 'clip-get-text' },
+    [pscustomobject]@{ Name = 'clipboard-text-crlf'; HostSet = 'clip-set-text-b64'; HostArrived = 'recv-utf16'; ClientOffer = 'offer-utf16'; ClientArrived = 'clip-get-text' },
+    [pscustomobject]@{ Name = 'clipboard-png-alpha'; HostSet = 'clip-set-png'; HostArrived = 'recv-dibv5'; ClientOffer = 'offer-dibv5'; ClientArrived = 'clip-check-png' },
+    [pscustomobject]@{ Name = 'clipboard-html'; HostSet = 'clip-set-html-b64'; HostArrived = 'recv-html'; ClientOffer = 'offer-html'; ClientArrived = 'clip-get-html' },
     [pscustomobject]@{ Name = 'clipboard-binary'; HostSet = 'clip-set-octet'; HostArrived = 'recv-octet'; ClientOffer = 'offer-octet'; ClientArrived = 'clip-get-octet' },
     [pscustomobject]@{ Name = 'clipboard-files'; HostSet = 'offer-tree'; HostArrived = 'recv-files'; ClientOffer = 'offer-files'; ClientArrived = 'hash-uris' }
   )
@@ -1174,6 +1258,114 @@ public static class E2eWindow {
   Add-ClipMark $filePhase.ClientArrived
   Write-Result 'PASS' 'clipboard-files' 'photos/a.bin (64 KiB), photos/sub/b.txt and solo.txt, host to client then client to host'
 
+  $emoji = [char]::ConvertFromUtf32(0x1F600)
+  $crlfPhase = Get-OnePhase 'clipboard-text-crlf'
+  $script:Check = 'clipboard-text-crlf'
+  $hostMultiText = "host one`nline two $emoji`n$($script:RunId)"
+  $wantHostUtf16 = [Text.Encoding]::Unicode.GetBytes($hostMultiText + "`0")
+  $clientCrlfText = "line one`r`nline two $emoji`r`n$($script:RunId)"
+  $wantClientLfText = "line one`nline two $emoji`n$($script:RunId)"
+  $clientUtf16Bytes = [Text.Encoding]::Unicode.GetBytes($clientCrlfText + "`0")
+  $hostMultiB64 = [Convert]::ToBase64String($script:Utf8.GetBytes($hostMultiText))
+  Add-ClipMark $crlfPhase.HostSet
+  Invoke-Remote $crlfPhase.HostSet $hostMultiB64 | Out-Null
+  $recvUtf16 = Join-Path $bridge 'recv-utf16'
+  Wait-UntilReady 'clipboard-text-crlf' 30 500 "host multi-line emoji UTF-16 text did not arrive. See $bridge and $script:RemoteLog" {
+    if (-not (Test-Path -LiteralPath $recvUtf16)) { return $false }
+    try { return (Test-ByteArrayEqual ([IO.File]::ReadAllBytes($recvUtf16)) $wantHostUtf16) } catch { return $false }
+  }
+  Add-ClipMark $crlfPhase.HostArrived
+  $offerUtf16 = Join-Path $bridge 'offer-utf16'
+  Publish-ClientOffer 'clipboard-text-crlf' {
+    if (Test-Path -LiteralPath $offerFiles) {
+      Remove-Item -LiteralPath $offerFiles -Recurse -Force
+    }
+    Remove-Item -LiteralPath (Join-Path $bridge 'offer-text') -ErrorAction SilentlyContinue
+    [IO.File]::WriteAllBytes($offerUtf16, $clientUtf16Bytes)
+  }
+  Wait-UntilReady 'clipboard-text-crlf' 30 1000 "client CRLF + emoji text did not arrive normalized to LF on the host. See $bridge and $script:RemoteLog" {
+    return ((Get-RemoteText) -eq $wantClientLfText)
+  }
+  Add-ClipMark $crlfPhase.ClientArrived
+  Write-Result 'PASS' 'clipboard-text-crlf' 'multi-line CRLF + emoji normalized to LF and survived both directions'
+
+  $pngPhase = Get-OnePhase 'clipboard-png-alpha'
+  $script:Check = 'clipboard-png-alpha'
+  Add-ClipMark $pngPhase.HostSet
+  $hostPngLine = Get-RemotePngLine (Invoke-Remote $pngPhase.HostSet $script:RunId)
+  if ($hostPngLine -ne 'PNG 2 2 6 255,16,32,128,16,240,64,255,32,64,240,200,200,180,40,0') {
+    Write-Failure 'clipboard-png-alpha' "unexpected host PNG publication: $hostPngLine"
+  }
+  $recvDib = Join-Path $bridge 'recv-dibv5'
+  $wantDibPixels = [byte[]]@(
+    240, 64, 32, 200,  40, 180, 200, 0,
+    32, 16, 255, 128,  64, 240, 16, 255
+  )
+  Wait-UntilReady 'clipboard-png-alpha' 30 500 "host transparent PNG did not convert to upright BGRA CF_DIBV5. See $bridge" {
+    if (-not (Test-Path -LiteralPath $recvDib)) { return $false }
+    try {
+      $dibRaw = [IO.File]::ReadAllBytes($recvDib)
+      if ($dibRaw.Length -ne 140) { return $false }
+      $hdrSize = [BitConverter]::ToUInt32($dibRaw, 0)
+      $dibW = [BitConverter]::ToInt32($dibRaw, 4)
+      $dibH = [BitConverter]::ToInt32($dibRaw, 8)
+      $dibBpp = [BitConverter]::ToUInt16($dibRaw, 14)
+      if ($hdrSize -ne 124 -or $dibW -ne 2 -or $dibH -ne 2 -or $dibBpp -ne 32) { return $false }
+      $tail = New-Object byte[] 16
+      [Array]::Copy($dibRaw, 124, $tail, 0, 16)
+      return (Test-ByteArrayEqual $tail $wantDibPixels)
+    } catch { return $false }
+  }
+  Add-ClipMark $pngPhase.HostArrived
+  $clientDib = [IO.File]::ReadAllBytes($recvDib)
+  # Replace top-left pixel (row 0 = second row in bottom-up DIB, offset 132)
+  # with RGBA (10, 200, 90, 128) => BGRA (90, 200, 10, 128).
+  $clientDib[132] = 90
+  $clientDib[133] = 200
+  $clientDib[134] = 10
+  $clientDib[135] = 128
+  $offerDib = Join-Path $bridge 'offer-dibv5'
+  Publish-ClientOffer 'clipboard-png-alpha' {
+    Remove-Item -LiteralPath $offerUtf16 -ErrorAction SilentlyContinue
+    [IO.File]::WriteAllBytes($offerDib, $clientDib)
+  }
+  $wantClientPng = 'PNG 2 2 6 10,200,90,128,16,240,64,255,32,64,240,200,200,180,40,0'
+  Wait-UntilReady 'clipboard-png-alpha' 30 1000 "transparent PNG did not round-trip back to host intact. See $bridge and $script:RemoteLog" {
+    $gotPng = Get-RemotePngLine (Invoke-Remote $pngPhase.ClientArrived $script:RunId)
+    return ($gotPng -eq $wantClientPng)
+  }
+  Add-ClipMark $pngPhase.ClientArrived
+  Write-Result 'PASS' 'clipboard-png-alpha' '2x2 transparent RGBA PNG (alpha=128) round-tripped through CF_DIBV5 without flip or R/B swap'
+
+  $htmlPhase = Get-OnePhase 'clipboard-html'
+  $script:Check = 'clipboard-html'
+  $hostHtmlFrag = '<p>host caf' + [char]0x00E9 + ' ' + [char]0x65E5 + [char]0x672C + ' ' + $emoji + ' ' + $script:RunId + '</p>'
+  $clientHtmlFrag = '<p>client caf' + [char]0x00E9 + ' ' + [char]0x65E5 + [char]0x672C + ' ' + $emoji + ' ' + $script:RunId + '</p>'
+  $hostHtmlB64 = [Convert]::ToBase64String($script:Utf8.GetBytes($hostHtmlFrag))
+  Add-ClipMark $htmlPhase.HostSet
+  Invoke-Remote $htmlPhase.HostSet $hostHtmlB64 | Out-Null
+  $recvHtml = Join-Path $bridge 'recv-html'
+  Wait-UntilReady 'clipboard-html' 30 500 "host HTML did not arrive as CF_HTML. See $bridge and $script:RemoteLog" {
+    if (-not (Test-Path -LiteralPath $recvHtml)) { return $false }
+    try {
+      $cfText = $script:Utf8.GetString([IO.File]::ReadAllBytes($recvHtml))
+      return ($cfText.Contains('Version:0.9') -and $cfText.Contains('<!--StartFragment-->') -and $cfText.Contains($hostHtmlFrag))
+    } catch { return $false }
+  }
+  Add-ClipMark $htmlPhase.HostArrived
+  $offerHtml = Join-Path $bridge 'offer-html'
+  $clientCfHtml = ConvertTo-CfHtml $clientHtmlFrag
+  $wantClientHtml = '<meta http-equiv="content-type" content="text/html; charset=utf-8">' + $clientHtmlFrag
+  Publish-ClientOffer 'clipboard-html' {
+    Remove-Item -LiteralPath $offerDib -ErrorAction SilentlyContinue
+    [IO.File]::WriteAllBytes($offerHtml, $clientCfHtml)
+  }
+  Wait-UntilReady 'clipboard-html' 30 1000 "client CF_HTML did not arrive as text/html on host. See $bridge and $script:RemoteLog" {
+    return ((Get-RemoteHtml) -eq $wantClientHtml)
+  }
+  Add-ClipMark $htmlPhase.ClientArrived
+  Write-Result 'PASS' 'clipboard-html' 'CF_HTML <-> text/html with non-ASCII UTF-8 round-tripped both directions'
+
   $script:Check = 'keymap'
   $stats = Wait-ForValue 15 250 { Read-JsonFile $cpuStats } { param($Snap) (Get-KeymapSent $Snap).Count -ge 1 }
   $sent = Get-KeymapSent $stats
@@ -1204,14 +1396,44 @@ public static class E2eWindow {
       }
       Start-Sleep -Milliseconds 300
     }
-    Invoke-Remote 'type-end' $script:RunId | Out-Null
-    $script:Typing = $false
     if (-not $typedOk) {
+      Invoke-Remote 'type-end' $script:RunId | Out-Null
+      $script:Typing = $false
       Write-Failure 'typing' "the focused terminal did not receive gliffe2e. See $bridge and $script:RemoteLog. This check assumes a US layout on this machine."
     }
     Write-Result 'PASS' 'typing' 'gliffe2e landed in the terminal the script started'
+
+    $script:Check = 'input-burst'
+    [IO.File]::WriteAllText((Join-Path $bridge 'burst.txt'), 'motions=32 wheel=3 smooth=4 keys=burst99', $script:Utf8)
+    $burstDone = Join-Path $bridge 'burst.done'
+    $burstOk = $false
+    $deadline = (Get-Date).AddSeconds(20)
+    while ((Get-Date) -lt $deadline) {
+      if (Test-Path -LiteralPath $burstDone) {
+        $burstBody = Get-RemoteTextFromType
+        $burstStats = Read-JsonFile $cpuStats
+        $vPlus = Get-WheelStep $burstStats 'vertical+'
+        $vMinus = Get-WheelStep $burstStats 'vertical-'
+        $hPlus = Get-WheelStep $burstStats 'horizontal+'
+        $hMinus = Get-WheelStep $burstStats 'horizontal-'
+        $smoothSent = Get-InputCount $burstStats 'smooth_scrolls_sent'
+        $stopsSent = Get-InputCount $burstStats 'scroll_stops_sent'
+        if ($burstBody -eq 'gliffe2eburst99' -and $vPlus -ge 3 -and $vMinus -ge 3 -and $hPlus -ge 3 -and $hMinus -ge 3 -and $smoothSent -ge 4 -and $stopsSent -ge 1) {
+          $burstOk = $true
+          break
+        }
+      }
+      Start-Sleep -Milliseconds 300
+    }
+    Invoke-Remote 'type-end' $script:RunId | Out-Null
+    $script:Typing = $false
+    if (-not $burstOk) {
+      Write-Failure 'input-burst' "pointer/wheel/key burst did not complete cleanly. See $bridge and $cpuStats"
+    }
+    Write-Result 'PASS' 'input-burst' '32 pointer motions, 4-direction wheel steps, smooth scroll + stop, and key burst delivered cleanly'
   } else {
     Write-Result 'SKIP' 'typing' 'opt in with -IncludeTyping. It focuses a terminal on the Linux host and moves that pointer. Positions are US scan codes, so the layout on this machine must be US.'
+    Write-Result 'SKIP' 'input-burst' 'opt in with -IncludeTyping. Sends a pointer, wheel, and key burst to the focused typing terminal.'
   }
 
   $script:Check = 'reconnect'
@@ -1260,6 +1482,11 @@ public static class E2eWindow {
   Write-Result 'PASS' 'reconnect' 'the headless server was killed; the client streamed again'
 
   Close-GliffClient
+  $cpuFinal = Wait-ForValue 10 200 { Read-JsonFile $cpuStats } { param($Snap) (Get-Field $Snap 'complete') -eq $true }
+  $cpuEnd = [string](Get-Field $cpuFinal 'end')
+  if ($IncludeTyping -and $cpuEnd -ne 'bye') {
+    Write-Failure 'input-burst' "client did not exit cleanly with Bye after input burst (end=$cpuEnd). See $cpuStats"
+  }
 
   $sharpConfig = Join-Path $script:Run 'sharp-config'
   $sharpLogs = Join-Path $script:Run 'sharp-logs'
@@ -1340,6 +1567,50 @@ public static class E2eWindow {
   } else {
     Write-Failure 'frames-gpu' "frames arrived but the video label is missing. See $gpuStats"
   }
+
+  $exitOnlyDir = Join-Path $script:Run 'exit-only'
+  $exitOnlyConfig = Join-Path $exitOnlyDir 'config'
+  $exitOnlyLogs = Join-Path $exitOnlyDir 'logs'
+  $exitOnlyStats = Join-Path $exitOnlyDir 'stats.json'
+  $exitOnlyBridge = Join-Path $exitOnlyDir 'bridge'
+  $script:Check = 'exit-after-frames-only'
+  Write-MachineConfig $exitOnlyConfig $false $false
+  $beforeExitOnly = Get-RemotePid
+  Invoke-GliffClient @(
+    '--headless', '--no-activate', '--no-clipboard',
+    '--exit-after-frames', "$script:Frames",
+    '--config-dir', $exitOnlyConfig,
+    '--log-dir', $exitOnlyLogs,
+    '--stats-out', $exitOnlyStats,
+    '--e2e-dir', $exitOnlyBridge,
+    '--server-path', $ServerPath,
+    '--ssh', $Ssh,
+    $script:SshHost
+  )
+  $script:Hwnd = Read-OwnedHwnd $exitOnlyBridge
+  $exitedClean = $false
+  $exitOnlyCode = -1
+  if ($null -ne $script:Proc) {
+    $exitedClean = $script:Proc.WaitForExit(45000)
+    if ($exitedClean) { $exitOnlyCode = $script:Proc.ExitCode }
+  }
+  Close-GliffClient
+  $null = Add-TrackedServer $beforeExitOnly
+  if (-not $exitedClean -or $exitOnlyCode -ne 0) {
+    Write-Failure 'exit-after-frames-only' "client did not exit cleanly with code 0 within 45s (exited=$exitedClean code=$exitOnlyCode). See $exitOnlyStats"
+  }
+  $exitOnlyStatsObj = Wait-ForValue 10 200 { Read-JsonFile $exitOnlyStats } { param($Snap) (Get-Field $Snap 'complete') -eq $true }
+  $exitOnlyShown = Get-ShownSession $exitOnlyStatsObj
+  $exitOnlyFrames = Get-Field $exitOnlyShown 'frames'
+  $exitOnlyEnd = [string](Get-Field $exitOnlyStatsObj 'end')
+  if ($null -eq $exitOnlyFrames -or [int64]$exitOnlyFrames -lt $script:Frames -or $exitOnlyEnd -ne 'bye') {
+    Write-Failure 'exit-after-frames-only' "expected at least $script:Frames frames and end=bye (got frames=$exitOnlyFrames end=$exitOnlyEnd). See $exitOnlyStats"
+  }
+  $strayReports = Get-List (Get-ChildItem -LiteralPath $exitOnlyDir -Recurse -File -Filter '*frame*.json' -ErrorAction SilentlyContinue)
+  if ($strayReports.Count -ne 0) {
+    Write-Failure 'exit-after-frames-only' "unexpected frame report written without --frame-report: $($strayReports[0].FullName)"
+  }
+  Write-Result 'PASS' 'exit-after-frames-only' "exited 0 after $exitOnlyFrames frames with end=bye and no frame report written"
 
   Write-Result 'PASS' 'done' "evidence is in $script:Run"
 } catch {

@@ -1,10 +1,12 @@
-//! Keys for `--e2e-dir`: `type.txt` in that directory is sent to the session
-//! as evdev keys, without the keyboard hook and without a call to
-//! `SendInput`. The positions are the US set-1 scan codes. The compositor
-//! then applies the keymap this client already sent, so the characters match
-//! a US layout and differ on another one.
+//! Keys and input bursts for `--e2e-dir`: `type.txt` sends evdev keys and
+//! `burst.txt` sends pointer motions, discrete/smooth wheel scrolls, and keys
+//! directly to the session without the keyboard hook or `SendInput`. The
+//! positions are the US set-1 scan codes. The compositor then applies the
+//! keymap this client already sent, so the characters match a US layout and
+//! differ on another one.
 //!
-//! `scripts/e2e.ps1` writes `type.txt` only when `-IncludeTyping` is set.
+//! `scripts/e2e.ps1` writes `type.txt` and `burst.txt` only when
+//! `-IncludeTyping` is set.
 
 use std::fmt;
 use std::io;
@@ -16,16 +18,23 @@ use std::sync::atomic::Ordering;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use gliff_proto::msg::Axis;
+
 use crate::e2e_report::write_atomic;
 use crate::keymap::KeyEvent;
 use crate::keymap::Prefix;
 use crate::keymap::Press;
 use crate::keymap::evdev;
+use crate::pointer::PointerEvent;
 use crate::route::InputRoute;
 use crate::session::UiCmd;
 
 /// The longest `type.txt` this will send.
 const MAX_CHARS: usize = 64;
+/// Upper bound on synthetic motions per `burst.txt`.
+const MAX_BURST_MOTIONS: u16 = 256;
+/// Upper bound on synthetic discrete wheel cycles or smooth steps per `burst.txt`.
+const MAX_BURST_WHEELS: u16 = 64;
 
 /// Why `type.txt` was not sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,15 +126,132 @@ fn us_scan(ch: char) -> Option<u16> {
     })
 }
 
-/// The thread that watches `type.txt`.
+/// Why `burst.txt` was not sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BurstError {
+    /// Nothing to send in `burst.txt`.
+    Empty,
+    /// A token could not be parsed.
+    Syntax(String),
+    /// A count exceeded the safe upper bound.
+    OutOfRange(&'static str),
+    /// The `keys=` value failed [`events_for`].
+    Keys(TypeError),
+}
+
+impl fmt::Display for BurstError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty => f.write_str("empty"),
+            Self::Syntax(token) => write!(f, "bad burst token {token:?}"),
+            Self::OutOfRange(field) => write!(f, "{field} out of range"),
+            Self::Keys(error) => write!(f, "keys: {error}"),
+        }
+    }
+}
+
+/// Parses `burst.txt` (`motions=N wheel=N smooth=N keys=TEXT`) into the
+/// exact sequence of [`UiCmd`]s sent during an e2e input burst.
+pub fn burst_commands(spec: &str) -> Result<Vec<UiCmd>, BurstError> {
+    let mut motions = 0u16;
+    let mut wheel = 0u16;
+    let mut smooth = 0u16;
+    let mut keys: Option<&str> = None;
+
+    for token in spec.split_whitespace() {
+        let Some((name, value)) = token.split_once('=') else {
+            return Err(BurstError::Syntax(token.to_owned()));
+        };
+        match name {
+            "motions" => {
+                motions = value
+                    .parse::<u16>()
+                    .map_err(|_| BurstError::Syntax(token.to_owned()))?;
+                if motions > MAX_BURST_MOTIONS {
+                    return Err(BurstError::OutOfRange("motions"));
+                }
+            }
+            "wheel" => {
+                wheel = value
+                    .parse::<u16>()
+                    .map_err(|_| BurstError::Syntax(token.to_owned()))?;
+                if wheel > MAX_BURST_WHEELS {
+                    return Err(BurstError::OutOfRange("wheel"));
+                }
+            }
+            "smooth" => {
+                smooth = value
+                    .parse::<u16>()
+                    .map_err(|_| BurstError::Syntax(token.to_owned()))?;
+                if smooth > MAX_BURST_WHEELS {
+                    return Err(BurstError::OutOfRange("smooth"));
+                }
+            }
+            "keys" => {
+                keys = Some(value);
+            }
+            _ => return Err(BurstError::Syntax(token.to_owned())),
+        }
+    }
+
+    let key_events = match keys {
+        Some(text) => Some(events_for(text).map_err(BurstError::Keys)?),
+        None => None,
+    };
+    if motions == 0 && wheel == 0 && smooth == 0 && key_events.is_none() {
+        return Err(BurstError::Empty);
+    }
+
+    let mut cmds =
+        Vec::with_capacity(usize::from(motions) + usize::from(wheel) * 4 + usize::from(smooth) + 2);
+    for i in 0..motions {
+        cmds.push(UiCmd::Pointer(PointerEvent::Motion {
+            x: 120.0 + f64::from(i % 16),
+            y: 120.0 + f64::from(i / 16),
+        }));
+    }
+    for _ in 0..wheel {
+        cmds.push(UiCmd::Wheel {
+            axis: Axis::Vertical,
+            delta: -120,
+        });
+        cmds.push(UiCmd::Wheel {
+            axis: Axis::Vertical,
+            delta: 120,
+        });
+        cmds.push(UiCmd::Wheel {
+            axis: Axis::Horizontal,
+            delta: 120,
+        });
+        cmds.push(UiCmd::Wheel {
+            axis: Axis::Horizontal,
+            delta: -120,
+        });
+    }
+    if smooth > 0 {
+        for _ in 0..smooth {
+            cmds.push(UiCmd::Wheel {
+                axis: Axis::Vertical,
+                delta: -40,
+            });
+        }
+        cmds.push(UiCmd::ScrollEnd);
+    }
+    if let Some(events) = key_events {
+        cmds.push(UiCmd::Keys(events));
+    }
+    Ok(cmds)
+}
+
+/// The thread that watches `type.txt` and `burst.txt`.
 pub struct KeyWatch {
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl KeyWatch {
-    /// Starts the watcher. It sends when `type.txt` is non-empty and has
-    /// stayed the same across two reads.
+    /// Starts the watcher. It sends when `type.txt` or `burst.txt` is
+    /// non-empty and has stayed the same across two reads.
     pub fn spawn(dir: PathBuf, route: Arc<InputRoute<UiCmd>>) -> io::Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&stop);
@@ -156,25 +282,33 @@ impl Drop for KeyWatch {
     }
 }
 
+fn poll_stable(path: &Path, pending: &mut String) -> bool {
+    match std::fs::read_to_string(path) {
+        Ok(text) => {
+            let text = text.trim_end_matches(['\r', '\n']).to_owned();
+            let same = text == *pending;
+            if !same {
+                *pending = text;
+            }
+            same
+        }
+        Err(_) => {
+            pending.clear();
+            false
+        }
+    }
+}
+
 fn watch(dir: PathBuf, route: Arc<InputRoute<UiCmd>>, stop: Arc<AtomicBool>) {
     let mut pending = String::new();
     let mut sent = String::new();
+    let mut pending_burst = String::new();
+    let mut sent_burst = String::new();
     while !stop.load(Ordering::Acquire) {
-        let stable = match std::fs::read_to_string(dir.join("type.txt")) {
-            Ok(text) => {
-                let text = text.trim_end_matches(['\r', '\n']).to_owned();
-                let same = text == pending;
-                if !same {
-                    pending = text;
-                }
-                same
-            }
-            Err(_) => {
-                pending.clear();
-                false
-            }
-        };
-        if stable && !pending.is_empty() && pending != sent {
+        if poll_stable(&dir.join("type.txt"), &mut pending)
+            && !pending.is_empty()
+            && pending != sent
+        {
             match events_for(&pending) {
                 Ok(events) => {
                     let count = events.len() / 2;
@@ -192,6 +326,34 @@ fn watch(dir: PathBuf, route: Arc<InputRoute<UiCmd>>, stop: Arc<AtomicBool>) {
                 }
             }
         }
+        if poll_stable(&dir.join("burst.txt"), &mut pending_burst)
+            && !pending_burst.is_empty()
+            && pending_burst != sent_burst
+        {
+            match burst_commands(&pending_burst) {
+                Ok(cmds) => {
+                    let total = cmds.len();
+                    let mut delivered = 0usize;
+                    for cmd in cmds {
+                        if !route.send(cmd) {
+                            break;
+                        }
+                        delivered += 1;
+                    }
+                    if delivered == total {
+                        let _ = write_atomic(
+                            &dir.join("burst.done"),
+                            format!("sent {total}\n").as_bytes(),
+                        );
+                        sent_burst = pending_burst.clone();
+                    }
+                }
+                Err(error) => {
+                    let _ = write_atomic(&dir.join("burst.error"), format!("{error}\n").as_bytes());
+                    sent_burst = pending_burst.clone();
+                }
+            }
+        }
         std::thread::sleep(Duration::from_millis(100));
     }
 }
@@ -203,10 +365,15 @@ pub fn type_path(dir: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    use super::BurstError;
     use super::TypeError;
+    use super::burst_commands;
     use super::events_for;
     use crate::keymap::Evdev;
     use crate::keymap::Press;
+    use crate::pointer::PointerEvent;
+    use crate::session::UiCmd;
+    use gliff_proto::msg::Axis;
 
     #[test]
     fn q_is_evdev_16_down_then_up() {
@@ -233,6 +400,64 @@ mod tests {
         assert_eq!(
             events_for("Q").expect_err("shifted"),
             TypeError::Unmapped('Q')
+        );
+    }
+
+    #[test]
+    fn burst_commands_builds_motions_wheels_smooth_scroll_and_keys() {
+        let cmds = burst_commands("motions=3 wheel=2 smooth=2 keys=ok").expect("burst");
+        assert_eq!(cmds.len(), 3 + 8 + 2 + 1 + 1);
+        assert!(matches!(
+            cmds[0],
+            UiCmd::Pointer(PointerEvent::Motion { x: 120.0, y: 120.0 })
+        ));
+        assert!(matches!(
+            cmds[3],
+            UiCmd::Wheel {
+                axis: Axis::Vertical,
+                delta: -120
+            }
+        ));
+        assert!(matches!(
+            cmds[6],
+            UiCmd::Wheel {
+                axis: Axis::Horizontal,
+                delta: -120
+            }
+        ));
+        assert!(matches!(
+            cmds[11],
+            UiCmd::Wheel {
+                axis: Axis::Vertical,
+                delta: -40
+            }
+        ));
+        assert!(matches!(cmds[13], UiCmd::ScrollEnd));
+        assert!(matches!(cmds[14], UiCmd::Keys(ref evs) if evs.len() == 4));
+    }
+
+    #[test]
+    fn burst_commands_rejects_empty_syntax_and_out_of_range() {
+        assert_eq!(burst_commands("").expect_err("empty"), BurstError::Empty);
+        assert_eq!(
+            burst_commands("motions=0 wheel=0 smooth=0").expect_err("all zero"),
+            BurstError::Empty
+        );
+        assert!(matches!(
+            burst_commands("bogus").expect_err("syntax"),
+            BurstError::Syntax(_)
+        ));
+        assert_eq!(
+            burst_commands("motions=257").expect_err("range"),
+            BurstError::OutOfRange("motions")
+        );
+        assert_eq!(
+            burst_commands("wheel=65").expect_err("range"),
+            BurstError::OutOfRange("wheel")
+        );
+        assert_eq!(
+            burst_commands("keys=Q").expect_err("keys"),
+            BurstError::Keys(TypeError::Unmapped('Q'))
         );
     }
 }

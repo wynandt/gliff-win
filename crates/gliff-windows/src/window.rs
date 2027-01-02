@@ -863,12 +863,12 @@ impl App {
         };
         let observed = if repeat {
             None
-        } else if self.frame_report.is_some() {
-            Some(crate::e2e_report::sample(&picture))
-        } else if self.exit_after_frames.is_some() {
-            Some(crate::e2e_report::sample_metadata(&picture))
         } else {
-            None
+            crate::e2e_report::observe_picture(
+                self.frame_report.is_some(),
+                self.exit_after_frames.is_some(),
+                &picture,
+            )
         };
         view.repeat = false;
         let shown_view = picture.geometry.view;

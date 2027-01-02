@@ -1,10 +1,11 @@
 //! Clipboard for `--e2e-dir`: the real clipboard engine, fed from files in
 //! that directory instead of the Windows clipboard.
 //!
-//! `offer-text`, `offer-octet` and the children of `offer-files/` are
-//! offered to the server. A remote offer is written to `recv-text`,
-//! `recv-octet` or `recv-files/` and is not placed on the Windows clipboard.
-//! `scripts/e2e.ps1` owns the directory.
+//! `offer-text`, `offer-utf16`, `offer-octet`, `offer-dibv5`, `offer-html`
+//! and the children of `offer-files/` are offered to the server. A remote
+//! offer is written to `recv-text`/`recv-utf16`, `recv-octet`,
+//! `recv-png`/`recv-dibv5`, `recv-html` or `recv-files/` and is not placed
+//! on the Windows clipboard. `scripts/e2e.ps1` owns the directory.
 
 use std::collections::BTreeMap;
 use std::collections::VecDeque;
@@ -28,6 +29,14 @@ use tokio::sync::oneshot;
 
 use crate::clip_engine::Command;
 use crate::clip_files::list_files;
+use crate::clip_formats::HTML_MIME;
+use crate::clip_formats::PNG_MIME;
+use crate::clip_formats::cf_html_to_fragment;
+use crate::clip_formats::dib_to_png;
+use crate::clip_formats::html_to_cf_html;
+use crate::clip_formats::png_to_dibv5;
+use crate::clip_formats::utf8_to_utf16_nul;
+use crate::clip_formats::utf16_to_utf8_lf;
 use crate::clip_link::EngineIn;
 use crate::clip_link::Host;
 use crate::clip_log::Cause;
@@ -45,43 +54,91 @@ pub struct Prepared {
     pub mime_types: Vec<String>,
     pub files: LocalFiles,
     pub text: Option<Vec<u8>>,
+    pub utf16: Option<Vec<u8>>,
     pub octet: Option<Vec<u8>>,
+    pub dibv5: Option<Vec<u8>>,
+    pub html: Option<Vec<u8>>,
 }
 
 /// Reads the offer files. `Ok(None)` when the directory offers nothing.
 /// `Err` is a file list that could not be walked; the text names the cause.
 pub fn prepare(dir: &Path) -> Result<Option<Prepared>, String> {
     let text = read_optional(&dir.join("offer-text"))?;
+    let utf16 = read_optional(&dir.join("offer-utf16"))?;
     let octet = read_optional(&dir.join("offer-octet"))?;
+    let dibv5 = read_optional(&dir.join("offer-dibv5"))?;
+    let html = read_optional(&dir.join("offer-html"))?;
     let files = load_files(&dir.join("offer-files"))?;
-    if text.is_none() && octet.is_none() && files.entries.is_empty() {
+    if text.is_none()
+        && utf16.is_none()
+        && octet.is_none()
+        && dibv5.is_none()
+        && html.is_none()
+        && files.entries.is_empty()
+    {
         return Ok(None);
     }
     let mut raw = Vec::new();
-    if text.is_some() {
+    if text.is_some() || utf16.is_some() {
         raw.push("text/plain".to_owned());
     }
     if octet.is_some() {
         raw.push(OCTET_MIME.to_owned());
     }
+    if dibv5.is_some() {
+        raw.push(PNG_MIME.to_owned());
+    }
+    if html.is_some() {
+        raw.push(HTML_MIME.to_owned());
+    }
     let mime_types = forwardable_mimes(&raw);
-    let fingerprint = fingerprint(&text, &octet, &files);
+    let fingerprint = fingerprint(&text, &utf16, &octet, &dibv5, &html, &files);
     Ok(Some(Prepared {
         fingerprint,
         mime_types,
         files,
         text,
+        utf16,
         octet,
+        dibv5,
+        html,
     }))
 }
 
 /// The bytes to answer a `ReadLocal` for `mime`.
 pub fn answer(text: Option<&[u8]>, octet: Option<&[u8]>, mime: &str) -> Result<Vec<u8>, Cause> {
+    answer_all(text, None, octet, None, None, mime)
+}
+
+/// The bytes to answer a `ReadLocal` for `mime`, including format-converted
+/// Windows clipboard payloads (`offer-utf16`, `offer-dibv5`, `offer-html`).
+pub fn answer_all(
+    text: Option<&[u8]>,
+    utf16: Option<&[u8]>,
+    octet: Option<&[u8]>,
+    dibv5: Option<&[u8]>,
+    html: Option<&[u8]>,
+    mime: &str,
+) -> Result<Vec<u8>, Cause> {
     if is_text_mime(mime) {
-        return text.map(<[u8]>::to_vec).ok_or(Cause::NotOffered);
+        if let Some(bytes) = text {
+            return Ok(bytes.to_vec());
+        }
+        if let Some(bytes) = utf16 {
+            return Ok(utf16_to_utf8_lf(bytes).into_bytes());
+        }
+        return Err(Cause::NotOffered);
     }
     if mime == OCTET_MIME {
         return octet.map(<[u8]>::to_vec).ok_or(Cause::NotOffered);
+    }
+    if mime == PNG_MIME {
+        let raw = dibv5.ok_or(Cause::NotOffered)?;
+        return dib_to_png(raw).map_err(|error| Cause::of_convert(&error));
+    }
+    if mime == HTML_MIME {
+        let raw = html.ok_or(Cause::NotOffered)?;
+        return Ok(cf_html_to_fragment(raw));
     }
     Err(Cause::NotOffered)
 }
@@ -217,7 +274,10 @@ impl From<crate::clip_engine::HostEvent> for HostEventKind {
 struct Current {
     generation: u64,
     text: Option<Vec<u8>>,
+    utf16: Option<Vec<u8>>,
     octet: Option<Vec<u8>>,
+    dibv5: Option<Vec<u8>>,
+    html: Option<Vec<u8>>,
 }
 
 struct Loop {
@@ -284,9 +344,12 @@ impl Loop {
         reply: oneshot::Sender<Result<Vec<u8>, Cause>>,
     ) {
         let result = match &self.current {
-            Some(current) if current.generation == generation => answer(
+            Some(current) if current.generation == generation => answer_all(
                 current.text.as_deref(),
+                current.utf16.as_deref(),
                 current.octet.as_deref(),
+                current.dibv5.as_deref(),
+                current.html.as_deref(),
                 &mime_type,
             ),
             Some(_) => Err(Cause::ClipboardChanged),
@@ -307,6 +370,12 @@ impl Loop {
         }
         if mime_types.iter().any(|mime| mime == OCTET_MIME) {
             self.fetch_mime(serial, OCTET_MIME, "recv-octet", events);
+        }
+        if mime_types.iter().any(|mime| mime == PNG_MIME) {
+            self.fetch_mime(serial, PNG_MIME, "recv-dibv5", events);
+        }
+        if mime_types.iter().any(|mime| mime == HTML_MIME) {
+            self.fetch_mime(serial, HTML_MIME, "recv-html", events);
         }
         if !files.is_empty() {
             self.fetch_files(serial, events);
@@ -338,8 +407,7 @@ impl Loop {
         match result {
             Ok(bytes) if self.echoes(name, &bytes) => {}
             Ok(bytes) => {
-                let _ = std::fs::remove_file(self.dir.join("recv-error"));
-                let _ = write_atomic(&self.dir.join(name), &bytes);
+                self.store_received(name, &bytes);
             }
             Err(cause) => {
                 let _ = write_atomic(
@@ -350,20 +418,65 @@ impl Loop {
         }
     }
 
+    fn store_received(&self, name: &str, bytes: &[u8]) {
+        match name {
+            "recv-text" => {
+                let _ = std::fs::remove_file(self.dir.join("recv-error"));
+                let _ = write_atomic(&self.dir.join("recv-text"), bytes);
+                let _ = write_atomic(&self.dir.join("recv-utf16"), &utf8_to_utf16_nul(bytes));
+            }
+            "recv-dibv5" => match png_to_dibv5(bytes) {
+                Ok(dib) => {
+                    let _ = std::fs::remove_file(self.dir.join("recv-error"));
+                    let _ = write_atomic(&self.dir.join("recv-png"), bytes);
+                    let _ = write_atomic(&self.dir.join("recv-dibv5"), &dib);
+                }
+                Err(error) => {
+                    let _ = write_atomic(
+                        &self.dir.join("recv-error"),
+                        format!("dibv5: {error}\n").as_bytes(),
+                    );
+                }
+            },
+            "recv-html" => {
+                let _ = std::fs::remove_file(self.dir.join("recv-error"));
+                let _ = write_atomic(&self.dir.join("recv-html"), &html_to_cf_html(bytes));
+            }
+            _ => {
+                let _ = std::fs::remove_file(self.dir.join("recv-error"));
+                let _ = write_atomic(&self.dir.join(name), bytes);
+            }
+        }
+    }
+
     /// True when `bytes` are the body this bridge currently offers under `name`.
     fn echoes(&self, name: &str, bytes: &[u8]) -> bool {
         let Some(current) = &self.current else {
             return false;
         };
         match name {
-            "recv-text" => current
-                .text
-                .as_deref()
-                .is_some_and(|offered| offered == bytes),
+            "recv-text" => {
+                current
+                    .text
+                    .as_deref()
+                    .is_some_and(|offered| offered == bytes)
+                    || current
+                        .utf16
+                        .as_deref()
+                        .is_some_and(|offered| utf16_to_utf8_lf(offered).as_bytes() == bytes)
+            }
             "recv-octet" => current
                 .octet
                 .as_deref()
                 .is_some_and(|offered| offered == bytes),
+            "recv-dibv5" => current
+                .dibv5
+                .as_deref()
+                .is_some_and(|offered| dib_to_png(offered).is_ok_and(|png| png == bytes)),
+            "recv-html" => current
+                .html
+                .as_deref()
+                .is_some_and(|offered| cf_html_to_fragment(offered) == bytes),
             _ => false,
         }
     }
@@ -420,7 +533,10 @@ impl Loop {
                     self.current = Some(Current {
                         generation,
                         text: prepared.text,
+                        utf16: prepared.utf16,
                         octet: prepared.octet,
+                        dibv5: prepared.dibv5,
+                        html: prepared.html,
                     });
                     let _ = self.input.send(EngineIn::Command(Command::LocalOffer {
                         mime_types: prepared.mime_types,
@@ -613,12 +729,20 @@ fn load_files(dir: &Path) -> Result<LocalFiles, String> {
     list_files(&roots).map_err(|error| error.to_string())
 }
 
-fn fingerprint(text: &Option<Vec<u8>>, octet: &Option<Vec<u8>>, files: &LocalFiles) -> String {
+fn fingerprint(
+    text: &Option<Vec<u8>>,
+    utf16: &Option<Vec<u8>>,
+    octet: &Option<Vec<u8>>,
+    dibv5: &Option<Vec<u8>>,
+    html: &Option<Vec<u8>>,
+    files: &LocalFiles,
+) -> String {
     let mut raw = Vec::new();
-    raw.extend(text.iter().flatten());
-    raw.push(0xff);
-    raw.extend(octet.iter().flatten());
-    raw.push(0xff);
+    for field in [text, utf16, octet, dibv5, html] {
+        raw.push(u8::from(field.is_some()));
+        raw.extend(field.iter().flatten());
+        raw.push(0xff);
+    }
     for (entry, path) in files.entries.iter().zip(files.paths.iter()) {
         raw.extend(entry.path.as_bytes());
         raw.push(0);
@@ -799,5 +923,84 @@ mod tests {
             vec![7],
             "non-zero empty RemoteOffer must acknowledge SawServerOffer(7), and serial 0 must not"
         );
+    }
+
+    #[test]
+    fn utf16_dibv5_and_html_offers_convert_through_clip_formats() {
+        let path = dir("converted-offers");
+        let utf16: Vec<u8> = "line one\r\nline two 😀\r\n\0"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        std::fs::write(path.join("offer-utf16"), &utf16).expect("utf16");
+
+        let mut png = Vec::new();
+        {
+            let mut enc = png::Encoder::new(&mut png, 2, 1);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            let mut writer = enc.write_header().expect("header");
+            writer
+                .write_image_data(&[255, 0, 0, 128, 0, 0, 255, 255])
+                .expect("pixels");
+        }
+        let dib = crate::clip_formats::png_to_dibv5(&png).expect("dib");
+        std::fs::write(path.join("offer-dibv5"), &dib).expect("write dib");
+
+        let cf_html = crate::clip_formats::html_to_cf_html("<p>café 日本 😀</p>".as_bytes());
+        std::fs::write(path.join("offer-html"), &cf_html).expect("write html");
+
+        let prepared = prepare(&path).expect("prepare").expect("offer");
+        assert!(prepared.mime_types.iter().any(|m| m == TEXT_MIME));
+        assert!(prepared.mime_types.iter().any(|m| m == "image/png"));
+        assert!(prepared.mime_types.iter().any(|m| m == "text/html"));
+
+        let text = super::answer_all(
+            prepared.text.as_deref(),
+            prepared.utf16.as_deref(),
+            prepared.octet.as_deref(),
+            prepared.dibv5.as_deref(),
+            prepared.html.as_deref(),
+            TEXT_MIME,
+        )
+        .expect("utf16 -> utf8");
+        assert_eq!(text, "line one\nline two 😀\n".as_bytes());
+
+        let out_png = super::answer_all(
+            prepared.text.as_deref(),
+            prepared.utf16.as_deref(),
+            prepared.octet.as_deref(),
+            prepared.dibv5.as_deref(),
+            prepared.html.as_deref(),
+            "image/png",
+        )
+        .expect("dibv5 -> png");
+        let mut dec = png::Decoder::new(std::io::Cursor::new(&out_png))
+            .read_info()
+            .expect("decode");
+        let mut buf = vec![0u8; dec.output_buffer_size().expect("buf size")];
+        let info = dec.next_frame(&mut buf).expect("frame");
+        assert_eq!(info.color_type, png::ColorType::Rgba);
+        assert_eq!(
+            &buf[..info.buffer_size()],
+            &[255, 0, 0, 128, 0, 0, 255, 255]
+        );
+
+        let out_html = super::answer_all(
+            prepared.text.as_deref(),
+            prepared.utf16.as_deref(),
+            prepared.octet.as_deref(),
+            prepared.dibv5.as_deref(),
+            prepared.html.as_deref(),
+            "text/html",
+        )
+        .expect("cf_html -> html");
+        assert_eq!(
+            out_html,
+            "<meta http-equiv=\"content-type\" content=\"text/html; charset=utf-8\"><p>café 日本 😀</p>"
+                .as_bytes()
+        );
+
+        let _ = std::fs::remove_dir_all(&path);
     }
 }
